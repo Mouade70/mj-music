@@ -264,6 +264,28 @@ export async function importYouTubePlaylist(playlistId) {
   throw err;
 }
 
+/* ---------------- TuneMyMusic share ---------------- */
+// A public TuneMyMusic share page embeds its tracklist in the page payload
+// (name/artist/album per song). Reading a public share link needs no
+// account and no key — paste the link, get the songs.
+export async function importTuneMyMusicShare(id) {
+  const html = await fetchText(`https://www.tunemymusic.com/share/${id}`);
+  const name = clean(html.match(/<meta property="og:title" content="([^"]+)"/)?.[1])
+    ?.replace(/\s*\|\s*Tune My Music$/i, '') || 'TuneMyMusic playlist';
+  const flat = html.replace(/\\"/g, '"').replace(/\\u0026/g, '&');
+  const items = [];
+  const seen = new Set();
+  const re = /"name":"((?:[^"\\]|\\.){1,200})","album":"((?:[^"\\]|\\.){0,200})","image":"[^"]*","artist":"((?:[^"\\]|\\.){1,200})"/g;
+  let m;
+  while ((m = re.exec(flat)) && items.length < MAX_ITEMS) {
+    const un = (x) => { try { return JSON.parse(`"${x}"`); } catch { return x; } };
+    const item = toItem(un(m[1]), un(m[3]), un(m[2]));
+    const key = item ? `${item.title}|${item.artist}`.toLowerCase() : '';
+    if (item && !seen.has(key)) { seen.add(key); items.push(item); }
+  }
+  return finish(name, items, 'TuneMyMusic');
+}
+
 /* ---------------- dispatcher ---------------- */
 
 export async function importFromUrl(rawUrl) {
@@ -301,6 +323,10 @@ export async function importFromUrl(rawUrl) {
     const song = path.match(/\/song\/(?:[^/]+\/)?(\d+)/);
     if (song) return importAppleAlbum(null, song[1], country);
   }
+  if (host === 'tunemymusic.com') {
+    const m = path.match(/^\/share\/([A-Za-z0-9_-]+)/);
+    if (m) return importTuneMyMusicShare(m[1]);
+  }
   if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
     const list = url.searchParams.get('list');
     if (list) return importYouTubePlaylist(list);
@@ -310,7 +336,7 @@ export async function importFromUrl(rawUrl) {
   }
 
   const e = new Error(
-    'Unsupported link. Paste a public Spotify, Deezer, Apple Music or YouTube Music ' +
+    'Unsupported link. Paste a public Spotify, Deezer, Apple Music, YouTube Music or TuneMyMusic share ' +
     'playlist/album link — or import an export file (CSV/JSON/XML) instead.',
   );
   e.status = 400;

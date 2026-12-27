@@ -64,3 +64,22 @@ export async function createTuneMyMusicLink(name: string, tracks: Track[]): Prom
   if (!url || data.result?.isError) throw new Error(data.error?.message || 'TuneMyMusic');
   return url;
 }
+
+/** Send favorites as liked songs (MCP liked_songs). Returns share URL. */
+export async function createTuneMyMusicLiked(tracks: Track[]): Promise<string> {
+  const list = tracks.filter((t) => t.title.trim() && t.artist.trim()).slice(0, 500)
+    .map((t) => ({ name: t.title, artist: t.artist, ...(t.album ? { album: t.album } : {}) }));
+  if (!list.length) throw new Error('empty');
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'create_playlist_link', arguments: { liked_songs: list } } }),
+  });
+  if (!res.ok) throw new Error(`TuneMyMusic ${res.status}`);
+  const data = (await res.json()) as McpResponse;
+  const url = data.result?.structuredContent?.shareUrl
+    || data.result?.content?.map((c) => c.text || '').join(' ').match(/https:\/\/www\.tunemymusic\.com\/share\/\S+/)?.[0];
+  if (!url || data.result?.isError) throw new Error(data.error?.message || 'TuneMyMusic');
+  return url;
+}

@@ -10,7 +10,7 @@ import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
-import { createTuneMyMusicLink, TUNEMYMUSIC_HOME } from './engine/tunemymusic';
+import { createTuneMyMusicLink, createTuneMyMusicLiked, TUNEMYMUSIC_HOME } from './engine/tunemymusic';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll } from './engine/search';
@@ -443,12 +443,23 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
     : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track), [ctx.kind]);
   const play = usePlayer((s) => s.playTracks);
   const tracks = data.data || [];
+  const [tmm, setTmm] = useState<string | null>(null);
+  const [tmmBusy, setTmmBusy] = useState(false);
   return <div className="page">
     <h1 className="large-title">{ctx.kind === 'favorites' ? t.favorites : t.history}</h1>
     {tracks.length > 0 && <div className="play-row">
       <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
       <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+      {ctx.kind === 'favorites' && <button className="btn" disabled={tmmBusy}
+        onClick={async () => { setTmmBusy(true); setTmm(null);
+          try { setTmm(await createTuneMyMusicLiked(tracks)); } catch { setTmm(t.error); }
+          setTmmBusy(false); }}>
+        <Icon name="share" size={16} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>}
     </div>}
+    {tmm && (tmm.startsWith('http')
+      ? <p className="import-result" role="status"><a href={tmm} target="_blank" rel="noreferrer">{tmm}</a>{' '}
+          <button className="btn btn-small" onClick={() => void navigator.clipboard?.writeText(tmm)}>{t.tmmCopy}</button></p>
+      : <p className="import-result" role="status">{tmm}</p>)}
     {tracks.length ? <Rows tracks={tracks} ctx={ctx} /> : <p className="empty">{ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>}
   </div>;
 }

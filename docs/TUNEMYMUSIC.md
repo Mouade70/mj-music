@@ -24,3 +24,15 @@ Researched 2026-12-28 from official sources:
 No API key, account, password or cookie is used or stored. If Mouade
 later buys TuneMyMusic Premium, the REST API can replace the MCP call
 behind the same button.
+
+## Direct, free, zero-setup (2026-12-28)
+- MCP tools/list full: `create_playlist_link` (noauth) + `get_my_account`
+  (OAuth account.read — plan/billing only, not usable zero-setup).
+- **Import**: paste a public `tunemymusic.com/share/…` link in Import —
+  `/api/import` reads the public share page tracklist (verified live with
+  share/ATkmfiw6eb → Believer, Dernière danse). No account, no key.
+- **Send**: playlist button (playlists) + Favorites button (liked_songs).
+- Still impossible free/direct: transferring between signed-in service
+  accounts — that happens on TuneMyMusic's own page after opening the
+  share link, or via Premium REST API. No public embed/widget or URL
+  prefill parameters found on official surfaces.
