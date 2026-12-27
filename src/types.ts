@@ -13,6 +13,7 @@ export interface Track {
   language?: string;
   explicit?: boolean;
   playCount?: number;
+  isrc?: string; // recording identity, carried from Spotify/Deezer imports
   streams?: Record<string, string>; // quality -> url (saavn)
   streamUrl?: string; // audius
 }

@@ -6,7 +6,6 @@ import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, mapSong, mapAlbum, mapArtist } from './engine/saavn';
 import { fetchLyrics, type LyricLine } from './engine/lyrics';
-import { rankTracks } from './engine/rank';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
@@ -15,6 +14,13 @@ import { createTuneMyMusicLink, TUNEMYMUSIC_HOME } from './engine/tunemymusic';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll } from './engine/search';
+import { matchItems } from './engine/match';
+import {
+  REDIRECT_URI, beginConnect, handleOAuthCallback, isConnected, disconnect,
+  getClientId, setClientId, takeNotice, spotifyPlaylists, spotifyPlaylistItems,
+  spotifyLiked, spotifyTop, deezerPlaylists, deezerPlaylistItems,
+  deezerFavorites, deezerHistory, type Provider, type RemotePlaylist,
+} from './engine/connect';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent } from './store';
 import { db, logEvent, type Playlist } from './db';
@@ -59,6 +65,10 @@ export default function App() {
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('mj-theme', theme);
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff'); }, [theme]);
   useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
+  // Spotify/Deezer OAuth redirect lands on / — finish it, then open Import.
+  useEffect(() => {
+    void handleOAuthCallback().then((handled) => { if (handled) setRoute({ name: 'import' }); });
+  }, []);
   const go = useCallback((r: Route) => { setStack((s) => [...s, route]); setRoute(r); window.scrollTo(0, 0); }, [route]);
   const tab = (r: Route) => { setStack([]); setRoute(r); setMinimized(false); window.scrollTo(0, 0); };
   const searching = route.name === 'search';
@@ -588,6 +598,115 @@ function DownloadsView(ctx: Ctx) {
   </div>;
 }
 
+function ConnectPanel({ t }: { t: Strings }) {
+  const [, force] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [lists, setLists] = useState<Partial<Record<Provider, RemotePlaylist[]>>>({});
+  useEffect(() => {
+    const n = takeNotice();
+    if (n?.endsWith(':connected')) setMsg(t.connected);
+    else if (n?.endsWith(':denied')) setMsg(t.connectDenied);
+    else if (n) setMsg(t.connectFailed);
+  }, [t]);
+  const errText = (e: unknown) => {
+    const m = e instanceof Error ? e.message : '';
+    if (m === 'spotify-403') return t.spotify403;
+    if (m === 'expired' || m === 'not-connected') return t.sessionExpired;
+    return t.connectFailed;
+  };
+  const importList = async (key: string, load: () => Promise<ImportedList>) => {
+    setBusy(key); setMsg(null);
+    try {
+      const list = await load();
+      const { tracks, missed } = await matchItems(list.items,
+        (done, total) => setMsg(`${t.importing} ${done}/${total}`));
+      await db.playlists.add({ name: list.name, createdAt: Date.now(), tracks });
+      setMsg(`${t.importDone} · ${list.name} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched}`);
+    } catch (e) { setMsg(errText(e)); force((x) => x + 1); }
+    setBusy(null);
+  };
+  const loadPlaylists = async (p: Provider) => {
+    setBusy(`${p}-lists`); setMsg(null);
+    try {
+      const rows = p === 'spotify' ? await spotifyPlaylists() : await deezerPlaylists();
+      setLists((s) => ({ ...s, [p]: rows }));
+    } catch (e) { setMsg(errText(e)); force((x) => x + 1); }
+    setBusy(null);
+  };
+  const importAll = async (p: Provider) => {
+    const rows = lists[p] || [];
+    setBusy(`${p}-all`); setMsg(null);
+    let ok = 0; let missed = 0;
+    for (const pl of rows) {
+      try {
+        const list = p === 'spotify' ? await spotifyPlaylistItems(pl) : await deezerPlaylistItems(pl);
+        const r = await matchItems(list.items,
+          (done, total) => setMsg(`${pl.name} · ${done}/${total}`));
+        await db.playlists.add({ name: list.name, createdAt: Date.now(), tracks: r.tracks });
+        ok += r.tracks.length; missed += r.missed;
+      } catch { /* one bad playlist must not stop the rest */ }
+    }
+    setMsg(`${t.importDone} · ${ok} ${t.matched} · ${missed} ${t.unmatched}`);
+    setBusy(null);
+  };
+  const Card = ({ p, title, guide, idLabel }: { p: Provider; title: string; guide: string; idLabel: string }) => {
+    const [id, setId] = useState(getClientId(p));
+    const on = isConnected(p);
+    const extras: [string, string, () => Promise<ImportedList>][] = p === 'spotify'
+      ? [['liked', t.likedSongs, spotifyLiked], ['top', t.topTracks, spotifyTop]]
+      : [['fav', t.favoritesImp, deezerFavorites], ['hist', t.historyImp, deezerHistory]];
+    return <div className="connect-card">
+      <div className="connect-head"><h3>{title}</h3>
+        <span className={on ? 'connect-state on' : 'connect-state'}>{on ? t.connected : t.notConnected}</span></div>
+      <p className="detail-sub">{guide}</p>
+      <label className="connect-field"><span>{idLabel}</span>
+        <input value={id} dir="ltr" autoComplete="off" spellCheck={false}
+          onChange={(e) => { setId(e.target.value); setClientId(p, e.target.value); }} /></label>
+      <div className="play-row">
+        {!on && <button className="btn btn-primary" disabled={!id.trim() || !!busy}
+          onClick={() => void beginConnect(p).catch(() => setMsg(t.connectFailed))}>{t.connect}</button>}
+        {on && <button className="btn" disabled={!!busy}
+          onClick={() => { disconnect(p); setLists((s) => ({ ...s, [p]: undefined })); force((x) => x + 1); }}>
+          {t.disconnect}</button>}
+      </div>
+      {on && <div className="play-row">
+        {extras.map(([key, label, load]) => (
+          <button key={key} className="btn" disabled={!!busy}
+            onClick={() => void importList(`${p}-${key}`, load)}>{label}</button>))}
+        <button className="btn" disabled={!!busy} onClick={() => void loadPlaylists(p)}>
+          {t.yourPlaylists}</button>
+        {!!lists[p]?.length && <button className="btn btn-primary" disabled={!!busy}
+          onClick={() => void importAll(p)}>{t.importAll}</button>}
+      </div>}
+      {on && lists[p] && <div className="rows">{lists[p]!.map((pl) => (
+        <div key={pl.id} className="row">
+          <div className="row-main"><span className="row-title">{pl.name}</span>
+            <span className="row-sub">{pl.count} {t.tracks}</span></div>
+          <span className="row-end"><button className="btn" disabled={!!busy}
+            onClick={() => void importList(`${p}-${pl.id}`,
+              () => (p === 'spotify' ? spotifyPlaylistItems(pl) : deezerPlaylistItems(pl)))}>
+            {t.importLib}</button></span>
+        </div>))}</div>}
+    </div>;
+  };
+  return <section className="connect-panel">
+    <div className="section-head"><h2>{t.connectAccounts}</h2></div>
+    <label className="connect-field"><span>{t.redirectUri}</span>
+      <span className="connect-uri">
+        <input value={REDIRECT_URI} readOnly dir="ltr" onFocus={(e) => e.target.select()} />
+        <button className="btn" onClick={() => {
+          void navigator.clipboard?.writeText(REDIRECT_URI).then(() => setCopied(true));
+        }}>{copied ? t.copied : t.copy}</button>
+      </span></label>
+    <Card p="spotify" title="Spotify" guide={t.connectGuideSpotify} idLabel={t.clientId} />
+    <Card p="deezer" title="Deezer" guide={t.connectGuideDeezer} idLabel={t.appId} />
+    <p className="detail-sub">{t.connectPrivacy}</p>
+    {msg && <p className="import-result" role="status">{msg}</p>}
+  </section>;
+}
+
 function ImportView(ctx: Ctx) {
   const { t } = ctx;
   const [url, setUrl] = useState('');
@@ -595,18 +714,11 @@ function ImportView(ctx: Ctx) {
   const [result, setResult] = useState<string | null>(null);
   const runImport = async (list: ImportedList) => {
     setBusy(true); setResult(null);
-    const matched: Track[] = []; let missed = 0;
-    for (const item of list.items.slice(0, 100)) {
-      try {
-        const hits = await searchSongs(`${item.title} ${item.artist}`, 8);
-        const ranked = rankTracks(hits, `${item.title} ${item.artist}`);
-        if (ranked[0] && ranked[0].score > 4) matched.push(ranked[0]); else missed++;
-      } catch { missed++; }
-    }
-    const withArt = await enrichArtwork(matched);
-    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks: withArt });
+    const { tracks, missed } = await matchItems(list.items,
+      (done, total) => setResult(`${t.importing} ${done}/${total}`));
+    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks });
     setBusy(false);
-    setResult(`${t.importDone} · ${withArt.length} ${t.matched} · ${missed} ${t.unmatched}`);
+    setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched}`);
   };
   const fromUrl = async () => {
     setBusy(true); setResult(null);
@@ -632,6 +744,7 @@ function ImportView(ctx: Ctx) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
     {result && <p className="import-result" role="status">{result}</p>}
+    <ConnectPanel t={t} />
     <div className="section-head"><h2>TuneMyMusic</h2></div>
     <p className="detail-sub">{t.tmmHint}</p>
     <div className="play-row">
@@ -665,6 +778,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         onChange={(v) => setSleep(v === 'off' ? null : Number(v))} /></Row>
       <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
     </div>
+    <ConnectPanel t={t} />
   </div>;
 }
 
