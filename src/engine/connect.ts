@@ -20,6 +20,9 @@
 import type { ImportedList, ImportItem } from './importer';
 
 export const REDIRECT_URI = 'https://mj-music-zeta.vercel.app/';
+// Mouade's Spotify app Client ID (public identifier, not a secret — PKCE
+// flow uses no secret). Prefilled in the connect panel, still editable.
+export const DEFAULT_SPOTIFY_CLIENT_ID = '47c83ebd962c449f9c27404248393dcc';
 export const SPOTIFY_SCOPES =
   'playlist-read-private playlist-read-collaborative user-library-read user-top-read';
 export const DEEZER_PERMS =
@@ -39,8 +42,11 @@ const K = {
 interface Token { access: string; refresh?: string; expiresAt: number }
 
 const ls = () => localStorage;
-export const getClientId = (p: Provider) =>
-  ls().getItem(p === 'spotify' ? K.spotifyId : K.deezerId) || '';
+export const getClientId = (p: Provider) => {
+  const stored = ls().getItem(p === 'spotify' ? K.spotifyId : K.deezerId);
+  if (stored !== null) return stored; // user value wins, even if cleared
+  return p === 'spotify' ? DEFAULT_SPOTIFY_CLIENT_ID : '';
+};
 export const setClientId = (p: Provider, v: string) =>
   ls().setItem(p === 'spotify' ? K.spotifyId : K.deezerId, v.trim());
 

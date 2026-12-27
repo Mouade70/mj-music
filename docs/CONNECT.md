@@ -16,7 +16,7 @@ Docs: https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-fl
 
 1. developer.spotify.com/dashboard → Create app (free).
 2. App settings → Redirect URIs → add the URI above exactly.
-3. Copy the **Client ID** into MJ Music → Connect.
+3. The **Client ID** is prefilled in MJ Music (editable) → tap Connect.
 
 Honest limit (Spotify policy, 2026): a development-mode app's **owner needs
 Spotify Premium**, and only the owner + up to 5 allowlisted users can use
