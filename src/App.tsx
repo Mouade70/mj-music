@@ -1,229 +1,706 @@
-import {useEffect,useMemo,useState} from 'react'
+import {useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
-import type {Track,Artist,Album,Playlist} from './types/models'
-import {audius,itunes,audiusArtist,itunesArtist,itunesAlbum,lyrics} from './providers/providers'
-import {usePlayer,current} from './core/player'
-import {db} from './database/db'
-const fmt=(s:number)=>{if(!isFinite(s)||!s)return'0:00';return`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`}
-const P=(d:string)=><svg viewBox="0 0 24 24"><path d={d}/></svg>
-const I={play:P('M8 5v14l11-7z'),pause:P('M6 5h4v14H6zM14 5h4v14h-4z'),next:P('M6 6l8 6-8 6zM16 6h2v12h-2z'),prev:P('M18 6l-8 6 8 6zM6 6h2v12H6z'),
-heart:P('M12 21C7 16.5 3 13.3 3 9.3 3 6.4 5.2 4 8 4c1.7 0 3.2.9 4 2.2C12.8 4.9 14.3 4 16 4c2.8 0 5 2.4 5 5.3 0 4-4 7.2-9 11.7z'),
-home:P('M4 11l8-7 8 7v9h-6v-6H10v6H4z'),search:P('M10 3a7 7 0 1 0 4.4 12.3l5 5 1.6-1.6-5-5A7 7 0 0 0 10 3zm0 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10z'),
-compass:P('M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 6.5l-2 5-5 2 2-5z'),lib:P('M5 4h3v16H5zM10 4h3v16h-3zM15.6 5.2l2.9-.8 4 15.4-2.9.8z'),
-gear:P('M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm9.4 4a9.4 9.4 0 0 1-.1 1.2l2 1.6-2 3.4-2.4-1a9.6 9.6 0 0 1-2 1.2L16.5 21h-4l-.4-2.6a9.6 9.6 0 0 1-2-1.2l-2.4 1-2-3.4 2-1.6A9.4 9.4 0 0 1 7.6 12c0-.4 0-.8.1-1.2l-2-1.6 2-3.4 2.4 1a9.6 9.6 0 0 1 2-1.2L12.5 3h4l.4 2.6a9.6 9.6 0 0 1 2 1.2l2.4-1 2 3.4-2 1.6c.1.4.1.8.1 1.2z'),
-shuffle:P('M10.6 9.2L6 5H3V3h4l4.6 4.2L16 3h5v5h-2V5.4l-5.4 4.8 5.4 4.8V13h2v5h-5l-4.4-4.2L7 18H3v-2h3l4.6-4.2z'),
-repeat:P('M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z'),plus:P('M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z'),
-dots:<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>,
-x:<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2.4" fill="none" strokeLinecap="round"/></svg>,
-chev:<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2.4" fill="none" strokeLinecap="round"/></svg>}
-const T={en:{home:'Home',search:'Search',explore:'Explore',library:'Library',settings:'Settings',morning:'Good morning',afternoon:'Good afternoon',evening:'Good evening',recent:'Recently played',trending:'Trending now',artists:'Popular artists',releases:'New & notable',continue:'Continue listening',liked:'Liked songs',playlists:'Playlists',queue:'Queue',lyrics:'Lyrics',empty:'Nothing here yet',searchPh:'Songs, artists, albums…'},
-ar:{home:'الرئيسية',search:'بحث',explore:'اكتشف',library:'المكتبة',settings:'الإعدادات',morning:'صباح الخير',afternoon:'نهارك سعيد',evening:'مساء الخير',recent:'سمعتها مؤخرًا',trending:'الرائج الآن',artists:'فنانون مشهورون',releases:'جديد ومميز',continue:'أكمل الاستماع',liked:'الأغاني المفضلة',playlists:'قوائم التشغيل',queue:'قائمة الانتظار',lyrics:'الكلمات',empty:'لا شيء هنا بعد',searchPh:'أغانٍ، فنانون، ألبومات…'}}
-type Lang='en'|'ar';let navFn=(p:string)=>{location.hash='#/'+p}
-export default function App(){
- const[route,setRoute]=useState(location.hash.slice(2)||'home')
- const[lang,setLang]=useState<Lang>((localStorage.getItem('mj-lang')as Lang)||'en')
- const[theme,setTheme]=useState(localStorage.getItem('mj-theme')||'light')
- const[nowOpen,setNowOpen]=useState(false);const[queueOpen,setQueueOpen]=useState(false);const[toast,setToast]=useState('')
- useEffect(()=>{const f=()=>setRoute(location.hash.slice(2)||'home');addEventListener('hashchange',f);return()=>removeEventListener('hashchange',f)},[])
- useEffect(()=>{document.documentElement.dir=lang==='ar'?'rtl':'ltr';document.documentElement.lang=lang;localStorage.setItem('mj-lang',lang)},[lang])
- useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('mj-theme',theme)},[theme])
- const t=T[lang];const page=route.split('/')[0]
- const showToast=(m:string)=>{setToast(m);setTimeout(()=>setToast(''),2400)}
- const navItems:any[]=[['home',I.home,t.home],['search',I.search,t.search],['explore',I.compass,t.explore],['library',I.lib,t.library],['settings',I.gear,t.settings]]
- return <div className="app">
-  <aside className="sidebar"><div className="brand"><span className="brandMark">MJ</span><div><strong>MJ Music</strong><small>Listen beautifully</small></div></div>
-   <nav>{navItems.map(([p,ic,l])=><button key={p} className={page===p?'on':''} onClick={()=>navFn(p)}>{ic}<span>{l}</span></button>)}</nav>
-   <div className="sideNote">Full tracks from Audius.<br/>Previews labelled honestly.</div></aside>
-  <main className="main">
-   {page==='home'&&<Home t={t}/>} {page==='search'&&<SearchPage t={t}/>} {page==='explore'&&<Explore t={t}/>}
-   {page==='library'&&<Library t={t} toast={showToast}/>} {page==='settings'&&<Settings lang={lang} setLang={setLang} theme={theme} setTheme={setTheme}/>}
-   {page==='artist'&&<ArtistPage id={decodeURIComponent(route.split('/')[1]||'')}/>}
-   {page==='album'&&<AlbumPage id={decodeURIComponent(route.split('/')[1]||'')}/>}
-   {page==='playlist'&&<PlaylistPage id={Number(route.split('/')[1])} toast={showToast}/>}
-  </main>
-  <nav className="tabbar">{navItems.slice(0,4).map(([p,ic,l])=><button key={p} className={page===p?'on':''} onClick={()=>navFn(p)}>{ic}<span>{l}</span></button>)}</nav>
-  <MiniPlayer open={()=>setNowOpen(true)} queue={()=>setQueueOpen(true)}/>
-  <>{nowOpen&&<NowPlaying close={()=>setNowOpen(false)} queue={()=>{setNowOpen(false);setQueueOpen(true)}} t={t}/>}</>
-  <>{queueOpen&&<QueueDrawer close={()=>setQueueOpen(false)} t={t}/>}</>
-  {toast&&<div className="toast">{toast}</div>}
- </div>}
-function useLive<T>(fn:()=>Promise<T>,deps:any[]){const[r,setR]=useState<T|null>(null);useEffect(()=>{let on=true;fn().then(v=>on&&setR(v)).catch(()=>{});return()=>{on=false}},deps);return r}
-function TrackRow({track,list,index}:{track:Track;list:Track[];index:number}){
- const p=usePlayer();const cur=current(p);const[fav,setFav]=useState(false);const[menu,setMenu]=useState(false)
- useEffect(()=>{db.favorites.get(track.id).then(v=>setFav(!!v))},[track.id])
- return <div className={'row '+(cur?.id===track.id?'playing':'')}>
-  <button className="rowMain" onClick={()=>p.playTracks(list,index)}>
-   {track.artwork?<img src={track.artwork} alt=""/>:<span className="artFallback">MJ</span>}
-   <span className="rowText"><strong>{track.title}</strong><small>{track.artist}{track.album?' · '+track.album:''}</small></span>
-   <span className={'badge '+(track.preview?'prev':'full')}>{track.preview?'Preview':'Full'}</span>
-   <span className="dur">{fmt(track.duration)}</span></button>
-  <button className={'iconBtn '+(fav?'fav':'')} aria-label="Like" onClick={async()=>{if(fav){await db.favorites.delete(track.id);setFav(false)}else{await db.favorites.put(track);setFav(true)}}}>{I.heart}</button>
-  <span className="menuWrap"><button className="iconBtn" aria-label="More" onClick={()=>setMenu(!menu)}>{I.dots}</button>
-  {menu&&<span className="menu"><button onClick={()=>{p.playNext(track);setMenu(false)}}>Play next</button>
-   <button onClick={()=>{p.addToQueue(track);setMenu(false)}}>Add to queue</button>
-   <button onClick={async()=>{const pls=await db.playlists.toArray();if(pls[0]){pls[0].tracks.push(track);await db.playlists.put(pls[0])}else await db.playlists.add({name:'My Playlist',tracks:[track],createdAt:Date.now()});setMenu(false)}}>Add to playlist</button>
-   {track.artistId&&<button onClick={()=>navFn('artist/'+encodeURIComponent(track.artistId!))}>Go to artist</button>}</span>}</span>
- </div>}
-function Shelf({title,tracks}:{title:string;tracks:Track[]}){
- if(!tracks.length)return null
- return <section className="shelf"><h2>{title}</h2><div className="cards">{tracks.map((tr,i)=>
-  <button key={tr.id+i} className="card" onClick={()=>usePlayer.getState().playTracks(tracks,i)}>
-   {tr.artwork?<img src={tr.artwork} alt=""/>:<span className="artFallback big">MJ</span>}
-   <strong>{tr.title}</strong><small>{tr.artist}</small><span className={'badge '+(tr.preview?'prev':'full')}>{tr.preview?'Preview':'Full track'}</span></button>)}</div></section>}
-function Home({t}:any){
- const hour=new Date().getHours();const greet=hour<12?t.morning:hour<18?t.afternoon:t.evening
- const trending=useQuery({queryKey:['trending'],queryFn:()=>audius.trending()})
- const releases=useQuery({queryKey:['releases'],queryFn:()=>itunes.trending()})
- const recent=useLive(()=>db.recent.orderBy('at').reverse().limit(12).toArray(),[])
- const artists=useMemo(()=>{const m=new Map<string,Artist>();(trending.data||[]).forEach(tr=>{if(tr.artistId&&!m.has(tr.artistId))m.set(tr.artistId,{id:tr.artistId,name:tr.artist,artwork:tr.artwork,source:'audius'})});return[...m.values()].slice(0,12)},[trending.data])
- const hero=(trending.data||[])[0]
- return <div className="page"><header className="heroHead"><p className="eyebrow">MJ MUSIC</p><h1>{greet}.</h1><p className="sub">Music, beautifully organised. Full tracks where artists share them freely — previews clearly labelled.</p></header>
-  {hero&&<section className="hero" style={{backgroundImage:`linear-gradient(90deg,rgba(10,8,6,.85),rgba(10,8,6,.2)),url(${hero.artwork})`}}>
-   <div><p className="eyebrow light">TRENDING #1 · AUDIUS</p><h2>{hero.title}</h2><p>{hero.artist}</p>
-   <button className="primary" onClick={()=>usePlayer.getState().playTracks(trending.data!,0)}>{I.play} Play</button></div></section>}
-  {trending.isLoading&&<Skeleton/>}{trending.isError&&<ErrorBox/>}
-  {recent&&recent.length>0&&<><h2 className="sec">{t.continue}</h2><div className="rows">{recent.slice(0,5).map((tr,i)=><TrackRow key={tr.id} track={tr} list={recent} index={i}/>)}</div></>}
-  <Shelf title={t.trending} tracks={trending.data||[]}/>
-  {artists.length>0&&<section className="shelf"><h2>{t.artists}</h2><div className="cards">{artists.map(a=>
-   <button key={a.id} className="card artistCard" onClick={()=>navFn('artist/'+encodeURIComponent(a.id))}><img src={a.artwork} alt=""/><strong>{a.name}</strong><small>Audius artist</small></button>)}</div></section>}
-  <Shelf title={t.releases} tracks={releases.data||[]}/></div>}
-function SearchPage({t}:any){
- const[q,setQ]=useState('');const[res,setRes]=useState<any>(null);const[busy,setBusy]=useState(false);const[hist,setHist]=useState<string[]>([])
- useEffect(()=>{db.searches.orderBy('at').reverse().limit(8).toArray().then(r=>setHist(r.map(x=>x.q)))},[])
- useEffect(()=>{if(q.trim().length<2){setRes(null);return}setBusy(true);const id=setTimeout(async()=>{
-   try{const[a,b]=await Promise.all([audius.search(q),itunes.search(q)]);setRes({tracks:[...a.tracks,...b.tracks],artists:[...a.artists,...b.artists],albums:b.albums});await db.searches.put({q:q.trim(),at:Date.now()})}
-   catch{setRes({tracks:[],artists:[],albums:[]})}setBusy(false)},450);return()=>clearTimeout(id)},[q])
- return <div className="page"><h1 className="pageTitle">{t.search}</h1>
-  <div className="searchBox">{I.search}<input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder={t.searchPh}/>{q&&<button onClick={()=>setQ('')}>{I.x}</button>}</div>
-  {!q&&hist.length>0&&<><h2 className="sec">Recent searches</h2><div className="chips">{hist.map(h=><button key={h} onClick={()=>setQ(h)}>{h}</button>)}</div></>}
-  {busy&&<Skeleton/>}
-  {res&&!busy&&<>{res.tracks.length===0&&<p className="empty">No results for “{q}”.</p>}
-   {res.artists.length>0&&<section className="shelf"><h2>Artists</h2><div className="cards">{res.artists.map((a:Artist)=>
-    <button key={a.id} className="card artistCard" onClick={()=>navFn('artist/'+encodeURIComponent(a.id))}>{a.artwork?<img src={a.artwork} alt=""/>:<span className="artFallback big">MJ</span>}<strong>{a.name}</strong><small>{a.source}</small></button>)}</div></section>}
-   {res.albums.length>0&&<section className="shelf"><h2>Albums</h2><div className="cards">{res.albums.map((a:Album)=>
-    <button key={a.id} className="card" onClick={()=>navFn('album/'+encodeURIComponent(a.id))}><img src={a.artwork} alt=""/><strong>{a.title}</strong><small>{a.artist}</small></button>)}</div></section>}
-   {res.tracks.length>0&&<><h2 className="sec">Songs</h2><div className="rows">{res.tracks.map((tr:Track,i:number)=><TrackRow key={tr.id+i} track={tr} list={res.tracks} index={i}/>)}</div></>}</>}
- </div>}
-function Explore({t}:any){
- const genres=['Electronic','Hip-Hop/Rap','Rock','Pop','Jazz','Classical','R&B/Soul','Latin'];const[g,setG]=useState('Electronic')
- const q=useQuery({queryKey:['genre',g],queryFn:async()=>{const[a,b]=await Promise.all([audius.search(g),itunes.search(g+' music')]);return[...a.tracks,...b.tracks]}})
- return <div className="page"><h1 className="pageTitle">{t.explore}</h1>
-  <div className="genreGrid">{genres.map(x=><button key={x} className={g===x?'on':''} onClick={()=>setG(x)}>{x}</button>)}</div>
-  {q.isLoading?<Skeleton/>:q.isError?<ErrorBox/>:<div className="rows">{(q.data||[]).map((tr,i)=><TrackRow key={tr.id+i} track={tr} list={q.data!} index={i}/>)}</div>}</div>}
-function Library({t,toast}:any){
- const[tab,setTab]=useState('liked');const favs=useLive(()=>db.favorites.toArray(),[tab])
- const[pls,setPls]=useState<Playlist[]>([]);const recent=useLive(()=>db.recent.orderBy('at').reverse().limit(30).toArray(),[tab])
- const albums=useLive(()=>db.albums.toArray(),[tab]);const artists=useLive(()=>db.artists.toArray(),[tab])
- const load=()=>db.playlists.toArray().then(setPls);useEffect(()=>{load()},[tab])
- return <div className="page"><h1 className="pageTitle">{t.library}</h1>
-  <div className="chips">{[['liked',t.liked],['playlists',t.playlists],['albums','Albums'],['artists','Artists'],['recent',t.recent]].map(([k,l])=>
-   <button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{l}</button>)}</div>
-  {tab==='liked'&&((favs&&favs.length)?<div className="rows">{favs.map((tr,i)=><TrackRow key={tr.id} track={tr} list={favs} index={i}/>)}</div>:<p className="empty">{t.empty}. Tap the heart on any song.</p>)}
-  {tab==='playlists'&&<><button className="primary" onClick={async()=>{const name=prompt('Playlist name');if(name){await db.playlists.add({name,tracks:[],createdAt:Date.now()});load();toast('Playlist created')}}}>{I.plus} New playlist</button>
-   <div className="plGrid">{pls.map(p=><button key={p.id} className="plCard" onClick={()=>navFn('playlist/'+p.id)}>
-    {p.tracks[0]?.artwork?<img src={p.tracks[0].artwork} alt=""/>:<span className="artFallback big">MJ</span>}<strong>{p.name}</strong><small>{p.tracks.length} songs</small></button>)}</div>
-   {!pls.length&&<p className="empty">{t.empty}</p>}</>}
-  {tab==='albums'&&<div className="cards wrap">{(albums||[]).map(a=><button key={a.id} className="card" onClick={()=>navFn('album/'+encodeURIComponent(a.id))}><img src={a.artwork} alt=""/><strong>{a.title}</strong><small>{a.artist}</small></button>)}</div>}
-  {tab==='artists'&&<div className="cards wrap">{(artists||[]).map(a=><button key={a.id} className="card artistCard" onClick={()=>navFn('artist/'+encodeURIComponent(a.id))}><img src={a.artwork} alt=""/><strong>{a.name}</strong></button>)}</div>}
-  {tab==='recent'&&((recent&&recent.length)?<div className="rows">{recent.map((tr,i)=><TrackRow key={tr.id} track={tr} list={recent} index={i}/>)}</div>:<p className="empty">{t.empty}</p>)}
- </div>}
-function ArtistPage({id}:{id:string}){
- const raw=id.replace(/^(au|it):/,'');const q=useQuery({queryKey:['artist',id],queryFn:()=>id.startsWith('au:')?audiusArtist(raw):itunesArtist(raw)})
- const[saved,setSaved]=useState(false);useEffect(()=>{db.artists.get(id).then(v=>setSaved(!!v))},[id])
- if(q.isLoading)return<div className="page"><Skeleton/></div>;if(q.isError||!q.data)return<div className="page"><ErrorBox/></div>
- const{artist,tracks}=q.data
- return <div className="page"><button className="back" onClick={()=>history.back()}>‹ Back</button>
-  <header className="detailHead">{artist.artwork&&<img src={artist.artwork} alt=""/>}<div><p className="eyebrow">ARTIST · {artist.source.toUpperCase()}</p><h1>{artist.name}</h1>
-  {artist.bio&&<p className="sub clamp">{artist.bio}</p>}{artist.followers!=null&&<p className="sub">{artist.followers.toLocaleString()} followers</p>}
-  <div className="actions"><button className="primary" onClick={()=>usePlayer.getState().playTracks(tracks,0)}>{I.play} Play</button>
-  <button className="ghost" onClick={async()=>{if(saved){await db.artists.delete(id);setSaved(false)}else{await db.artists.put(artist);setSaved(true)}}}>{saved?'Saved':'Save artist'}</button></div></div></header>
-  <h2 className="sec">Popular tracks</h2><div className="rows">{tracks.map((tr:Track,i:number)=><TrackRow key={tr.id+i} track={tr} list={tracks} index={i}/>)}</div></div>}
-function AlbumPage({id}:{id:string}){
- const q=useQuery({queryKey:['album',id],queryFn:()=>itunesAlbum(id.replace(/^it:/,''))})
- const[saved,setSaved]=useState(false);useEffect(()=>{db.albums.get(id).then(v=>setSaved(!!v))},[id])
- if(q.isLoading)return<div className="page"><Skeleton/></div>;if(q.isError||!q.data)return<div className="page"><ErrorBox/></div>
- const{album,tracks}=q.data
- return <div className="page"><button className="back" onClick={()=>history.back()}>‹ Back</button>
-  <header className="detailHead"><img src={album.artwork} alt=""/><div><p className="eyebrow">ALBUM · PREVIEWS</p><h1>{album.title}</h1>
-  <p className="sub">{album.artist}{album.releaseDate?' · '+album.releaseDate.slice(0,4):''}{album.genre?' · '+album.genre:''}</p>
-  <div className="actions"><button className="primary" onClick={()=>usePlayer.getState().playTracks(tracks,0)}>{I.play} Play previews</button>
-  <button className="ghost" onClick={async()=>{if(saved){await db.albums.delete(id);setSaved(false)}else{await db.albums.put(album);setSaved(true)}}}>{saved?'Saved':'Save album'}</button></div></div></header>
-  <div className="rows">{tracks.map((tr,i)=><TrackRow key={tr.id+i} track={tr} list={tracks} index={i}/>)}</div></div>}
-function PlaylistPage({id,toast}:any){
- const[pl,setPl]=useState<Playlist|null>(null);useEffect(()=>{db.playlists.get(id).then(v=>setPl(v||null))},[id])
- if(!pl)return<div className="page"><p className="empty">Playlist not found.</p></div>
- const save=async(p:Playlist)=>{setPl({...p});await db.playlists.put(p)}
- return <div className="page"><button className="back" onClick={()=>history.back()}>‹ Back</button>
-  <header className="detailHead">{pl.tracks[0]?.artwork?<img src={pl.tracks[0].artwork} alt=""/>:<span className="artFallback huge">MJ</span>}
-  <div><p className="eyebrow">PLAYLIST</p><h1>{pl.name}</h1><p className="sub">{pl.tracks.length} songs</p>
-  <div className="actions"><button className="primary" disabled={!pl.tracks.length} onClick={()=>usePlayer.getState().playTracks(pl.tracks,0)}>{I.play} Play</button>
-  <button className="ghost" disabled={!pl.tracks.length} onClick={()=>usePlayer.getState().playTracks([...pl.tracks].sort(()=>Math.random()-.5),0)}>{I.shuffle} Shuffle</button>
-  <button className="ghost danger" onClick={async()=>{await db.playlists.delete(id);toast('Playlist deleted');navFn('library')}}>Delete</button></div></div></header>
-  <div className="rows">{pl.tracks.map((tr,i)=><div key={tr.id+i} className="plRow"><TrackRow track={tr} list={pl.tracks} index={i}/>
-   <span className="reorder"><button aria-label="Move up" onClick={()=>{if(!i)return;const ts=[...pl.tracks];[ts[i-1],ts[i]]=[ts[i],ts[i-1]];save({...pl,tracks:ts})}}>↑</button>
-   <button aria-label="Move down" onClick={()=>{if(i===pl.tracks.length-1)return;const ts=[...pl.tracks];[ts[i+1],ts[i]]=[ts[i],ts[i+1]];save({...pl,tracks:ts})}}>↓</button>
-   <button aria-label="Remove" onClick={()=>save({...pl,tracks:pl.tracks.filter((_,x)=>x!==i)})}>{I.x}</button></span></div>)}</div>
-  {!pl.tracks.length&&<p className="empty">Add songs from search or any track menu.</p>}</div>}
-function Settings({lang,setLang,theme,setTheme}:any){
- const p=usePlayer();const[usage,setUsage]=useState('')
- useEffect(()=>{navigator.storage?.estimate?.().then(e=>setUsage(((e.usage||0)/1048576).toFixed(1)+' MB used'))},[])
- return <div className="page"><h1 className="pageTitle">Settings</h1>
-  <section className="settingsCard"><h2>Appearance</h2>
-   <label>Theme <span className="seg"><button className={theme==='light'?'on':''} onClick={()=>setTheme('light')}>Light</button><button className={theme==='dark'?'on':''} onClick={()=>setTheme('dark')}>Dark</button></span></label>
-   <label>Language <span className="seg"><button className={lang==='en'?'on':''} onClick={()=>setLang('en')}>English</button><button className={lang==='ar'?'on':''} onClick={()=>setLang('ar')}>العربية</button></span></label></section>
-  <section className="settingsCard"><h2>Playback</h2>
-   <label>Volume <input type="range" min="0" max="1" step="0.01" value={p.volume} onChange={e=>p.setVolume(Number(e.target.value))}/></label>
-   <p className="sub">Sources: Audius full tracks · iTunes 30-second previews · LRCLIB lyrics. MJ Music does not claim access to any licensed catalog.</p></section>
-  <section className="settingsCard"><h2>Storage</h2><p className="sub">{usage||'—'} · Library, playlists and history live on this device (IndexedDB).</p>
-   <button className="ghost" onClick={async()=>{await Promise.all([db.recent.clear(),db.searches.clear()]);alert('History cleared')}}>Clear history</button></section>
-  <section className="settingsCard"><h2>About</h2><p className="sub">MJ Music — an independent, open-source music PWA by Mouade. Inspired by Metrolist's architecture; clean-room implementation, GPL-3.0.</p></section>
- </div>}
-function MiniPlayer({open,queue}:any){
- const p=usePlayer();const cur=current(p);if(!cur)return null
- return <div className="mini"><div className="miniProgress" style={{width:(p.duration?p.time/p.duration*100:0)+'%'}}/>
-  <button className="miniMain" onClick={open}>{cur.artwork?<img src={cur.artwork} alt=""/>:<span className="artFallback">MJ</span>}
-   <span><strong>{cur.title}</strong><small>{cur.artist} · {cur.preview?'Preview':'Full track'}</small></span></button>
-  <button className="iconBtn big" aria-label="Previous" onClick={p.prev}>{I.prev}</button>
-  <button className="playBtn" aria-label="Play or pause" onClick={p.toggle}>{p.loading?'…':p.playing?I.pause:I.play}</button>
-  <button className="iconBtn big" aria-label="Next" onClick={()=>p.next()}>{I.next}</button>
-  <button className="iconBtn big" aria-label="Queue" onClick={queue}>{I.lib}</button></div>}
-function NowPlaying({close,queue,t}:any){
- const p=usePlayer();const cur=current(p);const[lyr,setLyr]=useState<any>(null);const[showLyr,setShowLyr]=useState(false)
- useEffect(()=>{if(cur)lyrics(cur).then(setLyr)},[cur?.id])
- const lines=useMemo(()=>{if(!lyr?.synced)return[];return lyr.synced.split('\n').map((l:string)=>{const m=l.match(/\[(\d+):(\d+\.\d+)\](.*)/);return m?{at:+m[1]*60+parseFloat(m[2]),text:m[3]}:null}).filter(Boolean)},[lyr])
- if(!cur)return null
- const active=lines.reduce((a:number,l:any,i:number)=>p.time>=l.at?i:a,-1)
- return <div className="now slideUp">
-  <div className="nowBg" style={{backgroundImage:`url(${cur.artwork})`}}/>
-  <button className="iconBtn nowClose" onClick={close} aria-label="Close">{I.chev}</button>
-  <div className="nowInner">
-   {cur.artwork?<img className="nowArt" src={cur.artwork} alt=""/>:<span className="artFallback huge">MJ</span>}
-   <h2>{cur.title}</h2><p>{cur.artist}{cur.album?' · '+cur.album:''}</p>
-   <span className={'badge '+(cur.preview?'prev':'full')}>{cur.preview?'30-second preview · iTunes':'Full track · Audius'}</span>
-   {p.error&&<p className="err">{p.error}</p>}
-   <input className="seek" type="range" min="0" max={p.duration||0} step="0.1" value={p.time} onChange={e=>p.seek(Number(e.target.value))}/>
-   <div className="times"><span>{fmt(p.time)}</span><span>-{fmt(Math.max(0,p.duration-p.time))}</span></div>
-   <div className="controls">
-    <button className={'iconBtn big '+(p.shuffle?'on':'')} onClick={p.toggleShuffle} aria-label="Shuffle">{I.shuffle}</button>
-    <button className="iconBtn huge" onClick={p.prev} aria-label="Previous">{I.prev}</button>
-    <button className="playBtn huge" onClick={p.toggle} aria-label="Play or pause">{p.loading?'…':p.playing?I.pause:I.play}</button>
-    <button className="iconBtn huge" onClick={()=>p.next()} aria-label="Next">{I.next}</button>
-    <button className={'iconBtn big '+(p.repeat!=='off'?'on':'')} onClick={p.cycleRepeat} aria-label="Repeat">{I.repeat}{p.repeat==='one'&&<sup>1</sup>}</button></div>
-   <div className="nowActions"><button className="ghost" onClick={()=>setShowLyr(!showLyr)}>{t.lyrics}</button>
-    <button className="ghost" onClick={queue}>{t.queue} ({p.queue.length})</button></div>
-   {showLyr&&<div className="lyrics">{lines.length?lines.map((l:any,i:number)=><p key={i} className={i===active?'active':''}>{l.text||'♪'}</p>)
-    :lyr?.plain?<pre>{lyr.plain}</pre>:<p>No lyrics found for this track.</p>}</div>}
-  </div></div>}
-function QueueDrawer({close,t}:any){
- const p=usePlayer()
- return <div className="drawer slideUp">
-  <header><h2>{t.queue}</h2><span><button className="ghost" onClick={p.clearQueue}>Clear</button>
-  <button className="iconBtn" onClick={close} aria-label="Close">{I.x}</button></span></header>
-  <div className="rows">{p.queue.map((tr,i)=><div key={tr.id+i} className={'qRow '+(i===p.index?'playing':'')}>
-   <button className="rowMain" onClick={()=>p.jump(i)}>{tr.artwork&&<img src={tr.artwork} alt=""/>}
-    <span className="rowText"><strong>{tr.title}</strong><small>{tr.artist}</small></span></button>
-   <button aria-label="Move up" onClick={()=>i>0&&p.moveQueue(i,i-1)}>↑</button>
-   <button aria-label="Remove" onClick={()=>p.removeFromQueue(i)}>{I.x}</button></div>)}
-  {!p.queue.length&&<p className="empty">Queue is empty.</p>}</div></div>}
-function Skeleton(){return <div className="skel">{[1,2,3,4].map(i=><span key={i}/>)}</div>}
-function ErrorBox(){return <p className="empty">Could not load from the music source. Check your connection and try again.</p>}
+import type {Track} from './engine/types'
+import {fmtTime} from './engine/types'
+import {homeData, searchSongs, suggestions} from './engine/innertube'
+import {usePlayer} from './engine/store'
+import {library, type PlaylistRow} from './engine/db'
+import {fetchLyrics, type Lyrics} from './engine/lyrics'
+import * as I from './ui/icons'
+
+type View = 'home' | 'search' | 'library'
+type Lang = 'en' | 'ar'
+
+const T = {
+  en: {
+    home: 'Home', search: 'Search', library: 'Library', goodMorning: 'Good morning',
+    goodAfternoon: 'Good afternoon', goodEvening: 'Good evening',
+    trending: 'Trending now', quickPicks: 'Quick picks', newReleases: 'New & hot',
+    independent: 'Independent (Audius)', continueListening: 'Continue listening',
+    searchPlaceholder: 'Search songs, artists…', recentSearches: 'Recent searches',
+    liked: 'Liked songs', playlists: 'Playlists', recentlyPlayed: 'Recently played',
+    newPlaylist: 'New playlist', create: 'Create', playlistName: 'Playlist name',
+    emptyLibrary: 'Nothing here yet. Like a song or play something and it will show up.',
+    noResults: 'No songs found. Try another search.',
+    searching: 'Searching the full catalog…', loading: 'Loading…',
+    playNext: 'Play next', addQueue: 'Add to queue', startRadio: 'Start radio',
+    addPlaylist: 'Add to playlist', like: 'Like', unlike: 'Remove from liked',
+    queue: 'Queue', lyrics: 'Lyrics', noLyrics: 'No lyrics found for this song.',
+    settings: 'Settings', theme: 'Theme', dark: 'Dark', light: 'Light',
+    accent: 'Accent', language: 'Language', fullSongs: 'Full songs only — no previews',
+    addedQueue: 'Added to queue', willPlayNext: 'Will play next', addedPlaylist: 'Added to playlist',
+    radioStarted: 'Radio started', songs: 'songs', back: 'Back', delete: 'Delete',
+    sourceNote: 'Catalog: YouTube Music · Streams: Innertube / Piped / Audius',
+  },
+  ar: {
+    home: 'الرئيسية', search: 'بحث', library: 'المكتبة', goodMorning: 'صباح الخير',
+    goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير',
+    trending: 'الأكثر رواجًا', quickPicks: 'اختيارات سريعة', newReleases: 'جديد ورائج',
+    independent: 'مستقل (Audius)', continueListening: 'تابع الاستماع',
+    searchPlaceholder: 'ابحث عن أغاني، فنانين…', recentSearches: 'عمليات بحث سابقة',
+    liked: 'الأغاني المعجبة', playlists: 'قوائم التشغيل', recentlyPlayed: 'شُغّلت مؤخرًا',
+    newPlaylist: 'قائمة جديدة', create: 'إنشاء', playlistName: 'اسم القائمة',
+    emptyLibrary: 'لا شيء هنا بعد. أعجب بأغنية أو شغّل شيئًا وسيظهر هنا.',
+    noResults: 'لا أغاني. جرّب بحثًا آخر.',
+    searching: 'جارٍ البحث في الكتالوج الكامل…', loading: 'جارٍ التحميل…',
+    playNext: 'تشغيل التالي', addQueue: 'إضافة إلى القائمة', startRadio: 'بدء الراديو',
+    addPlaylist: 'إضافة إلى قائمة', like: 'إعجاب', unlike: 'إزالة من المعجبة',
+    queue: 'قائمة التشغيل', lyrics: 'الكلمات', noLyrics: 'لا كلمات لهذه الأغنية.',
+    settings: 'الإعدادات', theme: 'المظهر', dark: 'داكن', light: 'فاتح',
+    accent: 'اللون', language: 'اللغة', fullSongs: 'أغاني كاملة فقط — بلا مقاطع تجريبية',
+    addedQueue: 'أُضيفت إلى القائمة', willPlayNext: 'ستُشغّل تاليًا', addedPlaylist: 'أُضيفت إلى القائمة',
+    radioStarted: 'بدأ الراديو', songs: 'أغنية', back: 'رجوع', delete: 'حذف',
+    sourceNote: 'الكتالوج: YouTube Music · البث: Innertube / Piped / Audius',
+  },
+} as const
+
+const CHIPS = ['Top hits', 'Arabic hits', 'Raï', 'Phonk', 'Lo-fi', 'Workout', 'Chill', '90s classics', 'Amapiano', 'French rap']
+
+function useLocal<T extends string>(key: string, init: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => (localStorage.getItem(key) as T) || init)
+  return [v, (next: T) => { localStorage.setItem(key, next); setV(next) }]
+}
+
+export default function App() {
+  const [view, setView] = useState<View>('home')
+  const [npOpen, setNpOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [menuTrack, setMenuTrack] = useState<Track | null>(null)
+  const [toast, setToast] = useState('')
+  const [theme, setTheme] = useLocal<string>('mj-theme', 'dark')
+  const [accent, setAccent] = useLocal<string>('mj-accent', 'teal')
+  const [lang, setLang] = useLocal<Lang>('mj-lang', 'en')
+  const [likedIds, setLikedIds] = useState<Set<string>>(new Set())
+  const [searchSeed, setSearchSeed] = useState('')
+  const t = T[lang]
+  const player = usePlayer()
+
+  useEffect(() => { library.likedIds().then(setLikedIds).catch(() => {}) }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    document.documentElement.dataset.accent = accent
+    document.querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', theme === 'dark' ? '#0b0f0e' : '#f4f6f5')
+  }, [theme, accent])
+  useEffect(() => {
+    if (!toast) return
+    const id = setTimeout(() => setToast(''), 2600)
+    return () => clearTimeout(id)
+  }, [toast])
+  useEffect(() => {
+    if (player.error) setToast(player.error)
+  }, [player.error])
+
+  const toggleLike = async (track: Track) => {
+    const now = await library.toggleLike(track)
+    setLikedIds(prev => {
+      const next = new Set(prev)
+      if (now) next.add(track.id); else next.delete(track.id)
+      return next
+    })
+  }
+
+  const openSearch = (q: string) => { setSearchSeed(q); setView('search') }
+  const ctx = {t, lang, likedIds, toggleLike, setMenuTrack, setToast, openSearch}
+
+  return (
+    <div className="app" dir={lang === 'ar' ? 'rtl' : 'ltr'} lang={lang}>
+      <aside className="sidebar">
+        <div className="brand"><span className="brand-mark"><I.IconMusic size={20}/></span>MJ Music</div>
+        <nav>
+          <NavBtn active={view === 'home'} onClick={() => setView('home')} icon={<I.IconHome/>} label={t.home}/>
+          <NavBtn active={view === 'search'} onClick={() => setView('search')} icon={<I.IconSearch/>} label={t.search}/>
+          <NavBtn active={view === 'library'} onClick={() => setView('library')} icon={<I.IconLibrary/>} label={t.library}/>
+        </nav>
+        <button className="side-settings" onClick={() => setSettingsOpen(true)}>
+          <I.IconSettings size={20}/> {t.settings}
+        </button>
+        <p className="side-note">{t.fullSongs}</p>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div className="brand mobile-only"><span className="brand-mark"><I.IconMusic size={18}/></span>MJ Music</div>
+          <span className="topbar-note desktop-only">{t.fullSongs}</span>
+          <button className="icon-btn" aria-label={t.settings} onClick={() => setSettingsOpen(true)}>
+            <I.IconSettings size={21}/>
+          </button>
+        </header>
+
+        {view === 'home' && <HomeView ctx={ctx}/>}
+        {view === 'search' && <SearchView ctx={ctx} seed={searchSeed} key={searchSeed}/>}
+        {view === 'library' && <LibraryView ctx={ctx}/>}
+      </main>
+
+      {player.current && !npOpen && (
+        <MiniPlayer onOpen={() => setNpOpen(true)} liked={likedIds.has(player.current.id)}
+          onLike={() => player.current && toggleLike(player.current)}/>
+      )}
+
+      <nav className="bottom-nav">
+        <NavBtn active={view === 'home'} onClick={() => setView('home')} icon={<I.IconHome/>} label={t.home}/>
+        <NavBtn active={view === 'search'} onClick={() => setView('search')} icon={<I.IconSearch/>} label={t.search}/>
+        <NavBtn active={view === 'library'} onClick={() => setView('library')} icon={<I.IconLibrary/>} label={t.library}/>
+      </nav>
+
+      {npOpen && player.current && (
+        <NowPlaying ctx={ctx} onClose={() => setNpOpen(false)}/>
+      )}
+      {menuTrack && (
+        <TrackMenu ctx={ctx} track={menuTrack} onClose={() => setMenuTrack(null)}/>
+      )}
+      {settingsOpen && (
+        <SettingsSheet t={t} theme={theme} setTheme={setTheme} accent={accent}
+          setAccent={setAccent} lang={lang} setLang={setLang} onClose={() => setSettingsOpen(false)}/>
+      )}
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  )
+}
+
+interface Ctx {
+  t: typeof T.en | typeof T.ar
+  lang: Lang
+  likedIds: Set<string>
+  toggleLike: (t: Track) => void
+  setMenuTrack: (t: Track | null) => void
+  setToast: (s: string) => void
+  openSearch: (q: string) => void
+}
+
+function NavBtn({active, onClick, icon, label}: {active: boolean; onClick: () => void; icon: React.ReactNode; label: string}) {
+  return (
+    <button className={`nav-btn ${active ? 'active' : ''}`} onClick={onClick} aria-current={active}>
+      {icon}<span>{label}</span>
+    </button>
+  )
+}
+
+function Artwork({track, className}: {track: Track; className?: string}) {
+  const [stage, setStage] = useState(0)
+  if (!track.artwork || stage > 1) {
+    return <div className={`art art-fallback ${className || ''}`}><I.IconMusic size={22}/></div>
+  }
+  const src = stage === 0 ? track.artwork : `/api/proxy?url=${encodeURIComponent(track.artwork)}`
+  return <img className={`art ${className || ''}`} src={src} alt="" loading="lazy"
+    onError={() => setStage(s => s + 1)} referrerPolicy="no-referrer"/>
+}
+
+function SongRow({ctx, track, list, rank}: {ctx: Ctx; track: Track; list: Track[]; rank?: number}) {
+  const player = usePlayer()
+  const isCurrent = player.current?.id === track.id
+  return (
+    <div className={`song-row ${isCurrent ? 'current' : ''}`}
+      onClick={() => player.playTrack(track, list)}>
+      {rank != null && <span className="rank">{rank}</span>}
+      <Artwork track={track} className="art-row"/>
+      <div className="song-meta">
+        <div className="song-title">{track.title}</div>
+        <div className="song-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+      </div>
+      {isCurrent && player.playing && (
+        <span className="eq" aria-hidden="true"><i/><i/><i/></span>
+      )}
+      <span className="song-dur">{track.duration ? fmtTime(track.duration) : ''}</span>
+      <button className={`icon-btn small ${ctx.likedIds.has(track.id) ? 'liked' : ''}`}
+        aria-label={ctx.t.like}
+        onClick={e => { e.stopPropagation(); ctx.toggleLike(track) }}>
+        {ctx.likedIds.has(track.id) ? <I.IconHeartFill size={19}/> : <I.IconHeart size={19}/>}
+      </button>
+      <button className="icon-btn small" aria-label="More"
+        onClick={e => { e.stopPropagation(); ctx.setMenuTrack(track) }}>
+        <I.IconMore size={19}/>
+      </button>
+    </div>
+  )
+}
+
+function Shelf({title, tracks, icon}: {ctx?: Ctx; title: string; tracks: Track[]; icon?: React.ReactNode}) {
+  const player = usePlayer()
+  if (!tracks.length) return null
+  return (
+    <section className="shelf">
+      <h2 className="shelf-title">{icon}{title}</h2>
+      <div className="shelf-scroll">
+        {tracks.map(track => (
+          <button key={track.id} className="card" onClick={() => player.playTrack(track, tracks)}>
+            <Artwork track={track} className="art-card"/>
+            <span className="card-play"><I.IconPlay size={18}/></span>
+            <span className="card-title">{track.title}</span>
+            <span className="card-sub">{track.artist}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function HomeView({ctx}: {ctx: Ctx}) {
+  const player = usePlayer()
+  const {data, isLoading, isError} = useQuery({queryKey: ['home'], queryFn: homeData})
+  const {data: recent = []} = useQuery({
+    queryKey: ['recent', player.current?.id],
+    queryFn: () => library.recentTracks(12),
+  })
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? ctx.t.goodMorning : hour < 18 ? ctx.t.goodAfternoon : ctx.t.goodEvening
+  const hero = data?.trending[0]
+
+  return (
+    <div className="view">
+      <h1 className="greeting">{greeting}</h1>
+      <div className="chips">
+        {CHIPS.map(c => (
+          <button key={c} className="chip" onClick={() => ctx.openSearch(c)}>{c}</button>
+        ))}
+      </div>
+
+      {isLoading && <div className="skeleton-wrap"><div className="skeleton hero-sk"/><div className="skeleton row-sk"/><div className="skeleton row-sk"/></div>}
+      {isError && <p className="empty">Could not load the catalog. Check your connection and reopen.</p>}
+
+      {hero && (
+        <button className="hero" onClick={() => player.playTrack(hero, data!.trending)}>
+          <Artwork track={hero} className="hero-art"/>
+          <span className="hero-shade"/>
+          <span className="hero-text">
+            <span className="hero-kicker"><I.IconFlame size={15}/> {ctx.t.trending}</span>
+            <span className="hero-title">{hero.title}</span>
+            <span className="hero-sub">{hero.artist}</span>
+          </span>
+          <span className="hero-play"><I.IconPlay size={22}/></span>
+        </button>
+      )}
+
+      {recent.length > 0 && (
+        <section className="shelf">
+          <h2 className="shelf-title"><I.IconClock size={19}/>{ctx.t.continueListening}</h2>
+          <div className="song-list">
+            {recent.slice(0, 5).map(track => (
+              <SongRow key={track.id} ctx={ctx} track={track} list={recent}/>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {data && data.trending.length > 1 && (
+        <section className="shelf">
+          <h2 className="shelf-title"><I.IconSpark size={19}/>{ctx.t.quickPicks}</h2>
+          <div className="song-list two-col">
+            {data.trending.slice(1, 9).map(track => (
+              <SongRow key={track.id} ctx={ctx} track={track} list={data.trending}/>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {data && <Shelf ctx={ctx} title={ctx.t.trending} tracks={data.trending.slice(0, 16)} icon={<I.IconFlame size={19}/>}/>}
+      {data && <Shelf ctx={ctx} title={ctx.t.newReleases} tracks={data.newReleases.slice(0, 16)}/>}
+      {data && <Shelf ctx={ctx} title={ctx.t.independent} tracks={data.independent.slice(0, 16)}/>}
+      <p className="source-note">{ctx.t.sourceNote}</p>
+    </div>
+  )
+}
+
+function SearchView({ctx, seed}: {ctx: Ctx; seed: string}) {
+  const [q, setQ] = useState(seed)
+  const [submitted, setSubmitted] = useState(seed)
+  const [sugg, setSugg] = useState<string[]>([])
+  const [focused, setFocused] = useState(false)
+  const {data: recentSearches = []} = useQuery({queryKey: ['searches'], queryFn: () => library.recentSearches()})
+  const {data, isFetching} = useQuery({
+    queryKey: ['search', submitted],
+    queryFn: () => searchSongs(submitted),
+    enabled: submitted.trim().length > 1,
+  })
+
+  useEffect(() => {
+    if (!focused || q.trim().length < 2 || q === submitted) { setSugg([]); return }
+    const id = setTimeout(() => { suggestions(q).then(setSugg).catch(() => setSugg([])) }, 250)
+    return () => clearTimeout(id)
+  }, [q, focused, submitted])
+
+  const run = (value: string) => {
+    setQ(value); setSubmitted(value); setSugg([])
+    library.addSearch(value).catch(() => {})
+  }
+
+  return (
+    <div className="view">
+      <h1 className="greeting">{ctx.t.search}</h1>
+      <div className="search-box">
+        <I.IconSearch size={20}/>
+        <input value={q} autoFocus={!seed}
+          placeholder={ctx.t.searchPlaceholder}
+          onChange={e => setQ(e.target.value)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setTimeout(() => setFocused(false), 180)}
+          onKeyDown={e => { if (e.key === 'Enter') run(q) }}/>
+        {q && <button className="icon-btn small" aria-label="Clear" onClick={() => { setQ(''); setSubmitted('') }}><I.IconX size={17}/></button>}
+      </div>
+
+      {sugg.length > 0 && (
+        <div className="suggestions">
+          {sugg.map(s => (
+            <button key={s} onClick={() => run(s)}><I.IconSearch size={16}/>{s}</button>
+          ))}
+        </div>
+      )}
+
+      {!submitted && (
+        <>
+          <div className="chips">
+            {CHIPS.map(c => <button key={c} className="chip" onClick={() => run(c)}>{c}</button>)}
+          </div>
+          {recentSearches.length > 0 && (
+            <section className="shelf">
+              <h2 className="shelf-title"><I.IconClock size={19}/>{ctx.t.recentSearches}</h2>
+              <div className="chips">
+                {recentSearches.map(s => <button key={s} className="chip ghost" onClick={() => run(s)}>{s}</button>)}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      {submitted && isFetching && <p className="empty">{ctx.t.searching}</p>}
+      {submitted && !isFetching && data && data.tracks.length === 0 && <p className="empty">{ctx.t.noResults}</p>}
+      {data && data.tracks.length > 0 && (
+        <div className="song-list">
+          {data.tracks.map((track, i) => (
+            <SongRow key={track.id + i} ctx={ctx} track={track} list={data.tracks}/>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function LibraryView({ctx}: {ctx: Ctx}) {
+  const player = usePlayer()
+  const [refresh, setRefresh] = useState(0)
+  const [openPlaylist, setOpenPlaylist] = useState<PlaylistRow | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
+  const {data: liked = []} = useQuery({queryKey: ['liked', refresh, ctx.likedIds.size], queryFn: () => library.likedTracks()})
+  const {data: recent = []} = useQuery({queryKey: ['recent-lib', refresh], queryFn: () => library.recentTracks(30)})
+  const {data: playlists = []} = useQuery({queryKey: ['playlists', refresh], queryFn: () => library.playlists()})
+
+  if (openPlaylist) {
+    const pl = playlists.find(p => p.id === openPlaylist.id) || openPlaylist
+    return (
+      <div className="view">
+        <button className="back-btn" onClick={() => setOpenPlaylist(null)}>‹ {ctx.t.back}</button>
+        <h1 className="greeting">{pl.name}</h1>
+        <p className="sub-note">{pl.tracks.length} {ctx.t.songs}</p>
+        {pl.tracks.length > 0 && (
+          <button className="primary-btn" onClick={() => player.playQueue(pl.tracks, 0)}>
+            <I.IconPlay size={18}/> Play
+          </button>
+        )}
+        <div className="song-list">
+          {pl.tracks.map(track => <SongRow key={track.id} ctx={ctx} track={track} list={pl.tracks}/>)}
+        </div>
+        <button className="danger-btn" onClick={async () => {
+          await library.deletePlaylist(pl.id); setOpenPlaylist(null); setRefresh(r => r + 1)
+        }}><I.IconTrash size={17}/> {ctx.t.delete}</button>
+      </div>
+    )
+  }
+
+  const empty = !liked.length && !recent.length && !playlists.length
+  return (
+    <div className="view">
+      <h1 className="greeting">{ctx.t.library}</h1>
+      {empty && <p className="empty">{ctx.t.emptyLibrary}</p>}
+
+      <section className="shelf">
+        <h2 className="shelf-title">{ctx.t.playlists}
+          <button className="icon-btn small add" aria-label={ctx.t.newPlaylist} onClick={() => setCreating(c => !c)}>
+            <I.IconPlus size={19}/>
+          </button>
+        </h2>
+        {creating && (
+          <form className="create-row" onSubmit={async e => {
+            e.preventDefault()
+            if (!name.trim()) return
+            await library.createPlaylist(name.trim())
+            setName(''); setCreating(false); setRefresh(r => r + 1)
+          }}>
+            <input value={name} onChange={e => setName(e.target.value)} placeholder={ctx.t.playlistName} autoFocus/>
+            <button className="primary-btn small" type="submit">{ctx.t.create}</button>
+          </form>
+        )}
+        <div className="playlist-grid">
+          {playlists.map(pl => (
+            <button key={pl.id} className="playlist-card" onClick={() => setOpenPlaylist(pl)}>
+              {pl.tracks[0]
+                ? <Artwork track={pl.tracks[0]} className="art-card"/>
+                : <div className="art art-card art-fallback"><I.IconMusic size={26}/></div>}
+              <span className="card-title">{pl.name}</span>
+              <span className="card-sub">{pl.tracks.length} {ctx.t.songs}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {liked.length > 0 && (
+        <section className="shelf">
+          <h2 className="shelf-title"><I.IconHeartFill size={18}/>{ctx.t.liked}</h2>
+          <div className="song-list">
+            {liked.map(track => <SongRow key={track.id} ctx={ctx} track={track} list={liked}/>)}
+          </div>
+        </section>
+      )}
+      {recent.length > 0 && (
+        <section className="shelf">
+          <h2 className="shelf-title"><I.IconClock size={19}/>{ctx.t.recentlyPlayed}</h2>
+          <div className="song-list">
+            {recent.map(track => <SongRow key={track.id} ctx={ctx} track={track} list={recent}/>)}
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}
+
+function MiniPlayer({onOpen, liked, onLike}: {onOpen: () => void; liked: boolean; onLike: () => void}) {
+  const player = usePlayer()
+  const track = player.current!
+  const pct = player.duration ? Math.min(100, (player.position / player.duration) * 100) : 0
+  return (
+    <div className="mini-player" onClick={onOpen} role="button" aria-label={track.title}>
+      <Artwork track={track} className="art-mini"/>
+      <div className="song-meta">
+        <div className="song-title">{track.title}</div>
+        <div className="song-sub">{player.resolving ? 'Loading full song…' : track.artist}</div>
+      </div>
+      <button className={`icon-btn ${liked ? 'liked' : ''}`} aria-label="Like"
+        onClick={e => { e.stopPropagation(); onLike() }}>
+        {liked ? <I.IconHeartFill size={20}/> : <I.IconHeart size={20}/>}
+      </button>
+      <button className="mini-play" aria-label={player.playing ? 'Pause' : 'Play'}
+        onClick={e => { e.stopPropagation(); player.toggle() }}>
+        {player.resolving ? <span className="spinner"/> : player.playing ? <I.IconPause size={20}/> : <I.IconPlay size={20}/>}
+      </button>
+      <button className="icon-btn" aria-label="Next"
+        onClick={e => { e.stopPropagation(); player.next(true) }}>
+        <I.IconNext size={21}/>
+      </button>
+      <span className="mini-progress" style={{width: `${pct}%`}}/>
+    </div>
+  )
+}
+
+function NowPlaying({ctx, onClose}: {ctx: Ctx; onClose: () => void}) {
+  const player = usePlayer()
+  const track = player.current!
+  const [panel, setPanel] = useState<'none' | 'queue' | 'lyrics'>('none')
+  const [lyrics, setLyrics] = useState<Lyrics | null | 'loading'>('loading')
+  const activeLineRef = useRef<HTMLParagraphElement | null>(null)
+
+  useEffect(() => {
+    setLyrics('loading')
+    let live = true
+    fetchLyrics(track).then(l => { if (live) setLyrics(l) })
+    return () => { live = false }
+  }, [track.id])
+
+  const activeIdx = useMemo(() => {
+    if (!lyrics || lyrics === 'loading' || !lyrics.synced.length) return -1
+    let idx = -1
+    lyrics.synced.forEach((line, i) => { if (player.position >= line.time) idx = i })
+    return idx
+  }, [lyrics, player.position])
+
+  useEffect(() => {
+    activeLineRef.current?.scrollIntoView({block: 'center', behavior: 'smooth'})
+  }, [activeIdx])
+
+  const liked = ctx.likedIds.has(track.id)
+  return (
+    <div className="now-playing">
+      <div className="np-bg"><Artwork track={track} className="np-bg-art"/></div>
+      <div className="np-content">
+        <header className="np-head">
+          <button className="icon-btn" aria-label="Close" onClick={onClose}><I.IconChevronDown size={26}/></button>
+          <span className="np-kicker">MJ Music</span>
+          <button className="icon-btn" aria-label="More" onClick={() => ctx.setMenuTrack(track)}><I.IconMore size={22}/></button>
+        </header>
+
+        <div className={`np-art-wrap ${player.playing ? 'playing' : ''}`}>
+          <Artwork track={track} className="np-art"/>
+        </div>
+
+        <div className="np-meta">
+          <div>
+            <h2 className="np-title">{track.title}</h2>
+            <p className="np-artist">{track.artist}{track.album ? ` · ${track.album}` : ''}</p>
+            {player.via && <p className="np-via">{player.resolving ? 'Resolving full stream…' : player.via}</p>}
+          </div>
+          <button className={`icon-btn big ${liked ? 'liked' : ''}`} aria-label={ctx.t.like}
+            onClick={() => ctx.toggleLike(track)}>
+            {liked ? <I.IconHeartFill size={25}/> : <I.IconHeart size={25}/>}
+          </button>
+        </div>
+
+        <div className="np-seek">
+          <input type="range" min={0} max={player.duration || 0} step={0.1}
+            value={Math.min(player.position, player.duration || 0)}
+            onChange={e => player.seek(Number(e.target.value))}
+            aria-label="Seek"
+            style={{'--pct': `${player.duration ? (player.position / player.duration) * 100 : 0}%`} as React.CSSProperties}/>
+          <div className="np-times"><span>{fmtTime(player.position)}</span><span>{fmtTime(player.duration)}</span></div>
+        </div>
+
+        <div className="np-controls">
+          <button className={`icon-btn ${player.shuffle ? 'on' : ''}`} aria-label="Shuffle"
+            onClick={player.toggleShuffle}><I.IconShuffle size={21}/></button>
+          <button className="icon-btn big" aria-label="Previous" onClick={() => player.prev()}><I.IconPrev size={30}/></button>
+          <button className="np-play" aria-label={player.playing ? 'Pause' : 'Play'} onClick={player.toggle}>
+            {player.resolving ? <span className="spinner"/> : player.playing ? <I.IconPause size={30}/> : <I.IconPlay size={30}/>}
+          </button>
+          <button className="icon-btn big" aria-label="Next" onClick={() => player.next(true)}><I.IconNext size={30}/></button>
+          <button className={`icon-btn ${player.repeat !== 'off' ? 'on' : ''}`} aria-label="Repeat"
+            onClick={player.cycleRepeat}>
+            <I.IconRepeat size={21}/>{player.repeat === 'one' && <span className="repeat-one">1</span>}
+          </button>
+        </div>
+
+        <div className="np-actions">
+          <button className={panel === 'lyrics' ? 'on' : ''} onClick={() => setPanel(panel === 'lyrics' ? 'none' : 'lyrics')}>
+            <I.IconLyrics size={19}/> {ctx.t.lyrics}
+          </button>
+          <button className={panel === 'queue' ? 'on' : ''} onClick={() => setPanel(panel === 'queue' ? 'none' : 'queue')}>
+            <I.IconQueue size={19}/> {ctx.t.queue} ({player.queue.length})
+          </button>
+          <button onClick={() => { player.startRadio(track); ctx.setToast(ctx.t.radioStarted) }}>
+            <I.IconRadio size={19}/> Radio
+          </button>
+        </div>
+
+        {panel === 'lyrics' && (
+          <div className="np-panel lyrics-panel">
+            {lyrics === 'loading' && <p className="empty">{ctx.t.loading}</p>}
+            {lyrics === null && <p className="empty">{ctx.t.noLyrics}</p>}
+            {lyrics && lyrics !== 'loading' && lyrics.synced.length > 0 && lyrics.synced.map((line, i) => (
+              <p key={i} ref={i === activeIdx ? activeLineRef : undefined}
+                className={`lyric-line ${i === activeIdx ? 'active' : ''}`}
+                onClick={() => player.seek(line.time)}>
+                {line.text || '♪'}
+              </p>
+            ))}
+            {lyrics && lyrics !== 'loading' && !lyrics.synced.length && lyrics.plain && (
+              <pre className="lyrics-plain">{lyrics.plain}</pre>
+            )}
+          </div>
+        )}
+        {panel === 'queue' && (
+          <div className="np-panel">
+            {player.queue.map((qt, i) => (
+              <div key={qt.id + i} className={`queue-row ${i === player.index ? 'current' : ''}`}
+                onClick={() => player.jumpTo(i)}>
+                <Artwork track={qt} className="art-row"/>
+                <div className="song-meta">
+                  <div className="song-title">{qt.title}</div>
+                  <div className="song-sub">{qt.artist}</div>
+                </div>
+                {i !== player.index && (
+                  <button className="icon-btn small" aria-label="Remove"
+                    onClick={e => { e.stopPropagation(); player.removeFromQueue(i) }}>
+                    <I.IconX size={16}/>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function TrackMenu({ctx, track, onClose}: {ctx: Ctx; track: Track; onClose: () => void}) {
+  const player = usePlayer()
+  const {data: playlists = []} = useQuery({queryKey: ['playlists-menu'], queryFn: () => library.playlists()})
+  const [showPlaylists, setShowPlaylists] = useState(false)
+  const act = (fn: () => void, msg?: string) => { fn(); if (msg) ctx.setToast(msg); onClose() }
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" onClick={e => e.stopPropagation()}>
+        <div className="sheet-head">
+          <Artwork track={track} className="art-row"/>
+          <div className="song-meta">
+            <div className="song-title">{track.title}</div>
+            <div className="song-sub">{track.artist}</div>
+          </div>
+          <button className="icon-btn" aria-label="Close" onClick={onClose}><I.IconX size={20}/></button>
+        </div>
+        <button className="sheet-item" onClick={() => act(() => player.playNextInQueue(track), ctx.t.willPlayNext)}>
+          <I.IconNext size={20}/> {ctx.t.playNext}
+        </button>
+        <button className="sheet-item" onClick={() => act(() => player.addToQueue(track), ctx.t.addedQueue)}>
+          <I.IconQueue size={20}/> {ctx.t.addQueue}
+        </button>
+        <button className="sheet-item" onClick={() => act(() => player.startRadio(track), ctx.t.radioStarted)}>
+          <I.IconRadio size={20}/> {ctx.t.startRadio}
+        </button>
+        <button className="sheet-item" onClick={() => ctx.toggleLike(track)}>
+          {ctx.likedIds.has(track.id) ? <I.IconHeartFill size={20}/> : <I.IconHeart size={20}/>}
+          {ctx.likedIds.has(track.id) ? ctx.t.unlike : ctx.t.like}
+        </button>
+        <button className="sheet-item" onClick={() => setShowPlaylists(s => !s)}>
+          <I.IconPlus size={20}/> {ctx.t.addPlaylist}
+        </button>
+        {showPlaylists && playlists.map(pl => (
+          <button key={pl.id} className="sheet-item indent"
+            onClick={() => act(() => { library.addToPlaylist(pl.id, track) }, ctx.t.addedPlaylist)}>
+            <I.IconLibrary size={18}/> {pl.name}
+          </button>
+        ))}
+        {showPlaylists && !playlists.length && (
+          <button className="sheet-item indent" onClick={() => act(() => {
+            library.createPlaylist('My playlist', track)
+          }, ctx.t.addedPlaylist)}>
+            <I.IconPlus size={18}/> {ctx.t.newPlaylist}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SettingsSheet({t, theme, setTheme, accent, setAccent, lang, setLang, onClose}: {
+  t: typeof T.en | typeof T.ar
+  theme: string; setTheme: (v: string) => void
+  accent: string; setAccent: (v: string) => void
+  lang: Lang; setLang: (v: Lang) => void
+  onClose: () => void
+}) {
+  const Seg = ({options, value, onChange}: {options: [string, string][]; value: string; onChange: (v: any) => void}) => (
+    <div className="seg">
+      {options.map(([v, label]) => (
+        <button key={v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{label}</button>
+      ))}
+    </div>
+  )
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" onClick={e => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h3>{t.settings}</h3>
+          <button className="icon-btn" aria-label="Close" onClick={onClose}><I.IconX size={20}/></button>
+        </div>
+        <div className="setting-row"><span>{theme === 'dark' ? <I.IconMoon size={19}/> : <I.IconSun size={19}/>} {t.theme}</span>
+          <Seg options={[['dark', t.dark], ['light', t.light]]} value={theme} onChange={setTheme}/></div>
+        <div className="setting-row"><span><I.IconSpark size={19}/> {t.accent}</span>
+          <div className="accent-dots">
+            <button aria-label="Teal" className={`dot teal ${accent === 'teal' ? 'active' : ''}`} onClick={() => setAccent('teal')}/>
+            <button aria-label="Orange" className={`dot orange ${accent === 'orange' ? 'active' : ''}`} onClick={() => setAccent('orange')}/>
+          </div></div>
+        <div className="setting-row"><span><I.IconGlobe size={19}/> {t.language}</span>
+          <Seg options={[['en', 'English'], ['ar', 'العربية']]} value={lang} onChange={setLang}/></div>
+        <p className="source-note">{t.sourceNote}</p>
+      </div>
+    </div>
+  )
+}
