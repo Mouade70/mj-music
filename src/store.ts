@@ -2,7 +2,8 @@ import { create } from 'zustand';
 import type { Track, Quality } from './types';
 import { streamFor, suggestions, resolveSong } from './engine/saavn';
 import { audiusMatch } from './engine/audius';
-import { addHistory } from './db';
+import { addHistory, logEvent } from './db';
+import { objectUrlFor } from './engine/downloads';
 
 export type Repeat = 'off' | 'all' | 'one';
 interface PlayerState {
@@ -15,7 +16,7 @@ interface PlayerState {
   seek: (s: number) => void; setShuffle: (v: boolean) => void; cycleRepeat: () => void;
   setQuality: (q: Quality) => void; enqueueNext: (t: Track) => void;
   jumpTo: (i: number) => void; startRadio: (t: Track) => Promise<void>;
-  clearError: () => void;
+  clearError: () => void; sleepAt: number | null; setSleep: (min: number | null) => void; eq: string; setEq: (v: string) => void;
 }
 export const audio = new Audio();
 audio.preload = 'auto';
@@ -28,7 +29,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   const s = get(); const track = current(s);
   if (!track) return;
   set({ loading: true, error: null, position: 0, duration: track.duration || 0 });
-  let url = streamFor(track, s.quality);
+  let url = await objectUrlFor(track.id).catch(() => null) || streamFor(track, s.quality);
   // Re-resolve stale saavn rows (e.g. from library) if streams missing
   if (!url && track.source === 'saavn') {
     const fresh = await resolveSong(track.sourceId).catch(() => null);
@@ -41,7 +42,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   if (!url) { set({ loading: false, playing: false, error: 'unavailable' }); return; }
   audio.src = url;
   updateMediaSession(track, get, set);
-  addHistory(track);
+  addHistory(track); logEvent('play', track);
   try { await audio.play(); set({ playing: true, loading: false }); failures = 0; }
   catch { set({ playing: false, loading: false }); }
   // Radio: top up queue when running low
@@ -102,6 +103,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   next: (auto = false) => {
     const s = get(); if (!s.queue.length) return;
+    if (!auto && audio.currentTime < 30 && audio.currentTime > 2) logEvent('skip', current(s));
     if (auto && s.repeat === 'one') { audio.currentTime = 0; void audio.play(); return; }
     const pos = order.indexOf(s.index);
     let nextIdx: number | undefined = order[pos + 1];
@@ -141,6 +143,10 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       if (more.length) { set({ queue: [t, ...more.filter((x) => x.id !== t.id)] }); rebuildOrder(get); }
     } catch { /* keep single track */ }
   },
+  sleepAt: null,
+  setSleep: (min) => { set({ sleepAt: min ? Date.now() + min * 60000 : null }); },
+  eq: localStorage.getItem('mj-eq') || 'flat',
+  setEq: (v) => { localStorage.setItem('mj-eq', v); set({ eq: v }); applyEq(v); },
   clearError: () => set({ error: null }),
 }));
 
@@ -159,3 +165,30 @@ audio.addEventListener('error', () => {
   else usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });
 });
 export const useCurrent = () => usePlayer((s) => s.queue[s.index]);
+
+// Equalizer via WebAudio (best-effort; needs CORS-clean stream)
+let eqCtx: AudioContext | null = null; let eqFilters: BiquadFilterNode[] = [];
+const EQ_PRESETS: Record<string, number[]> = {
+  flat: [0,0,0,0,0], bass: [7,4,0,-1,0], vocal: [-2,0,4,3,1], treble: [0,-1,0,4,7], night: [3,2,0,-2,-4],
+};
+function applyEq(name: string) {
+  try {
+    if (!eqCtx) {
+      audio.crossOrigin = 'anonymous';
+      eqCtx = new AudioContext();
+      const src = eqCtx.createMediaElementSource(audio);
+      const freqs = [60, 230, 910, 3600, 14000];
+      eqFilters = freqs.map((f) => { const b = eqCtx!.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = 0.9; return b; });
+      let node: AudioNode = src;
+      for (const f of eqFilters) { node.connect(f); node = f; }
+      node.connect(eqCtx.destination);
+    }
+    void eqCtx.resume();
+    const gains = EQ_PRESETS[name] || EQ_PRESETS.flat;
+    eqFilters.forEach((f, i) => { f.gain.value = gains[i] || 0; });
+  } catch { /* EQ unavailable for this stream */ }
+}
+setInterval(() => {
+  const at = usePlayer.getState().sleepAt;
+  if (at && Date.now() >= at) { audio.pause(); usePlayer.setState({ playing: false, sleepAt: null }); }
+}, 5000);

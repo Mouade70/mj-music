@@ -1,104 +1,102 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { T, type Lang, type Strings } from './i18n';
-import type { Track, Album, Artist, ArtistPage, AlbumPage, Quality } from './types';
+import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
-import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, dedupe } from './engine/saavn';
+import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, mapSong, mapAlbum, mapArtist } from './engine/saavn';
 import { searchAudius } from './engine/audius';
 import { fetchLyrics, type LyricLine } from './engine/lyrics';
+import { rankTracks, splitOfficial } from './engine/rank';
+import { enrichArtwork } from './engine/artwork';
+import { madeForYou } from './engine/recommend';
+import { detectAndParse, fetchDeezerPlaylist, fetchSpotifyPlaylist, type ImportedList } from './engine/importer';
+import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { usePlayer, useCurrent } from './store';
-import { db, type Playlist } from './db';
+import { db, logEvent, type Playlist } from './db';
 
 type Route =
-  | { name: 'home' } | { name: 'search'; q?: string } | { name: 'library' }
-  | { name: 'artist'; id: string } | { name: 'album'; id: string }
-  | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' };
+  | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
+  | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
+  | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' }
+  | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] };
 
 const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   const [data, setData] = useState<T | null>(null);
   const [err, setErr] = useState(false);
-  useEffect(() => { let on = true; setErr(false);
+  useEffect(() => { let on = true; setErr(false); setData(null);
     fn().then((d) => on && setData(d)).catch(() => on && setErr(true));
     return () => { on = false; }; // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return { data, err };
 };
+type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
 
 export default function App() {
-  const [route, setRoute] = useState<Route>({ name: 'home' });
+  const [route, setRoute] = useState<Route>({ name: 'listen' });
   const [stack, setStack] = useState<Route[]>([]);
   const [lang, setLang] = useState<Lang>((localStorage.getItem('mj-lang') as Lang) || 'en');
-  const [theme, setTheme] = useState(localStorage.getItem('mj-theme') ||
-    (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+  const [theme, setTheme] = useState(localStorage.getItem('mj-theme') || 'light');
   const [nowOpen, setNowOpen] = useState(false);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const t = T[lang];
   const current = useCurrent();
   const error = usePlayer((s) => s.error);
   const clearError = usePlayer((s) => s.clearError);
-
-  useEffect(() => {
-    document.documentElement.lang = lang;
-    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    localStorage.setItem('mj-lang', lang);
-  }, [lang]);
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem('mj-theme', theme);
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#121110' : '#f5f1ea');
-  }, [theme]);
-  useEffect(() => { if (error) { const id = setTimeout(clearError, 5000); return () => clearTimeout(id); } }, [error, clearError]);
-
+  useEffect(() => { document.documentElement.lang = lang; document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr'; localStorage.setItem('mj-lang', lang); }, [lang]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('mj-theme', theme);
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff'); }, [theme]);
+  useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
   const go = useCallback((r: Route) => { setStack((s) => [...s, route]); setRoute(r); window.scrollTo(0, 0); }, [route]);
   const tab = (r: Route) => { setStack([]); setRoute(r); window.scrollTo(0, 0); };
-  const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'home' }); };
-
-  const ctx = { t, lang, go, openMenu: setMenuTrack };
-  const isTab = ['home', 'search', 'library'].includes(route.name);
-
+  const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
+  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack };
+  const tabs = [
+    { name: 'listen' as const, icon: 'play', label: t.listenNow },
+    { name: 'browse' as const, icon: 'compass', label: t.browse },
+    { name: 'radio' as const, icon: 'radio', label: t.radio },
+    { name: 'library' as const, icon: 'library', label: t.library },
+    { name: 'search' as const, icon: 'search', label: t.search },
+  ];
+  const isTab = tabs.some((x) => x.name === route.name);
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark"><Icon name="disc" size={26} /></span>
-          <span className="brand-name">MJ <em>Music</em></span></div>
-        <nav>
-          {(['home', 'search', 'library'] as const).map((n) => (
-            <button key={n} className={route.name === n ? 'nav-item active' : 'nav-item'} onClick={() => tab({ name: n })}>
-              <Icon name={n} size={21} />{t[n]}
+        <div className="brand"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
+        <div className="searchbox side-search" onClick={() => tab({ name: 'search' })}>
+          <Icon name="search" size={16} /><span>{t.search}</span>
+        </div>
+        <nav className="side-nav">
+          {tabs.map((x) => (
+            <button key={x.name} className={route.name === x.name ? 'nav-item active' : 'nav-item'} onClick={() => tab({ name: x.name })}>
+              <Icon name={x.icon} size={20} />{x.label}
             </button>
           ))}
         </nav>
-        <p className="side-note">{t.fullOnly}</p>
-        <p className="side-note dim">{t.madeBy}</p>
       </aside>
-
       <main className="main">
-        {!isTab && (
-          <button className="back-btn" onClick={back} aria-label="Back">
-            <Icon name="back" size={20} className="rtl-flip" />
-          </button>
-        )}
-        {route.name === 'home' && <Home {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
+        {!isTab && <button className="icon-btn back-btn" onClick={back} aria-label="Back"><Icon name="back" size={20} className="rtl-flip" /></button>}
+        {route.name === 'listen' && <ListenNow {...ctx} />}
+        {route.name === 'browse' && <Browse {...ctx} />}
+        {route.name === 'radio' && <RadioView {...ctx} />}
+        {route.name === 'library' && <Library {...ctx} />}
         {route.name === 'search' && <SearchView key={route.q || ''} {...ctx} initial={route.q} />}
-        {route.name === 'library' && <Library {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
         {route.name === 'artist' && <ArtistView {...ctx} id={route.id} />}
         {route.name === 'album' && <AlbumView {...ctx} id={route.id} />}
         {route.name === 'playlist' && <PlaylistView {...ctx} id={route.id} />}
         {route.name === 'favorites' && <CollectionView {...ctx} kind="favorites" />}
         {route.name === 'history' && <CollectionView {...ctx} kind="history" />}
-        <footer className="footer">
-          <span className="brand-name small">MJ <em>Music</em></span>
-          <p>{t.fullOnly} {t.madeBy}.</p>
-        </footer>
+        {route.name === 'downloads' && <DownloadsView {...ctx} />}
+        {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
+        {route.name === 'import' && <ImportView {...ctx} />}
+        {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
-
       {error && <div className="toast" role="alert">{t.error}</div>}
       <div className="dock">
         {current && <MiniPlayer onOpen={() => setNowOpen(true)} />}
-        <nav className="tabbar glass" aria-label="Main">
-          {(['home', 'search', 'library'] as const).map((n) => (
-            <button key={n} className={route.name === n ? 'tab active' : 'tab'} onClick={() => tab({ name: n })}>
-              <Icon name={n} size={23} /><span>{t[n]}</span>
+        <nav className="tabbar" aria-label="Main">
+          {tabs.map((x) => (
+            <button key={x.name} className={route.name === x.name ? 'tab active' : 'tab'} onClick={() => tab({ name: x.name })}>
+              <Icon name={x.icon} size={24} /><span>{x.label}</span>
             </button>
           ))}
         </nav>
@@ -109,662 +107,595 @@ export default function App() {
   );
 }
 
-type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
-
-/* ---------- shared bits ---------- */
+/* ---------- shared ---------- */
 function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
-  return src
-    ? <img className={`cover ${className}`} src={src} alt={alt} loading="lazy" />
-    : <span className={`cover cover-empty ${className}`}><Icon name="disc" size={28} /></span>;
+  return src ? <img className={className} src={src} alt={alt} loading="lazy" />
+    : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
 }
-function EqBars() { return <span className="eq" aria-hidden="true"><i /><i /><i /></span>; }
+function Section({ title, children, onSeeAll, t }: { title: string; children: React.ReactNode; onSeeAll?: () => void; t?: Strings }) {
+  return <section className="section"><div className="section-head"><h2>{title}</h2>
+    {onSeeAll && <button className="see-all" onClick={onSeeAll}>{t?.seeAll}<Icon name="chevR" size={14} className="rtl-flip" /></button>}
+  </div>{children}</section>;
+}
+function TrackCard({ track, list }: { track: Track; list: Track[] }) {
+  const play = usePlayer((s) => s.playTrack);
+  return <button className="card" onClick={() => play(track, list)}>
+    <Cover src={track.cover} alt={track.title} className="card-art" />
+    <span className="card-title">{track.title}</span><span className="card-sub">{track.artist}</span>
+  </button>;
+}
+function Shelf({ tracks }: { tracks: Track[]; ctx: Ctx }) {
+  if (!tracks.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
+  return <div className="shelf">{tracks.map((tr) => <TrackCard key={tr.id} track={tr} list={tracks} />)}</div>;
+}
+function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?: boolean }) {
+  const play = usePlayer((s) => s.playTrack);
+  const current = useCurrent(); const playing = usePlayer((s) => s.playing);
+  return <div className="rows">{tracks.map((tr, i) => (
+    <div key={tr.id + i} className={`row ${current?.id === tr.id ? 'playing' : ''}`} onClick={() => play(tr, tracks)}>
+      {numbered && <span className="row-num">{i + 1}</span>}
+      <Cover src={tr.cover} alt={tr.title} className="row-art" />
+      <div className="row-main"><span className="row-title">{tr.title}</span>
+        <span className="row-sub">{tr.artist}{tr.album ? ` · ${tr.album}` : ''}</span></div>
+      {current?.id === tr.id && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
+      <span className="row-end">{fmtTime(tr.duration)}
+        <button className="icon-btn small" aria-label="More" onClick={(e) => { e.stopPropagation(); ctx.openMenu(tr); }}>
+          <Icon name="dots" size={18} /></button></span>
+    </div>))}</div>;
+}
+function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
+  return <div className="shelf">{albums.map((a) => (
+    <button key={a.id} className="card" onClick={() => ctx.go({ name: 'album', id: a.id })}>
+      <Cover src={a.cover} alt={a.name} className="card-art" />
+      <span className="card-title">{a.name}</span><span className="card-sub">{a.artist}</span>
+    </button>))}</div>;
+}
+function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
+  return <div className="shelf">{artists.map((a) => (
+    <button key={a.id} className="card artist-card" onClick={() => ctx.go({ name: 'artist', id: a.id })}>
+      <Cover src={a.cover} alt={a.name} className="card-art round" />
+      <span className="card-title center">{a.name}</span>
+    </button>))}</div>;
+}
+const CHART_Q = ['Believer Imagine Dragons', 'Shape of You Ed Sheeran', 'Blinding Lights The Weeknd', 'Levitating Dua Lipa', 'Kesariya Arijit Singh', 'Perfect Ed Sheeran', 'As It Was Harry Styles', 'Stay The Kid Laroi'];
+async function curatedChart(): Promise<Track[]> {
+  const lists = await Promise.all(CHART_Q.map((q) => searchSongs(q, 4).catch(() => [] as Track[])));
+  const seen = new Set<string>(); const out: Track[] = [];
+  for (const list of lists) for (const tr of list.slice(0, 2)) if (!seen.has(tr.id)) { seen.add(tr.id); out.push(tr); }
+  if (!out.length) throw new Error('empty');
+  return enrichArtwork(out);
+}
 
-function TrackRow({ track, list, rank, ctx, onRemove }: {
-  track: Track; list: Track[]; rank?: number; ctx: Ctx; onRemove?: () => void;
-}) {
-  const current = useCurrent();
-  const playing = usePlayer((s) => s.playing);
-  const playTrack = usePlayer((s) => s.playTrack);
-  const toggle = usePlayer((s) => s.toggle);
-  const isCurrent = current?.id === track.id;
-  return (
-    <div className={`row ${isCurrent ? 'row-current' : ''}`}>
-      {rank != null && <span className="rank">{String(rank).padStart(2, '0')}</span>}
-      <button className="row-main" onClick={() => (isCurrent ? toggle() : playTrack(track, list))}>
-        <span className="row-art">
-          <Cover src={track.cover} alt="" />
-          <span className="row-play">{isCurrent && playing ? <EqBars /> : <Icon name="play" size={18} />}</span>
-        </span>
-        <span className="row-text">
-          <span className="row-title">{track.title}{track.explicit && <span className="explicit">E</span>}</span>
-          <span className="row-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</span>
-        </span>
-        <span className="row-dur">{fmtTime(track.duration)}</span>
-      </button>
-      {onRemove
-        ? <button className="icon-btn" aria-label={ctx.t.remove} onClick={onRemove}><Icon name="trash" size={18} /></button>
-        : <button className="icon-btn" aria-label="More" onClick={() => ctx.openMenu(track)}><Icon name="dots" size={19} /></button>}
-    </div>
-  );
-}
-function AlbumCard({ album, ctx, big }: { album: Album; ctx: Ctx; big?: boolean }) {
-  return (
-    <button className={`album-card ${big ? 'big' : ''}`} onClick={() => ctx.go({ name: 'album', id: album.id })}>
-      <Cover src={album.cover} alt={album.name} />
-      <span className="card-title">{album.name}</span>
-      <span className="card-sub">{album.artist}{album.year ? ` · ${album.year}` : ''}</span>
-    </button>
-  );
-}
-function ArtistCard({ artist, ctx }: { artist: Artist; ctx: Ctx }) {
-  return (
-    <button className="artist-card" onClick={() => ctx.go({ name: 'artist', id: artist.id })}>
-      <Cover src={artist.cover} alt={artist.name} className="round" />
-      <span className="card-title center">{artist.name}</span>
-    </button>
-  );
-}
-function ShelfHead({ title, sub }: { title: string; sub?: string }) {
-  return <div className="shelf-head"><h2>{title}</h2>{sub && <p>{sub}</p>}</div>;
-}
-function Skeletons({ n = 5, kind = 'row' }: { n?: number; kind?: string }) {
-  return <div className={kind === 'row' ? 'skel-rows' : 'skel-cards'} aria-hidden="true">
-    {Array.from({ length: n }).map((_, i) => <div key={i} className={`skel skel-${kind}`} />)}
+/* ---------- Listen Now ---------- */
+function ListenNow(ctx: Ctx) {
+  const { t } = ctx;
+  const chart = useLive(() => curatedChart().catch(async () => {
+    const f = await (await fetch('/data/fallback.json')).json();
+    return (f.chart || []).map(mapSong).filter(Boolean) as Track[];
+  }), []);
+  const made = useLive(() => madeForYou(), []);
+  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
+  const albums = useLive(() => searchAlbums('greatest hits', 14).catch(async () =>
+    ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), []);
+  const artists = useLive(() => searchArtists('Imagine Dragons', 12).catch(async () =>
+    ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist)), []);
+  const hero = chart.data?.[0];
+  const play = usePlayer((s) => s.playTrack);
+  return <div className="page">
+    <h1 className="large-title">{t.listenNow}</h1>
+    {hero && <button className="hero" onClick={() => play(hero, chart.data || [hero])}>
+      <Cover src={hero.cover} alt={hero.title} className="hero-art" />
+      <span className="hero-meta"><span className="hero-kicker">{t.topCharts}</span>
+        <span className="hero-title">{hero.title}</span><span className="hero-sub">{hero.artist}</span></span>
+    </button>}
+    {(made.data || []).map((shelf) => shelf.tracks.length > 0 && (
+      <Section key={shelf.title} title={shelf.seed ? `${t.because} ${shelf.seed}` : shelf.title} t={t}
+        onSeeAll={() => ctx.go({ name: 'shelf', title: shelf.title, tracks: shelf.tracks })}>
+        <Shelf tracks={shelf.tracks} ctx={ctx} /></Section>
+    ))}
+    {recent.data && recent.data.length > 0 && (
+      <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>)}
+    <Section title={t.topCharts} t={t}
+      onSeeAll={chart.data ? () => ctx.go({ name: 'shelf', title: t.topCharts, tracks: chart.data! }) : undefined}>
+      <Rows tracks={(chart.data || []).slice(0, 8)} ctx={ctx} numbered /></Section>
+    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
+    <Section title={t.popularArtists} t={t}><ArtistShelf artists={artists.data || []} ctx={ctx} /></Section>
   </div>;
 }
 
-/* ---------- Home ---------- */
-const CHART_SEEDS = ['The Weeknd', 'Billie Eilish', 'Imagine Dragons', 'Ed Sheeran', 'Dua Lipa'];
-const ARTIST_NAMES = ['Imagine Dragons', 'Billie Eilish', 'The Weeknd', 'Coldplay', 'Arijit Singh', 'Alan Walker'];
-function interleave(lists: Track[][], per: number): Track[] {
-  const out: Track[] = [];
-  for (let i = 0; i < per; i++) for (const l of lists) if (l[i]) out.push(l[i]);
-  return dedupe(out);
+/* ---------- Browse ---------- */
+const GENRES = ['Pop', 'Rock', 'Hip-Hop', 'R&B', 'Electronic', 'Bollywood', 'Arabic', 'Jazz', 'Classical', 'Latin', 'K-Pop', 'Indie'];
+const MOODS = ['Chill', 'Workout', 'Focus', 'Party', 'Romance', 'Sleep', 'Drive', 'Acoustic'];
+const COUNTRIES = ['Global', 'Algeria', 'France', 'USA', 'UK', 'India', 'Egypt', 'Morocco'];
+function Browse(ctx: Ctx) {
+  const { t } = ctx;
+  const [country, setCountry] = useState('Global');
+  const chart = useLive(() => searchSongs(country === 'Global' ? 'top hits 2026' : `top ${country} songs`, 20).then(enrichArtwork), [country]);
+  const albums = useLive(() => searchAlbums('new album 2026', 14), []);
+  return <div className="page">
+    <h1 className="large-title">{t.browse}</h1>
+    <Section title={t.genres} t={t}><div className="grid">
+      {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{g}</button>)}
+    </div></Section>
+    <Section title={t.moods} t={t}><div className="chip-row">
+      {MOODS.map((m) => <button key={m} className="chip" onClick={() => ctx.go({ name: 'search', q: `${m} playlist` })}>{m}</button>)}
+    </div></Section>
+    <Section title={t.topCharts} t={t}>
+      <div className="chip-row">{COUNTRIES.map((c) => (
+        <button key={c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{c}</button>))}</div>
+      <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
+    </Section>
+    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
+  </div>;
 }
-function Home({ t, go, openMenu, theme, setTheme, lang, setLang }: Ctx & {
-  theme: string; setTheme: (s: string) => void; lang: Lang; setLang: (l: Lang) => void;
-}) {
-  const ctx = { t, lang, go, openMenu };
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? t.goodMorning : hour < 18 ? t.goodAfternoon : t.goodEvening;
-  const { data } = useLive(async () => {
-    const chartLists = await Promise.all(CHART_SEEDS.map((q) => searchSongs(q, 6).catch(() => [] as Track[])));
-    const [pop, bolly, anthems, albumsA, albumsB, artists, hist] = await Promise.all([
-      searchSongs('Ariana Grande', 12).catch(() => [] as Track[]),
-      searchSongs('Arijit Singh', 12).catch(() => [] as Track[]),
-      searchSongs('Coldplay', 12).catch(() => [] as Track[]),
-      searchAlbums('Imagine Dragons', 8).catch(() => [] as Album[]),
-      searchAlbums('Billie Eilish', 8).catch(() => [] as Album[]),
-      Promise.all(ARTIST_NAMES.map((n) => searchArtists(n, 1).then((r) => r[0]).catch(() => undefined))),
-      db.history.orderBy('at').reverse().limit(10).toArray().catch(() => []),
-    ]);
-    const chart = interleave(chartLists, 3).slice(0, 10);
-    return {
-      chart, hero: chart[2] || chart[0], pop, bolly, anthems,
-      albums: [...albumsA, ...albumsB].filter((a, i, arr) => arr.findIndex((x) => x.id === a.id) === i).slice(0, 12),
-      artists: artists.filter(Boolean) as Artist[],
-      history: hist.map((h) => h.track),
-    };
-  }, []);
-  const playTracks = usePlayer((s) => s.playTracks);
-  const moods: [string, string][] = [[t.moodFocus, 'lofi focus beats'], [t.moodDrive, 'The Weeknd'], [t.moodGym, 'Eminem'], [t.moodChill, 'Norah Jones']];
 
-  return (
-    <div className="page">
-      <header className="masthead">
-        <div className="mast-top">
-          <p className="kicker">{new Date().toLocaleDateString(lang === 'ar' ? 'ar' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <div className="mast-actions">
-          <button className="pill-btn" onClick={() => setLang(lang === 'en' ? 'ar' : 'en')} aria-label={t.language}>
-            <Icon name="globe" size={17} />{lang === 'en' ? 'العربية' : 'English'}
-          </button>
-          <button className="pill-btn icon-only" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={t.theme}>
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
-          </button>
-          </div>
-        </div>
-        <h1>{greeting}. <em>{t.tagline}</em></h1>
-      </header>
-
-      {!data && <><div className="skel skel-hero" /><Skeletons /></>}
-      {data && !data.hero && <p className="hint">{t.error}</p>}
-      {data?.hero && (
-        <section className="hero" >
-          <button className="hero-art" onClick={() => playTracks(data.chart, data.chart.indexOf(data.hero))} aria-label={`${t.play} ${data.hero.title}`}>
-            <img src={data.hero.cover} alt={data.hero.album || data.hero.title} />
-            <span className="hero-play"><Icon name="play" size={30} /></span>
-          </button>
-          <div className="hero-text">
-            <p className="kicker accent">{t.featured} — {data.hero.album}</p>
-            <h2 className="hero-title">{data.hero.title}</h2>
-            <p className="hero-artist">{data.hero.artist}{data.hero.year ? ` · ${data.hero.year}` : ''} · {fmtTime(data.hero.duration)}</p>
-            <div className="hero-actions">
-              <button className="btn-primary" onClick={() => playTracks(data.chart, data.chart.indexOf(data.hero))}>
-                <Icon name="play" size={18} />{t.play}
-              </button>
-              <button className="btn-ghost" onClick={() => playTracks(data.chart, 0, true)}>
-                <Icon name="shuffle" size={18} />{t.shufflePlay}
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      <div className="mood-row" aria-label={t.browse}>
-        {moods.map(([label, q]) => (
-          <button key={label} className="mood-chip" onClick={() => go({ name: 'search', q })}>{label}</button>
-        ))}
-      </div>
-
-      {data && data.history.length > 0 && (
-        <section><ShelfHead title={t.recently} />
-          <div className="hscroll">{data.history.map((tr) => (
-            <button key={tr.id} className="album-card" onClick={() => playTracks(data.history, data.history.indexOf(tr))}>
-              <Cover src={tr.cover} alt={tr.title} /><span className="card-title">{tr.title}</span>
-              <span className="card-sub">{tr.artist}</span></button>
-          ))}</div>
-        </section>
-      )}
-
-      {data && data.chart.length > 0 && (
-        <section>
-          <ShelfHead title={t.chart} sub={t.chartSub} />
-          <div className="chart-grid">
-            {data.chart.map((tr, i) => <TrackRow key={tr.id} track={tr} list={data.chart} rank={i + 1} ctx={ctx} />)}
-          </div>
-        </section>
-      )}
-
-      {data && data.artists.length > 0 && (
-        <section><ShelfHead title={t.artists} />
-          <div className="hscroll">{data.artists.map((a) => <ArtistCard key={a.id} artist={a} ctx={ctx} />)}</div>
-        </section>
-      )}
-      {data && data.albums.length > 0 && (
-        <section><ShelfHead title={t.albums} />
-          <div className="hscroll">{data.albums.map((a) => <AlbumCard key={a.id} album={a} ctx={ctx} big />)}</div>
-        </section>
-      )}
-      {data && ([[t.shelfPop, data.pop], [t.shelfRock, data.anthems], [t.shelfBollywood, data.bolly]] as const).map(([title, list]) => (
-        list.length > 0 && (
-          <section key={title}><ShelfHead title={title} />
-            <div className="hscroll">
-              {list.map((tr) => (
-                <button key={tr.id} className="album-card" onClick={() => playTracks(list, list.indexOf(tr))}>
-                  <Cover src={tr.cover} alt={tr.title} /><span className="card-title">{tr.title}</span>
-                  <span className="card-sub">{tr.artist}</span></button>
-              ))}
-            </div>
-          </section>
-        )
-      ))}
-    </div>
-  );
+/* ---------- Radio ---------- */
+function RadioView(ctx: Ctx) {
+  const { t } = ctx;
+  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track, []);
+  const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Bollywood', 'Chill'].map(async (g) => ({
+    name: `${g} ${t.radio}`, tracks: await searchSongs(`${g} radio hits`, 12),
+  }))), []);
+  const startRadio = usePlayer((s) => s.startRadio);
+  const play = usePlayer((s) => s.playTracks);
+  return <div className="page">
+    <h1 className="large-title">{t.radio}</h1>
+    {recent.data && <button className="hero station" onClick={() => void startRadio(recent.data!)}>
+      <Cover src={recent.data.cover} alt="" className="hero-art" />
+      <span className="hero-meta"><span className="hero-kicker">{t.yourStation}</span>
+        <span className="hero-title">{recent.data.artist}</span>
+        <span className="hero-sub">{recent.data.title}</span></span>
+    </button>}
+    <Section title={t.stations} t={t}><div className="grid">
+      {(stations.data || []).map((s) => (
+        <button key={s.name} className="tile station-tile" onClick={() => play(s.tracks, 0, true)}>
+          {s.tracks[0] && <Cover src={s.tracks[0].cover} alt="" className="tile-art" />}{s.name}
+        </button>))}
+    </div></Section>
+  </div>;
 }
 
 /* ---------- Search ---------- */
-function SearchView({ t, lang, go, openMenu, initial }: Ctx & { initial?: string }) {
-  const ctx = { t, lang, go, openMenu };
-  const [q, setQ] = useState(initial || '');
-  const [debounced, setDebounced] = useState(initial || '');
-  const [tab, setTab] = useState<'songs' | 'albums' | 'artists'>('songs');
-  useEffect(() => { const id = setTimeout(() => setDebounced(q.trim()), 380); return () => clearTimeout(id); }, [q]);
-  const { data, err } = useLive(async () => {
-    if (!debounced) return null;
-    const [songs, albums, artists] = await Promise.all([
-      searchSongs(debounced, 30).catch(() => [] as Track[]),
-      searchAlbums(debounced, 18).catch(() => [] as Album[]),
-      searchArtists(debounced, 12).catch(() => [] as Artist[]),
+function SearchView(ctx: Ctx & { initial?: string }) {
+  const { t } = ctx;
+  const [q, setQ] = useState(ctx.initial || '');
+  const [deb, setDeb] = useState(ctx.initial || '');
+  useEffect(() => { const id = setTimeout(() => setDeb(q.trim()), 350); return () => clearTimeout(id); }, [q]);
+  useEffect(() => { if (deb) logEvent('search', undefined, deb); }, [deb]);
+  const res = useLive(async () => {
+    if (!deb) return null;
+    const [saavn, audius, albums, artists] = await Promise.all([
+      searchSongs(deb, 30).catch(() => [] as Track[]),
+      searchAudius(deb, 10).catch(() => [] as Track[]),
+      searchAlbums(deb, 12).catch(() => [] as Album[]),
+      searchArtists(deb, 10).catch(() => [] as Artist[]),
     ]);
-    let merged = songs;
-    if (songs.length < 6) { // Audius fills catalogue gaps, clearly still full songs
-      const extra = await searchAudius(debounced, 10).catch(() => [] as Track[]);
-      const have = new Set(songs.map((s) => s.title.toLowerCase()));
-      merged = [...songs, ...extra.filter((x) => !have.has(x.title.toLowerCase()))];
-    }
-    return { songs: merged, albums, artists };
-  }, [debounced]);
-  const chips = ['Believer', 'Shape of You', 'Kesariya', 'Blinding Lights', 'Perfect', 'Starboy'];
-  return (
-    <div className="page">
-      <h1 className="page-title">{t.search}</h1>
-      <label className="search-box">
-        <Icon name="search" size={20} />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh}
-          autoFocus={!initial} enterKeyHint="search" aria-label={t.search} />
-        {q && <button onClick={() => setQ('')} aria-label="Clear"><Icon name="x" size={17} /></button>}
-      </label>
-      {!debounced && <>
-        <p className="hint">{t.searchHint}</p>
-        <div className="mood-row">{chips.map((c) => <button key={c} className="mood-chip" onClick={() => setQ(c)}>{c}</button>)}</div>
-      </>}
-      {debounced && !data && !err && <Skeletons n={7} />}
-      {err && <p className="hint">{t.error}</p>}
-      {data && <>
-        <div className="segmented" role="tablist">
-          {(['songs', 'albums', 'artists'] as const).map((k) => (
-            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'seg active' : 'seg'} onClick={() => setTab(k)}>
-              {k === 'songs' ? t.songs : k === 'albums' ? t.albums.split(' ')[0] : t.artists}
-            </button>
-          ))}
-        </div>
-        {tab === 'songs' && (data.songs.length
-          ? <div className="rows">{data.songs.map((tr) => <TrackRow key={tr.id} track={tr} list={data.songs} ctx={ctx} />)}</div>
-          : <p className="hint">{t.noResults}</p>)}
-        {tab === 'albums' && (data.albums.length
-          ? <div className="album-grid">{data.albums.map((a) => <AlbumCard key={a.id} album={a} ctx={ctx} />)}</div>
-          : <p className="hint">{t.noResults}</p>)}
-        {tab === 'artists' && (data.artists.length
-          ? <div className="artist-grid">{data.artists.map((a) => <ArtistCard key={a.id} artist={a} ctx={ctx} />)}</div>
-          : <p className="hint">{t.noResults}</p>)}
-      </>}
+    const ranked = rankTracks([...saavn, ...audius], deb);
+    const { official, more } = splitOfficial(ranked);
+    return { official: await enrichArtwork(official), more, albums, artists };
+  }, [deb]);
+  const browseQ = useLive(() => searchSongs('top hits 2026', 10), []);
+  return <div className="page">
+    <h1 className="large-title">{t.search}</h1>
+    <div className="searchbox big"><Icon name="search" size={18} />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} autoFocus={!ctx.initial} />
+      {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label="Clear"><Icon name="x" size={16} /></button>}
     </div>
-  );
-}
-
-/* ---------- Artist / Album ---------- */
-function ArtistView({ t, lang, go, openMenu, id }: Ctx & { id: string }) {
-  const ctx = { t, lang, go, openMenu };
-  const { data, err } = useLive<ArtistPage>(() => getArtist(id), [id]);
-  const playTracks = usePlayer((s) => s.playTracks);
-  if (!data) return <div className="page">{err ? <p className="hint">{t.error}</p> : <><div className="skel skel-hero" /><Skeletons /></>}</div>;
-  const a = data.artist;
-  return (
-    <div className="page">
-      <header className="detail-head">
-        <Cover src={a.cover} alt={a.name} className="detail-art round" />
-        <div>
-          <p className="kicker accent">{t.artists}</p>
-          <h1 className="detail-title">{a.name}</h1>
-          {a.followers ? <p className="detail-sub">{Intl.NumberFormat(lang === 'ar' ? 'ar' : 'en', { notation: 'compact' }).format(a.followers)} {t.followers}</p> : null}
-          <div className="hero-actions">
-            <button className="btn-primary" onClick={() => playTracks(data.topSongs, 0)}><Icon name="play" size={18} />{t.play}</button>
-            <button className="btn-ghost" onClick={() => playTracks(data.topSongs, 0, true)}><Icon name="shuffle" size={18} />{t.shufflePlay}</button>
-          </div>
-        </div>
-      </header>
-      <section><ShelfHead title={t.topSongs} />
-        <div className="rows">{data.topSongs.map((tr, i) => <TrackRow key={tr.id} track={tr} list={data.topSongs} rank={i + 1} ctx={ctx} />)}</div>
-      </section>
-      {data.topAlbums.length > 0 && <section><ShelfHead title={t.discography} />
-        <div className="hscroll">{data.topAlbums.map((al) => <AlbumCard key={al.id} album={al} ctx={ctx} big />)}</div></section>}
-      {data.singles.length > 0 && <section><ShelfHead title={t.singles} />
-        <div className="hscroll">{data.singles.slice(0, 12).map((al) => <AlbumCard key={al.id} album={al} ctx={ctx} />)}</div></section>}
-      {data.similar.length > 0 && <section><ShelfHead title={t.similar} />
-        <div className="hscroll">{data.similar.map((s) => <ArtistCard key={s.id} artist={s} ctx={ctx} />)}</div></section>}
-    </div>
-  );
-}
-function AlbumView({ t, lang, go, openMenu, id }: Ctx & { id: string }) {
-  const ctx = { t, lang, go, openMenu };
-  const { data, err } = useLive<AlbumPage>(() => getAlbum(id), [id]);
-  const playTracks = usePlayer((s) => s.playTracks);
-  if (!data) return <div className="page">{err ? <p className="hint">{t.error}</p> : <><div className="skel skel-hero" /><Skeletons /></>}</div>;
-  const a = data.album;
-  const total = data.songs.reduce((s, x) => s + x.duration, 0);
-  return (
-    <div className="page">
-      <header className="detail-head">
-        <Cover src={a.cover} alt={a.name} className="detail-art" />
-        <div>
-          <p className="kicker accent">{a.year || ''}{a.language ? ` · ${a.language}` : ''}</p>
-          <h1 className="detail-title">{a.name}</h1>
-          <button className="detail-artist" onClick={() => a.artistId && go({ name: 'artist', id: a.artistId })}>{a.artist}</button>
-          <p className="detail-sub">{data.songs.length} {t.tracks} · {fmtTime(total)}</p>
-          <div className="hero-actions">
-            <button className="btn-primary" onClick={() => playTracks(data.songs, 0)}><Icon name="play" size={18} />{t.play}</button>
-            <button className="btn-ghost" onClick={() => playTracks(data.songs, 0, true)}><Icon name="shuffle" size={18} />{t.shufflePlay}</button>
-          </div>
-        </div>
-      </header>
-      <div className="rows">{data.songs.map((tr, i) => <TrackRow key={tr.id} track={tr} list={data.songs} rank={i + 1} ctx={ctx} />)}</div>
-    </div>
-  );
+    {!deb && <>
+      <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
+        <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{g}</button>))}</div>
+      <Section title={t.topCharts} t={t}><Rows tracks={browseQ.data || []} ctx={ctx} numbered /></Section>
+    </>}
+    {deb && res.data && <>
+      {res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
+      {res.data.official.length > 0 && <Section title={t.songs} t={t}><Rows tracks={res.data.official} ctx={ctx} /></Section>}
+      {res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
+      {res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={res.data.more} ctx={ctx} /></Section>}
+      {!res.data.official.length && !res.data.more.length && !res.data.albums.length && <p className="empty">{t.noResults}</p>}
+    </>}
+    {deb && !res.data && !res.err && <div className="rows">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>}
+  </div>;
 }
 
 /* ---------- Library ---------- */
-function useFavorites() {
-  const [favs, setFavs] = useState<Track[]>([]);
-  const reload = useCallback(() => { void db.favorites.orderBy('at').reverse().toArray().then((r) => setFavs(r.map((x) => x.track))); }, []);
-  useEffect(reload, [reload]);
-  return { favs, reload };
-}
-function Library({ t, lang, go, theme, setTheme, setLang }: Ctx & {
-  theme: string; setTheme: (s: string) => void; setLang: (l: Lang) => void;
-}) {
-  const { favs } = useFavorites();
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [histCount, setHistCount] = useState(0);
+function Library(ctx: Ctx) {
+  const { t } = ctx;
+  const playlists = useLive(() => db.playlists.orderBy('createdAt').reverse().toArray(), []);
+  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track), []);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
-  const quality = usePlayer((s) => s.quality);
-  const setQuality = usePlayer((s) => s.setQuality);
-  const reload = useCallback(() => {
-    void db.playlists.orderBy('createdAt').reverse().toArray().then(setPlaylists);
-    void db.history.count().then(setHistCount);
-  }, []);
-  useEffect(reload, [reload]);
-  const create = async () => {
-    if (!name.trim()) return;
-    await db.playlists.add({ name: name.trim(), createdAt: Date.now(), tracks: [] });
-    setName(''); setCreating(false); reload();
-  };
-  return (
-    <div className="page">
-      <h1 className="page-title">{t.library}</h1>
-      <div className="lib-cards">
-        <button className="lib-card accent-card" onClick={() => go({ name: 'favorites' })}>
-          <Icon name="heartFill" size={26} /><span className="lib-card-title">{t.favorites}</span>
-          <span className="lib-card-sub">{favs.length} {t.tracks}</span>
+  const items = [
+    { icon: 'heart', label: t.favorites, go: () => ctx.go({ name: 'favorites' }) },
+    { icon: 'download', label: t.downloads, go: () => ctx.go({ name: 'downloads' }) },
+    { icon: 'clock', label: t.history, go: () => ctx.go({ name: 'history' }) },
+    { icon: 'import', label: t.importLib, go: () => ctx.go({ name: 'import' }) },
+    { icon: 'sliders', label: t.settings, go: () => ctx.go({ name: 'settings' }) },
+  ];
+  return <div className="page">
+    <h1 className="large-title">{t.library}</h1>
+    <div className="rows nav-rows">{items.map((x) => (
+      <button key={x.label} className="row nav-row" onClick={x.go}>
+        <span className="row-icon"><Icon name={x.icon} size={20} /></span>
+        <span className="row-main"><span className="row-title">{x.label}</span></span>
+        <Icon name="chevR" size={16} className="rtl-flip dim" />
+      </button>))}</div>
+    <Section title={t.playlists} t={t}>
+      <div className="shelf">
+        <button className="card" onClick={() => setCreating(true)}>
+          <span className="card-art cover-empty"><Icon name="plus" size={30} /></span>
+          <span className="card-title">{t.newPlaylist}</span>
         </button>
-        <button className="lib-card" onClick={() => go({ name: 'history' })}>
-          <Icon name="disc" size={26} /><span className="lib-card-title">{t.history}</span>
-          <span className="lib-card-sub">{histCount} {t.tracks}</span>
-        </button>
+        {(playlists.data || []).map((p) => (
+          <button key={p.id} className="card" onClick={() => ctx.go({ name: 'playlist', id: p.id! })}>
+            <Cover src={p.tracks[0]?.cover || ''} alt={p.name} className="card-art" />
+            <span className="card-title">{p.name}</span>
+            <span className="card-sub">{p.tracks.length} {t.tracks}</span>
+          </button>))}
       </div>
-      <div className="shelf-head row-head"><h2>{t.playlists}</h2>
-        <button className="pill-btn" onClick={() => setCreating(!creating)}><Icon name="plus" size={16} />{t.newPlaylist}</button></div>
-      {creating && (
-        <div className="create-row">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus
-            onKeyDown={(e) => e.key === 'Enter' && void create()} aria-label={t.name} />
-          <button className="btn-primary sm" onClick={() => void create()}>{t.create}</button>
-        </div>
-      )}
-      {playlists.length === 0 && !creating && <p className="hint">{t.emptyPl}</p>}
-      <div className="rows">
-        {playlists.map((p) => (
-          <button key={p.id} className="pl-row" onClick={() => go({ name: 'playlist', id: p.id! })}>
-            <span className="pl-art">{p.tracks[0] ? <Cover src={p.tracks[0].cover} alt="" /> : <Icon name="queue" size={24} />}</span>
-            <span className="row-text"><span className="row-title">{p.name}</span>
-              <span className="row-sub">{p.tracks.length} {t.tracks}</span></span>
-            <Icon name="chevR" size={19} className="rtl-flip dim" />
-          </button>
-        ))}
-      </div>
-
-      <section className="settings">
-        <ShelfHead title={t.quality} />
-        <div className="segmented">
-          {(['96kbps', '160kbps', '320kbps'] as Quality[]).map((q) => (
-            <button key={q} className={quality === q ? 'seg active' : 'seg'} onClick={() => setQuality(q)}>{q.replace('kbps', ' kbps')}</button>
-          ))}
-        </div>
-        <ShelfHead title={t.theme} />
-        <div className="segmented">
-          <button className={theme === 'light' ? 'seg active' : 'seg'} onClick={() => setTheme('light')}><Icon name="sun" size={16} />{t.light}</button>
-          <button className={theme === 'dark' ? 'seg active' : 'seg'} onClick={() => setTheme('dark')}><Icon name="moon" size={16} />{t.dark}</button>
-        </div>
-        <ShelfHead title={t.language} />
-        <div className="segmented">
-          <button className={lang === 'en' ? 'seg active' : 'seg'} onClick={() => setLang('en')}>English</button>
-          <button className={lang === 'ar' ? 'seg active' : 'seg'} onClick={() => setLang('ar')}>العربية</button>
-        </div>
-      </section>
-    </div>
-  );
+    </Section>
+    {recent.data && recent.data.length > 0 && <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>}
+    {creating && <div className="sheet-backdrop" onClick={() => setCreating(false)}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <h3>{t.newPlaylist}</h3>
+        <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus />
+        <button className="btn btn-primary" disabled={!name.trim()} onClick={async () => {
+          await db.playlists.add({ name: name.trim(), createdAt: Date.now(), tracks: [] });
+          setCreating(false); setName(''); location.reload();
+        }}>{t.create}</button>
+        <button className="btn" onClick={() => setCreating(false)}>{t.cancel}</button>
+      </div></div>}
+  </div>;
 }
-function PlaylistView({ t, lang, go, openMenu, id }: Ctx & { id: number }) {
-  const ctx = { t, lang, go, openMenu };
+function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
+  const { t } = ctx;
+  const data = useLive(async () => ctx.kind === 'favorites'
+    ? (await db.favorites.orderBy('at').reverse().toArray()).map((r) => r.track)
+    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track), [ctx.kind]);
+  const play = usePlayer((s) => s.playTracks);
+  const tracks = data.data || [];
+  return <div className="page">
+    <h1 className="large-title">{ctx.kind === 'favorites' ? t.favorites : t.history}</h1>
+    {tracks.length > 0 && <div className="play-row">
+      <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
+      <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+    </div>}
+    {tracks.length ? <Rows tracks={tracks} ctx={ctx} /> : <p className="empty">{ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>}
+  </div>;
+}
+function PlaylistView(ctx: Ctx & { id: number }) {
+  const { t } = ctx;
   const [pl, setPl] = useState<Playlist | null>(null);
-  const playTracks = usePlayer((s) => s.playTracks);
-  const reload = useCallback(() => { void db.playlists.get(id).then((p) => setPl(p || null)); }, [id]);
-  useEffect(reload, [reload]);
-  if (!pl) return <div className="page"><Skeletons /></div>;
-  const removeAt = async (i: number) => {
-    const tracks = pl.tracks.filter((_, x) => x !== i);
-    await db.playlists.update(id, { tracks }); reload();
+  useEffect(() => { void db.playlists.get(ctx.id).then((p) => setPl(p || null)); }, [ctx.id]);
+  const play = usePlayer((s) => s.playTracks);
+  if (!pl) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  const move = async (i: number, d: number) => {
+    const tracks = [...pl.tracks]; const j = i + d;
+    if (j < 0 || j >= tracks.length) return;
+    [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+    const next = { ...pl, tracks }; setPl(next); await db.playlists.put(next);
   };
-  return (
-    <div className="page">
-      <header className="detail-head">
-        <span className="detail-art pl-big">{pl.tracks[0] ? <Cover src={pl.tracks[0].cover} alt="" className="fill" /> : <Icon name="queue" size={54} />}</span>
-        <div><p className="kicker accent">{t.playlists}</p><h1 className="detail-title">{pl.name}</h1>
-          <p className="detail-sub">{pl.tracks.length} {t.tracks}</p>
-          {pl.tracks.length > 0 && <div className="hero-actions">
-            <button className="btn-primary" onClick={() => playTracks(pl.tracks, 0)}><Icon name="play" size={18} />{t.play}</button>
-            <button className="btn-ghost" onClick={() => playTracks(pl.tracks, 0, true)}><Icon name="shuffle" size={18} />{t.shufflePlay}</button>
-          </div>}
-        </div>
-      </header>
-      {pl.tracks.length === 0 ? <p className="hint">{t.emptyPl}</p>
-        : <div className="rows">{pl.tracks.map((tr, i) => (
-          <TrackRow key={`${tr.id}-${i}`} track={tr} list={pl.tracks} ctx={ctx} onRemove={() => void removeAt(i)} />))}</div>}
+  return <div className="page">
+    <div className="detail-head">
+      <Cover src={pl.tracks[0]?.cover || ''} alt={pl.name} className="detail-art" />
+      <div><h1 className="detail-title">{pl.name}</h1>
+        <p className="detail-sub">{pl.tracks.length} {t.tracks}</p>
+        <div className="play-row">
+          <button className="btn btn-primary" disabled={!pl.tracks.length} onClick={() => play(pl.tracks)}><Icon name="play" size={16} />{t.play}</button>
+          <button className="btn" disabled={!pl.tracks.length} onClick={() => play(pl.tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+        </div></div>
     </div>
-  );
+    <div className="rows">{pl.tracks.map((tr, i) => (
+      <div key={tr.id + i} className="row" onClick={() => play(pl.tracks, i)}>
+        <Cover src={tr.cover} alt="" className="row-art" />
+        <div className="row-main"><span className="row-title">{tr.title}</span><span className="row-sub">{tr.artist}</span></div>
+        <span className="row-end">
+          <button className="icon-btn small" aria-label="Up" onClick={(e) => { e.stopPropagation(); void move(i, -1); }}>↑</button>
+          <button className="icon-btn small" aria-label="Down" onClick={(e) => { e.stopPropagation(); void move(i, 1); }}>↓</button>
+          <button className="icon-btn small" aria-label={t.remove} onClick={async (e) => { e.stopPropagation();
+            const next = { ...pl, tracks: pl.tracks.filter((_, x) => x !== i) }; setPl(next); await db.playlists.put(next); }}>
+            <Icon name="trash" size={16} /></button>
+        </span>
+      </div>))}</div>
+  </div>;
 }
-function CollectionView({ t, lang, go, openMenu, kind }: Ctx & { kind: 'favorites' | 'history' }) {
-  const ctx = { t, lang, go, openMenu };
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const playTracks = usePlayer((s) => s.playTracks);
-  useEffect(() => {
-    const table = kind === 'favorites' ? db.favorites : db.history;
-    void table.orderBy('at').reverse().toArray().then((r) => setTracks(r.map((x) => x.track)));
-  }, [kind]);
-  return (
-    <div className="page">
-      <h1 className="page-title">{kind === 'favorites' ? t.favorites : t.history}</h1>
-      {tracks.length > 0 && <div className="hero-actions" style={{ marginBottom: 22 }}>
-        <button className="btn-primary" onClick={() => playTracks(tracks, 0)}><Icon name="play" size={18} />{t.play}</button>
-        <button className="btn-ghost" onClick={() => playTracks(tracks, 0, true)}><Icon name="shuffle" size={18} />{t.shufflePlay}</button>
-      </div>}
-      {tracks.length === 0
-        ? <p className="hint">{kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>
-        : <div className="rows">{tracks.map((tr) => <TrackRow key={tr.id} track={tr} list={tracks} ctx={ctx} />)}</div>}
+function ArtistView(ctx: Ctx & { id: string }) {
+  const { t } = ctx;
+  const data = useLive(() => getArtist(ctx.id), [ctx.id]);
+  const play = usePlayer((s) => s.playTracks);
+  if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  const { artist, topSongs, topAlbums, singles, similar } = data.data;
+  return <div className="page">
+    <div className="artist-hero">
+      <Cover src={artist.cover} alt={artist.name} className="artist-art" />
+      <h1 className="detail-title">{artist.name}</h1>
+      {artist.followers ? <p className="detail-sub">{artist.followers.toLocaleString()} {t.followers}</p> : null}
+      <div className="play-row center">
+        <button className="btn btn-primary" onClick={() => play(topSongs)}><Icon name="play" size={16} />{t.play}</button>
+        <button className="btn" onClick={() => play(topSongs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+      </div>
     </div>
-  );
+    <Section title={t.topSongs} t={t}><Rows tracks={topSongs.slice(0, 10)} ctx={ctx} numbered /></Section>
+    {topAlbums.length > 0 && <Section title={t.discography} t={t}><AlbumShelf albums={topAlbums} ctx={ctx} /></Section>}
+    {singles.length > 0 && <Section title={t.singles} t={t}><AlbumShelf albums={singles} ctx={ctx} /></Section>}
+    {similar.length > 0 && <Section title={t.similar} t={t}><ArtistShelf artists={similar} ctx={ctx} /></Section>}
+  </div>;
+}
+function AlbumView(ctx: Ctx & { id: string }) {
+  const { t } = ctx;
+  const data = useLive(() => getAlbum(ctx.id), [ctx.id]);
+  const play = usePlayer((s) => s.playTracks);
+  if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  const { album, songs } = data.data;
+  return <div className="page">
+    <div className="detail-head">
+      <Cover src={album.cover} alt={album.name} className="detail-art" />
+      <div><h1 className="detail-title">{album.name}</h1>
+        <p className="detail-sub accent">{album.artist}</p>
+        <p className="detail-sub">{[album.year, `${songs.length} ${t.tracks}`].filter(Boolean).join(' · ')}</p>
+        <div className="play-row">
+          <button className="btn btn-primary" onClick={() => play(songs)}><Icon name="play" size={16} />{t.play}</button>
+          <button className="btn" onClick={() => play(songs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+        </div></div>
+    </div>
+    <Rows tracks={songs} ctx={ctx} numbered />
+  </div>;
+}
+function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
+  const play = usePlayer((s) => s.playTracks);
+  return <div className="page"><h1 className="large-title">{ctx.title}</h1>
+    <div className="play-row">
+      <button className="btn btn-primary" onClick={() => play(ctx.tracks)}><Icon name="play" size={16} />{ctx.t.play}</button>
+      <button className="btn" onClick={() => play(ctx.tracks, 0, true)}><Icon name="shuffle" size={16} />{ctx.t.shufflePlay}</button>
+    </div>
+    <Rows tracks={ctx.tracks} ctx={ctx} numbered /></div>;
 }
 
-/* ---------- Player chrome ---------- */
-function Progress({ big }: { big?: boolean }) {
-  const position = usePlayer((s) => s.position);
-  const duration = usePlayer((s) => s.duration);
-  const seek = usePlayer((s) => s.seek);
-  const [scrub, setScrub] = useState<number | null>(null); // preview while dragging, commit on release
-  const value = scrub ?? position;
-  const pct = duration ? Math.min(100, (value / duration) * 100) : 0;
-  return (
-    <div className={big ? 'progress big' : 'progress'}>
-      <input type="range" min={0} max={duration || 0} step={0.1} value={value}
-        aria-label="Seek"
-        style={{ '--pct': `${pct}%` } as React.CSSProperties}
-        onChange={(e) => setScrub(Number(e.target.value))}
-        onPointerUp={() => { if (scrub != null) { seek(scrub); setScrub(null); } }}
-        onKeyUp={() => { if (scrub != null) { seek(scrub); setScrub(null); } }} />
-      {big && <div className="times"><span>{fmtTime(value)}</span><span>-{fmtTime(Math.max(0, duration - value))}</span></div>}
-    </div>
-  );
+/* ---------- Downloads / Import / Settings ---------- */
+function DownloadsView(ctx: Ctx) {
+  const { t } = ctx;
+  const [rows, setRows] = useState<{ track: Track; size: number }[]>([]);
+  const [total, setTotal] = useState(0);
+  const load = useCallback(async () => {
+    const list = await listDownloads().catch(() => []);
+    setRows(list.map((d: { track: Track; size: number }) => ({ track: d.track, size: d.size })));
+    setTotal(await downloadsSize().catch(() => 0));
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const play = usePlayer((s) => s.playTracks);
+  const tracks = rows.map((r) => r.track);
+  return <div className="page">
+    <h1 className="large-title">{t.downloads}</h1>
+    <p className="detail-sub">{rows.length} {t.tracks} · {(total / 1048576).toFixed(1)} MB</p>
+    {tracks.length > 0 && <div className="play-row">
+      <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
+      <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+    </div>}
+    <div className="rows">{rows.map(({ track: tr, size }) => (
+      <div key={tr.id} className="row" onClick={() => play(tracks, tracks.findIndex((x) => x.id === tr.id))}>
+        <Cover src={tr.cover} alt="" className="row-art" />
+        <div className="row-main"><span className="row-title">{tr.title}</span>
+          <span className="row-sub">{tr.artist} · {(size / 1048576).toFixed(1)} MB</span></div>
+        <span className="row-end"><button className="icon-btn small" aria-label={t.delete}
+          onClick={async (e) => { e.stopPropagation(); await deleteDownload(tr.id); void load(); }}>
+          <Icon name="trash" size={16} /></button></span>
+      </div>))}</div>
+    {!rows.length && <p className="empty">{t.downloads}</p>}
+  </div>;
 }
-function MiniPlayer({ onOpen }: { onOpen: () => void }) {
-  const current = useCurrent()!;
-  const playing = usePlayer((s) => s.playing);
-  const loading = usePlayer((s) => s.loading);
-  const toggle = usePlayer((s) => s.toggle);
-  const next = usePlayer((s) => s.next);
-  return (
-    <div className="mini glass">
-      <Progress />
-      <button className="mini-main" onClick={onOpen}>
-        <Cover src={current.cover} alt="" className={playing ? 'spin-slow' : ''} />
-        <span className="row-text">
-          <span className="row-title">{current.title}</span>
-          <span className="row-sub">{current.artist}</span>
-        </span>
-      </button>
-      <button className="mini-btn" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
-        {loading ? <span className="spinner" /> : <Icon name={playing ? 'pause' : 'play'} size={26} />}
-      </button>
-      <button className="mini-btn" onClick={() => next()} aria-label="Next"><Icon name="next" size={24} /></button>
+
+function ImportView(ctx: Ctx) {
+  const { t } = ctx;
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const runImport = async (list: ImportedList) => {
+    setBusy(true); setResult(null);
+    const matched: Track[] = []; let missed = 0;
+    for (const item of list.items.slice(0, 100)) {
+      try {
+        const hits = await searchSongs(`${item.title} ${item.artist}`, 8);
+        const ranked = rankTracks(hits, `${item.title} ${item.artist}`);
+        if (ranked[0] && ranked[0].score > 4) matched.push(ranked[0]); else missed++;
+      } catch { missed++; }
+    }
+    const withArt = await enrichArtwork(matched);
+    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks: withArt });
+    setBusy(false);
+    setResult(`${t.importDone} · ${withArt.length} ${t.matched} · ${missed} ${t.unmatched}`);
+  };
+  const fromUrl = async () => {
+    setBusy(true); setResult(null);
+    try {
+      const list = /deezer\.com/.test(url) ? await fetchDeezerPlaylist(url) : await fetchSpotifyPlaylist(url);
+      await runImport(list);
+    } catch (e) { setBusy(false); setResult(e instanceof Error ? e.message : t.error); }
+  };
+  const fromFile = async (f: File) => {
+    try { await runImport(detectAndParse(f.name, await f.text())); }
+    catch (e) { setBusy(false); setResult(e instanceof Error ? e.message : t.error); }
+  };
+  return <div className="page">
+    <h1 className="large-title">{t.importLib}</h1>
+    <p className="detail-sub">{t.importHint}</p>
+    <div className="import-box">
+      <div className="searchbox big"><Icon name="import" size={18} />
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t.importUrl} inputMode="url" /></div>
+      <button className="btn btn-primary" disabled={!url.trim() || busy} onClick={() => void fromUrl()}>
+        {busy ? t.importing : t.importLib}</button>
+      <label className="btn file-btn">{t.importFile}
+        <input type="file" accept=".csv,.json,.xml,.txt" hidden
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
-  );
+    {result && <p className="import-result" role="status">{result}</p>}
+  </div>;
+}
+
+function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (v: Lang) => void }) {
+  const { t } = ctx;
+  const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
+  const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
+  const sleepAt = usePlayer((s) => s.sleepAt); const setSleep = usePlayer((s) => s.setSleep);
+  const [size, setSize] = useState(0);
+  useEffect(() => { void downloadsSize().then(setSize).catch(() => {}); }, []);
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="settings-row"><span>{label}</span><span className="settings-control">{children}</span></div>);
+  const Seg = ({ value, options, onChange }: { value: string; options: [string, string][]; onChange: (v: string) => void }) => (
+    <span className="segmented">{options.map(([v, l]) => (
+      <button key={v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
+  return <div className="page">
+    <h1 className="large-title">{t.settings}</h1>
+    <div className="settings-group">
+      <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
+      <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
+      <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
+      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night']]} onChange={setEq} /></Row>
+      <Row label={t.sleepTimer}><Seg value={sleepAt ? 'on' : 'off'}
+        options={[['off', t.off], ['15', '15'], ['30', '30'], ['60', '60']]}
+        onChange={(v) => setSleep(v === 'off' ? null : Number(v))} /></Row>
+      <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
+    </div>
+  </div>;
+}
+
+/* ---------- Player ---------- */
+function MiniPlayer({ onOpen }: { onOpen: () => void }) {
+  const current = useCurrent();
+  const playing = usePlayer((s) => s.playing); const toggle = usePlayer((s) => s.toggle);
+  const next = usePlayer((s) => s.next); const position = usePlayer((s) => s.position);
+  const duration = usePlayer((s) => s.duration);
+  if (!current) return null;
+  return <div className="mini" onClick={onOpen}>
+    <Cover src={current.cover} alt="" className="mini-art" />
+    <div className="mini-main"><span className="mini-title">{current.title}</span>
+      <span className="mini-sub">{current.artist}</span></div>
+    <button className="icon-btn" aria-label={playing ? 'Pause' : 'Play'}
+      onClick={(e) => { e.stopPropagation(); toggle(); }}><Icon name={playing ? 'pause' : 'play'} size={26} /></button>
+    <button className="icon-btn" aria-label="Next"
+      onClick={(e) => { e.stopPropagation(); next(); }}><Icon name="next" size={24} /></button>
+    <span className="mini-progress" style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
+  </div>;
 }
 
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
-  const current = useCurrent()!;
-  const playing = usePlayer((s) => s.playing);
-  const loading = usePlayer((s) => s.loading);
-  const { toggle, next, prev, shuffle, setShuffle, repeat, cycleRepeat, queue, index, jumpTo } = usePlayer();
-  const position = usePlayer((s) => s.position);
-  const [panel, setPanel] = useState<'none' | 'lyrics' | 'queue'>('none');
-  const [lyrics, setLyrics] = useState<LyricLine[] | null | 'loading'>('loading');
+  const current = useCurrent();
+  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo, sleepAt, setSleep } = usePlayer();
+  const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
+  const [lines, setLines] = useState<LyricLine[] | null>(null);
   const [fav, setFav] = useState(false);
-  const [dragY, setDragY] = useState(0);
-  const dragStart = useRef<number | null>(null);
-  const lyricsRef = useRef<HTMLDivElement>(null);
-
+  const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setLyrics('loading');
-    void fetchLyrics(current.title, current.artist, current.duration).then(setLyrics);
-    void db.favorites.get(current.id).then((r) => setFav(!!r));
-  }, [current.id, current.title, current.artist, current.duration]);
+    setLines(null);
+    if (current) void fetchLyrics(current.title, current.artist, current.duration).then(setLines);
+    if (current) void db.favorites.get(current.id).then((f) => setFav(!!f));
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeLine = useMemo(() => {
-    if (!Array.isArray(lyrics)) return -1;
+    if (!lines) return -1;
     let idx = -1;
-    lyrics.forEach((l, i) => { if (l.time >= 0 && l.time <= position) idx = i; });
+    lines.forEach((l, i) => { if (l.time >= 0 && position >= l.time) idx = i; });
     return idx;
-  }, [lyrics, position]);
+  }, [lines, position]);
   useEffect(() => {
-    lyricsRef.current?.querySelector('.lyric.active')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [activeLine, panel]);
+    lyricRef.current?.querySelector('.lyric-line.active')
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [activeLine]);
+  if (!current) return null;
   const toggleFav = async () => {
-    if (fav) await db.favorites.delete(current.id);
-    else await db.favorites.put({ trackId: current.id, track: current, at: Date.now() });
-    setFav(!fav);
+    if (fav) { await db.favorites.delete(current.id); setFav(false); }
+    else { await db.favorites.put({ trackId: current.id, track: current, at: Date.now() }); logEvent('like', current); setFav(true); }
   };
-  return (
-    <div className="now" role="dialog" aria-label={t.nowPlaying}
-      style={{ transform: dragY ? `translateY(${dragY}px)` : undefined }}>
-      <div className="now-bg" style={{ backgroundImage: current.cover ? `url(${current.cover})` : undefined }} />
-      <div className="now-inner">
-        <div className="now-top"
-          onPointerDown={(e) => { dragStart.current = e.clientY; }}
-          onPointerMove={(e) => { if (dragStart.current != null) setDragY(Math.max(0, e.clientY - dragStart.current)); }}
-          onPointerUp={() => { if (dragY > 110) close(); setDragY(0); dragStart.current = null; }}>
-          <button className="icon-btn light" onClick={close} aria-label="Close"><Icon name="chevD" size={26} /></button>
-          <span className="now-kicker">{t.nowPlaying}{current.album ? ` · ${current.album}` : ''}</span>
-          <button className="icon-btn light" onClick={() => openMenu(current)} aria-label="More"><Icon name="dots" size={22} /></button>
-        </div>
-
-        {panel === 'none' && (
-          <div className="now-art-wrap">
-            <img className={`now-art ${playing ? 'playing' : ''}`} src={current.cover} alt={current.album || current.title} />
-          </div>
-        )}
-        {panel === 'lyrics' && (
-          <div className="lyrics" ref={lyricsRef}>
-            {lyrics === 'loading' && <p className="lyric dim">…</p>}
-            {lyrics === null && <p className="lyric dim">{t.noLyrics}</p>}
-            {Array.isArray(lyrics) && lyrics.map((l, i) => (
-              <p key={i} className={`lyric ${i === activeLine ? 'active' : ''} ${l.time >= 0 && l.time < position && i !== activeLine ? 'past' : ''}`}>{l.text || '♪'}</p>
-            ))}
-          </div>
-        )}
-        {panel === 'queue' && (
-          <div className="now-queue">
-            <h3>{t.upNext}</h3>
-            {queue.map((tr, i) => (
-              <button key={`${tr.id}-${i}`} className={`queue-row ${i === index ? 'current' : ''}`} onClick={() => jumpTo(i)}>
-                <Cover src={tr.cover} alt="" />
-                <span className="row-text"><span className="row-title">{tr.title}</span>
-                  <span className="row-sub">{tr.artist}</span></span>
-                {i === index && playing ? <EqBars /> : <span className="row-dur">{fmtTime(tr.duration)}</span>}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="now-meta">
-          <div className="row-text">
-            <h2 className="now-title">{current.title}</h2>
-            <button className="now-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
-              {current.artist}
-            </button>
-          </div>
-          <button className={`icon-btn light ${fav ? 'fav-on' : ''}`} onClick={() => void toggleFav()} aria-label={t.favorites}>
-            <Icon name={fav ? 'heartFill' : 'heart'} size={26} />
-          </button>
-        </div>
-        <Progress big />
-        <div className="now-controls">
-          <button className={`ctl small ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} aria-label="Shuffle"><Icon name="shuffle" size={21} /></button>
-          <button className="ctl" onClick={prev} aria-label="Previous"><Icon name="prev" size={34} /></button>
-          <button className="ctl play-big" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
-            {loading ? <span className="spinner dark" /> : <Icon name={playing ? 'pause' : 'play'} size={36} />}
-          </button>
-          <button className="ctl" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
-          <button className={`ctl small ${repeat !== 'off' ? 'on' : ''}`} onClick={cycleRepeat} aria-label="Repeat">
-            <Icon name="repeat" size={21} />{repeat === 'one' && <span className="repeat-one">1</span>}
-          </button>
-        </div>
-        <div className="now-panels">
-          <button className={panel === 'lyrics' ? 'panel-btn on' : 'panel-btn'} onClick={() => setPanel(panel === 'lyrics' ? 'none' : 'lyrics')}>
-            <Icon name="lyrics" size={20} />{t.lyrics}
-          </button>
-          <button className={panel === 'queue' ? 'panel-btn on' : 'panel-btn'} onClick={() => setPanel(panel === 'queue' ? 'none' : 'queue')}>
-            <Icon name="queue" size={20} />{t.queue}
-          </button>
-          <button className="panel-btn" onClick={() => {
-            const url = location.href;
-            if (navigator.share) void navigator.share({ title: `${current.title} — ${current.artist}`, url }).catch(() => {});
-            else void navigator.clipboard?.writeText(url);
-          }}><Icon name="share" size={20} /></button>
-        </div>
+  const share = async () => {
+    const data = { title: `${current.title} — ${current.artist}`, text: `${current.title} · ${current.artist}`, url: location.href };
+    try { if (navigator.share) await navigator.share(data); else await navigator.clipboard.writeText(`${data.text} ${data.url}`); } catch { /* dismissed */ }
+  };
+  return <div className={`np ${playing ? 'playing' : ''}`}>
+    <div className="np-bg" style={{ backgroundImage: current.cover ? `url(${current.cover})` : undefined }} />
+    <div className="np-inner">
+      <div className="np-top">
+        <button className="icon-btn" onClick={close} aria-label="Close"><Icon name="chevD" size={26} /></button>
+        <button className="icon-btn" onClick={() => openMenu(current)} aria-label="More"><Icon name="dots" size={24} /></button>
+      </div>
+      {view === 'art' && <Cover src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
+      {view === 'lyrics' && <div className="lyrics" ref={lyricRef}>
+        {lines ? lines.map((l, i) => (
+          <p key={i} className={`lyric-line ${i === activeLine ? 'active' : ''} ${i < activeLine ? 'past' : ''}`}
+            onClick={() => l.time >= 0 && seek(l.time)}>{l.text || '♪'}</p>
+        )) : <p className="lyric-line active">{t.noLyrics}</p>}
+      </div>}
+      {view === 'queue' && <div className="queue-list">
+        <h3>{t.queue}</h3>
+        {queue.map((tr, i) => (
+          <div key={tr.id + i} className={`row ${i === index ? 'playing' : ''}`} onClick={() => jumpTo(i)}>
+            <Cover src={tr.cover} alt="" className="row-art" />
+            <div className="row-main"><span className="row-title">{tr.title}</span>
+              <span className="row-sub">{tr.artist}</span></div>
+            <span className="row-end">{fmtTime(tr.duration)}</span>
+          </div>))}
+      </div>}
+      <div className="np-meta">
+        <div><h2 className="np-title">{current.title}</h2>
+          <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
+            {current.artist}</button></div>
+        <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()} aria-label="Favorite">
+          <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
+      </div>
+      <div className="scrub">
+        <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
+          onChange={(e) => seek(Number(e.target.value))} aria-label="Seek" />
+        <div className="scrub-times"><span>{fmtTime(position)}</span><span>-{fmtTime(Math.max(0, duration - position))}</span></div>
+      </div>
+      <div className="controls">
+        <button className="icon-btn big" onClick={prev} aria-label="Previous"><Icon name="prev" size={34} /></button>
+        <button className="icon-btn play-btn" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
+          <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
+        <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
+      </div>
+      <div className="np-actions">
+        <button className={`icon-btn ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics}
+          onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}><Icon name="lyrics" size={23} /></button>
+        <button className={`icon-btn ${shuffle ? 'accent' : ''}`} aria-label="Shuffle"
+          onClick={() => setShuffle(!shuffle)}><Icon name="shuffle" size={21} /></button>
+        <button className={`icon-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label="Repeat" onClick={cycleRepeat}>
+          <Icon name="repeat" size={21} />{repeat === 'one' && <span className="repeat-one">1</span>}</button>
+        <button className={`icon-btn ${sleepAt ? 'accent' : ''}`} aria-label={t.sleepTimer}
+          onClick={() => setSleep(sleepAt ? null : 30)}><Icon name="clock" size={21} /></button>
+        <button className="icon-btn" aria-label={t.share} onClick={() => void share()}><Icon name="share" size={21} /></button>
+        <button className={`icon-btn ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue}
+          onClick={() => setView(view === 'queue' ? 'art' : 'queue')}><Icon name="queue" size={23} /></button>
       </div>
     </div>
-  );
+  </div>;
 }
 
-/* ---------- Track menu sheet ---------- */
 function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: Route) => void; close: () => void }) {
-  const [fav, setFav] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [added, setAdded] = useState<number | null>(null);
   const enqueueNext = usePlayer((s) => s.enqueueNext);
   const startRadio = usePlayer((s) => s.startRadio);
-  useEffect(() => {
-    void db.favorites.get(track.id).then((r) => setFav(!!r));
-    void db.playlists.orderBy('createdAt').reverse().toArray().then(setPlaylists);
-  }, [track.id]);
-  const toggleFav = async () => {
-    if (fav) await db.favorites.delete(track.id);
-    else await db.favorites.put({ trackId: track.id, track, at: Date.now() });
-    setFav(!fav);
-  };
-  const addTo = async (p: Playlist) => {
-    if (!p.tracks.some((x) => x.id === track.id))
-      await db.playlists.update(p.id!, { tracks: [...p.tracks, track] });
-    setAdded(p.id!); setTimeout(close, 650);
-  };
+  const quality = usePlayer((s) => s.quality);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [dl, setDl] = useState<'idle' | 'busy' | 'done'>('idle');
+  useEffect(() => { void db.playlists.toArray().then(setPlaylists); }, []);
   const item = (icon: string, label: string, fn: () => void) => (
-    <button className="sheet-item" onClick={fn}><Icon name={icon} size={21} />{label}</button>
-  );
-  return (
-    <div className="sheet-backdrop" onClick={close}>
-      <div className="sheet glass-strong" role="dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-head">
-          <Cover src={track.cover} alt="" />
-          <span className="row-text"><span className="row-title">{track.title}</span>
-            <span className="row-sub">{track.artist} · {fmtTime(track.duration)}</span></span>
-          <button className="icon-btn" onClick={close} aria-label="Close"><Icon name="x" size={20} /></button>
-        </div>
-        {!picking ? <>
-          {item(fav ? 'heartFill' : 'heart', t.favorites, () => void toggleFav())}
-          {item('queue', t.addQueue, () => { enqueueNext(track); close(); })}
-          {item('radio', t.startRadio, () => { void startRadio(track); close(); })}
-          {item('plus', t.addPlaylist, () => setPicking(true))}
-          {track.artistId && item('search', t.goArtist, () => { close(); go({ name: 'artist', id: track.artistId! }); })}
-          {track.albumId && item('disc', t.goAlbum, () => { close(); go({ name: 'album', id: track.albumId! }); })}
-        </> : <>
-          {playlists.length === 0 && <p className="hint">{t.emptyPl}</p>}
-          {playlists.map((p) => (
-            <button key={p.id} className="sheet-item" onClick={() => void addTo(p)}>
-              <Icon name={added === p.id ? 'check' : 'queue'} size={21} />{p.name}
-              <span className="row-sub" style={{ marginInlineStart: 'auto' }}>{p.tracks.length}</span>
-            </button>
-          ))}
-        </>}
-      </div>
+    <button className="menu-item" onClick={() => { fn(); close(); }}><Icon name={icon} size={20} />{label}</button>);
+  return <div className="sheet-backdrop" onClick={close}>
+    <div className="sheet menu" onClick={(e) => e.stopPropagation()}>
+      <div className="menu-head"><Cover src={track.cover} alt="" className="row-art" />
+        <div className="row-main"><span className="row-title">{track.title}</span>
+          <span className="row-sub">{track.artist}</span></div></div>
+      {item('queue', t.addQueue, () => enqueueNext(track))}
+      {item('radio', t.startRadio, () => void startRadio(track))}
+      <button className="menu-item" disabled={dl !== 'idle'} onClick={async () => {
+        setDl('busy');
+        try { await downloadTrack(track, quality); setDl('done'); setTimeout(close, 700); }
+        catch { setDl('idle'); }
+      }}><Icon name="download" size={20} />{dl === 'done' ? t.downloaded : dl === 'busy' ? '…' : t.download}</button>
+      {track.artistId && item('compass', t.goArtist, () => go({ name: 'artist', id: track.artistId! }))}
+      {track.albumId && item('disc', t.goAlbum, () => go({ name: 'album', id: track.albumId! }))}
+      {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}
+      {playlists.map((p) => (
+        <button key={p.id} className="menu-item" onClick={async () => {
+          await db.playlists.put({ ...p, tracks: [...p.tracks, track] }); close();
+        }}><Icon name="plus" size={20} />{p.name}</button>))}
+      <button className="btn" onClick={close}>{t.cancel}</button>
     </div>
-  );
+  </div>;
 }
+

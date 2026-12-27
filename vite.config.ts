@@ -10,7 +10,7 @@ export default defineConfig({
       manifest: {
         name: 'MJ Music',
         short_name: 'MJ Music',
-        description: 'Full songs only — never 30-second previews. By Mouade.',
+        description: 'MJ Music',
         theme_color: '#121110',
         background_color: '#121110',
         display: 'standalone',

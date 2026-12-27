@@ -55,14 +55,14 @@ export function mapSong(r: any): Track | null {
     explicit: !!r.explicitContent, playCount: r.playCount || undefined, streams,
   };
 }
-const mapAlbum = (r: any): Album => ({
+export const mapAlbum = (r: any): Album => ({
   id: String(r.id), name: decode(r.name || r.title || ''),
   artist: (r.artists?.primary || []).map((a: any) => decode(a.name)).join(', '),
   artistId: r.artists?.primary?.[0]?.id ? String(r.artists.primary[0].id) : undefined,
   cover: img(r.image), year: r.year ? String(r.year) : undefined,
   songCount: r.songCount, language: r.language,
 });
-const mapArtist = (r: any): Artist => ({
+export const mapArtist = (r: any): Artist => ({
   id: String(r.id), name: decode(r.name || r.title || ''), cover: img(r.image), role: r.role,
 });
 
