@@ -10,9 +10,9 @@ export default defineConfig({
       manifest: {
         name: 'MJ Music',
         short_name: 'MJ Music',
-        description: 'Full songs only — YouTube Music catalog with an Innertube engine, by Mouade',
-        theme_color: '#0b0f0e',
-        background_color: '#0b0f0e',
+        description: 'Full songs only — never 30-second previews. By Mouade.',
+        theme_color: '#121110',
+        background_color: '#121110',
         display: 'standalone',
         orientation: 'portrait',
         icons: [
@@ -22,17 +22,21 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg}'],
-        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/(lrclib\.net|discoveryprovider\.audius\.co)\//,
+            urlPattern: /^https:\/\/(saavn|saavnx|jiosaavnsearch-up)\.vercel\.app\/api\//,
             handler: 'NetworkFirst',
-            options: {cacheName: 'mj-api', expiration: {maxEntries: 80, maxAgeSeconds: 3600}},
+            options: {cacheName: 'mj-api', networkTimeoutSeconds: 6, expiration: {maxEntries: 90, maxAgeSeconds: 3600}},
           },
           {
-            urlPattern: /^https:\/\/(yt3\.googleusercontent\.com|i\.ytimg\.com)\//,
+            urlPattern: /^https:\/\/c\.saavncdn\.com\//,
             handler: 'CacheFirst',
-            options: {cacheName: 'mj-artwork', expiration: {maxEntries: 160, maxAgeSeconds: 7 * 24 * 3600}},
+            options: {cacheName: 'mj-artwork', expiration: {maxEntries: 220, maxAgeSeconds: 14 * 24 * 3600}},
+          },
+          {
+            urlPattern: /^https:\/\/lrclib\.net\//,
+            handler: 'CacheFirst',
+            options: {cacheName: 'mj-lyrics', expiration: {maxEntries: 80, maxAgeSeconds: 30 * 24 * 3600}},
           },
         ],
       },

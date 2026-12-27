@@ -1,78 +1,95 @@
+<div align="center">
+
+<img src="public/icons/icon.svg" width="92" alt="MJ Music icon"/>
+
 # MJ Music
 
-Full songs only. A Metrolist-style music PWA by Mouade — YouTube Music
-catalog, an Innertube playback engine, synced lyrics, radio, and a
-local-first library. No 30-second previews, ever.
+**Full songs. Nothing cut short.**
 
-![MJ Music on mobile](docs/screenshots/mobile-home.png)
-![MJ Music on desktop](docs/screenshots/desktop-home.png)
+An editorial, artwork-forward music PWA — full-length streams only,
+never 30-second previews. Built by [Mouade](https://github.com/Mouade70).
 
-Live: https://mj-music-zeta.vercel.app
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-e0521f)](LICENSE)
+[![PWA](https://img.shields.io/badge/PWA-installable-e0521f)](#)
+[![React](https://img.shields.io/badge/React-TypeScript-e0521f)](#tech)
 
-## Why MJ Music
 
-| Problem | How others solve it | How MJ Music solves it |
-|---|---|---|
-| Web players only get 30s previews | Label previews and hope | Real full-song streams via Innertube playback clients (the Metrolist approach), with Piped and Audius fallbacks |
-| Catalog search is shallow | Scrape generic video search | YouTube Music catalog search + suggestions, like Metrolist |
-| Library locked to an account | Cloud-first | Local-first IndexedDB: liked, playlists, recent — no account |
+</div>
+
+## Why
+
+Most free web players quietly fall back to 30-second previews. MJ Music
+refuses to: if a full stream cannot be resolved, it says so honestly
+instead of playing a clip and pretending.
 
 ## Features
 
-- Home: trending hero, quick picks, trending / new & hot / independent shelves, continue listening
-- Instant search over the full YouTube Music catalog, with suggestions and recent searches
-- Player: queue, shuffle, repeat, radio (related songs), Media Session, synced LRCLIB lyrics with tap-to-seek
-- Library: liked songs, playlists, recently played — stored on-device
-- Dark (default) and light themes, teal/orange accent, English + Arabic RTL
-- Installable PWA with offline shell and artwork caching
+- **Full-length playback** at 96 / 160 / 320 kbps, with a quality picker
+- **Editorial home** — featured artwork, a numbered chart, artist and
+  album shelves, mood shortcuts, recently played
+- **Search** songs, albums and artists; artist pages with top songs,
+  discography, singles and similar artists; full album pages
+- **Now Playing** with blurred-artwork backdrop, synced lyrics (LRCLIB),
+  queue view, shuffle, repeat (all/one), favorites, share
+- **Radio** seeded from any song, topping itself up as it plays
+- **Local-first library** — favorites, playlists and history in
+  IndexedDB (Dexie); nothing leaves the device
+- **Liquid Glass** floating mini player and tab bar, light and dark
+  themes, English and Arabic (full RTL)
+- **Media Session** integration (lock-screen / headset controls) and an
+  installable, offline-shell PWA
 
-## How it works
+## How playback works
 
-```mermaid
-flowchart LR
-  UI[React UI] --> Store[Player store + queue/radio]
-  UI --> Catalog[Catalog client]
-  Catalog --> ApiSearch["/api/search · /api/trending"]
-  ApiSearch --> YTM[Innertube WEB_REMIX<br/>YouTube Music catalog]
-  ApiSearch --> Piped[Piped music_songs]
-  Store --> Resolver[Stream resolver]
-  Resolver --> ApiPlayer["/api/player"]
-  ApiPlayer --> Clients[VISIONOS → ANDROID_VR → IOS<br/>→ WEB_REMIX → ANDROID_MUSIC]
-  Resolver --> PipedStreams[Piped /streams]
-  Resolver --> Audius[Audius full-track match]
-  Store --> Proxy["/api/proxy range fallback"]
-  UI --> DB[(Dexie / IndexedDB)]
+```text
+Search / home ──► JioSaavn API instances (failover, 3 public mirrors)
+                     │  full stream URLs arrive inline with results
+                     ▼
+                  <audio> ──► aac.saavncdn.com (range-seekable, CORS-open)
+                     │
+   no confident match ▼
+                  Audius (independent catalogue, non-gated tracks only)
+                     │
+                     ▼
+                  honest error — never a preview clip
 ```
 
-Stream resolution is a chain, and every step returns a **complete song**:
-own Innertube player endpoint first, then Piped extraction instances, then a
-confident Audius full-track match. If everything refuses, the app says so —
-it never substitutes a preview.
+The engine hunt behind this design — what was tested live, what was
+bot-blocked, and why — is documented in
+[docs/ENGINE_HUNT_REA.md](docs/ENGINE_HUNT_REA.md).
 
-The engine is a clean-room web port of the architecture documented by
-Metrolist (GPL-3.0); see
-[docs/REA_ENGINE_PORT.md](docs/REA_ENGINE_PORT.md) for the evidence and the
-module-by-module mapping. No Metrolist code was copied.
+Catalogue honesty: English and Hindi/Bollywood coverage is strong;
+Arabic/Algerian coverage is weak (originals are often missing), which is
+a limitation of the upstream catalogue, not something the UI hides.
 
-## Quick start
+## Tech
+
+React + TypeScript + Vite, Zustand for player state, Dexie for the local
+library, vite-plugin-pwa for the service worker. No backend of its own:
+the browser talks directly to the music APIs.
+
+## Run it
 
 ```bash
 npm install
-npm run dev     # UI only; /api functions need `vercel dev` or a deployment
-npm run build
+npm run dev     # local development
+npm run build   # typecheck + production build into dist/
 ```
 
-Deploying to Vercel gives you the serverless functions in `api/`
-(`player`, `search`, `trending`, `proxy`) automatically.
+## Credits & inspiration
 
-## Sources & honesty
+- [Metrolist](https://github.com/MetrolistGroup/Metrolist) and the
+  InnerTune/OuterTune family — inspiration for the full-song,
+  lyrics-first, local-library product shape (no code copied; their
+  YouTube engine cannot run from a browser, see the engine hunt doc).
+- [sumitkolhe/jiosaavn-api](https://github.com/sumitkolhe/jiosaavn-api)
+  and the public instances of it that serve the catalogue.
+- [Audius](https://audius.co) for the fallback catalogue,
+  [LRCLIB](https://lrclib.net) for synced lyrics.
 
-Catalog metadata comes from the YouTube Music catalog via Innertube; streams
-come from Innertube playback clients, Piped instances, or Audius (full tracks
-shared by artists). Availability depends on the resolving server's IP —
-some clients get bot-flagged, which is why the fallback chain exists.
-MJ Music does not circumvent DRM and does not claim a licensed catalog.
+MJ Music is an unofficial client. It is not affiliated with JioSaavn,
+Audius or any label, and it does not host or license any music.
 
 ## License
 
-GPL-3.0, like Metrolist. See [LICENSE](LICENSE).
+[GPL-3.0](LICENSE) © Mouade

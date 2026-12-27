@@ -1,7 +1,7 @@
 {
   "name": "mj-music",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.11",
     "dexie": "^4.4.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -26,5 +25,6 @@
     "vite": "^8.4.5",
     "vite-plugin-pwa": "^2.0.0"
   },
-  "description": "MJ Music \u2014 full-song PWA with a Metrolist-style Innertube engine"
+  "description": "MJ Music \u2014 full songs only. JioSaavn engine with Audius fallback, synced lyrics, radio, local-first library.",
+  "license": "GPL-3.0-only"
 }
