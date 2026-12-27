@@ -1,29 +1,12 @@
-# Connect Spotify / Deezer (official OAuth)
+# Connect Deezer (official OAuth)
 
-Import → **Connect Accounts** (also in Settings). Each service needs your
-own free developer app; paste its ID in the app. Redirect URI for both,
-exactly:
+Import → **Connect Accounts** (also in Settings). Deezer needs your own
+free developer application; paste its Application ID in the app. Redirect
+URI, exactly:
 
 ```
 https://mj-music-zeta.vercel.app/
 ```
-
-## Spotify — Authorization Code + PKCE (no secret)
-
-Scopes: `playlist-read-private playlist-read-collaborative
-user-library-read user-top-read`.
-Docs: https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow
-
-1. developer.spotify.com/dashboard → Create app (free).
-2. App settings → Redirect URIs → add the URI above exactly.
-3. The **Client ID** is prefilled in MJ Music (editable) → tap Connect.
-
-Honest limit (Spotify policy, 2026): a development-mode app's **owner needs
-Spotify Premium**, and only the owner + up to 5 allowlisted users can use
-it; anyone else gets HTTP 403 after signing in. The app itself is free.
-
-Imports: your playlists (private + collaborative, each or all), Liked
-Songs, Top Tracks. ISRC + duration are carried into matching.
 
 ## Deezer — OAuth implicit flow (no secret in the browser)
 
@@ -41,9 +24,15 @@ output directly from the browser.
 
 Imports: your playlists (each or all), Favorite Tracks, Listening History.
 
+## Spotify — no account connect
+
+Spotify account connect was removed. Public Spotify playlist links still
+import directly in Import (paste the link), and TuneMyMusic share links
+import/export without any account. No IDs to paste for Spotify.
+
 ## Privacy
 
-Client IDs and tokens live only in this browser's `localStorage`, are sent
-only to Spotify/Deezer themselves, and **Disconnect** erases the token.
-No password is ever asked for. Matched songs play as full streams; songs
-that cannot be matched are counted honestly, never faked.
+The Deezer Application ID and token live only in this browser's
+`localStorage`, are sent only to Deezer, and **Disconnect** erases the
+token. No password is ever asked for. Matched songs play as full streams;
+songs that cannot be matched are counted honestly, never faked.

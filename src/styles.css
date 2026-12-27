@@ -1708,7 +1708,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 [dir="ltr"] .np-title,[dir="ltr"] .np-artist{text-align:left}
 .np-title,.np-artist{unicode-bidi:plaintext}
 
-/* Connect accounts (Spotify / Deezer OAuth) */
+/* Connect account (Deezer OAuth) */
 .connect-panel{margin-top:28px}
 .connect-card{background:var(--bg-grouped);border-radius:16px;padding:16px;margin:14px 0}
 [data-theme="dark"] .connect-card{background:var(--surface)}
