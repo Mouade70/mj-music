@@ -1,9 +1,10 @@
 // Playlist import: turn exports from other services into { name, items }.
 //
 // File parsers (CSV / JSON / Apple Music XML / Google Takeout) run fully
-// locally. Link fetchers (Deezer / Spotify) only read public playlists and
-// never ask for a password — when a service blocks browser reads, they throw
-// a clear error telling the user to import an export file instead.
+// locally. Link fetchers read public Spotify / Deezer / Apple Music /
+// YouTube Music playlists through our own /api/import serverless function
+// (the services block direct browser reads with CORS), never ask for a
+// password, and fall back to direct reads / export files when needed.
 
 export interface ImportItem {
   title: string;
@@ -289,16 +290,75 @@ export function parseAppleXML(text: string, name = 'Apple Music import'): Import
   return finish(name, Object.values(tracks).map(toAppleItem), 'Apple Music XML file');
 }
 
+/* ---------------- link import via /api/import ---------------- */
+
+/**
+ * Read a public playlist/album/track link through the same-origin
+ * /api/import function (api/import.js). Throws with the server's message
+ * when the service refuses; throws a plain TypeError when the function
+ * itself is unreachable (e.g. plain `vite dev` without Vercel), so callers
+ * can fall back to direct browser reads.
+ */
+export async function fetchViaImportApi(url: string): Promise<ImportedList> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/import?url=${encodeURIComponent(url.trim())}`);
+  } catch {
+    throw new TypeError('import api unreachable');
+  }
+  const isJson = (res.headers.get('content-type') || '').includes('json');
+  if (!isJson) throw new TypeError('import api unreachable');
+  const json: any = await res.json().catch(() => null);
+  if (!res.ok || !json || !Array.isArray(json.items)) {
+    throw new Error(clean(json?.error) || 'That playlist could not be read. Export it as CSV/JSON and import the file instead.');
+  }
+  return finish(json.name, json.items.map((i: any) => toItem(i?.title, i?.artist, i?.album)), 'playlist');
+}
+
+/** Any supported link: Spotify, Deezer, Apple Music, YouTube (Music). */
+export async function fetchPlaylistFromUrl(url: string): Promise<ImportedList> {
+  const u = url.trim();
+  try {
+    return await fetchViaImportApi(u);
+  } catch (e) {
+    // Server answered with a real error (private/unsupported): surface it,
+    // except Deezer/Spotify where a direct browser read is worth one try.
+    const apiDown = e instanceof TypeError;
+    if (/deezer\.com/i.test(u)) {
+      try { return await fetchDeezerPlaylistDirect(u); } catch { if (!apiDown) throw e; throw new Error('Deezer playlist could not be read. Export it as CSV/JSON and import the file instead.'); }
+    }
+    if (/spotify\.com|^spotify:/i.test(u)) {
+      try { return await fetchSpotifyPlaylistDirect(u); } catch { if (!apiDown) throw e; throw new Error('Spotify playlist could not be read. Export it as CSV (Exportify) and import the file instead.'); }
+    }
+    if (apiDown) {
+      throw new Error('Link import needs the deployed app (the import service is unreachable here). Export the playlist as CSV/JSON and import the file instead.');
+    }
+    throw e;
+  }
+}
+
+/** Apple Music playlist/album/song link (via /api/import). */
+export async function fetchApplePlaylist(url: string): Promise<ImportedList> {
+  return fetchPlaylistFromUrl(url);
+}
+
+/** YouTube / YouTube Music playlist link (via /api/import). */
+export async function fetchYouTubePlaylist(url: string): Promise<ImportedList> {
+  return fetchPlaylistFromUrl(url);
+}
+
 /* ---------------- Deezer link ---------------- */
 
 /**
- * Fetch a public Deezer playlist by link (deezer.com/…/playlist/123) via
- * api.deezer.com. Note: Deezer does not reliably send CORS headers, so in a
- * browser this may be blocked — that failure throws a clear error pointing
- * at the export-file route. Private playlists need an export file too.
- * No password is ever asked for.
+ * Direct browser read of a public Deezer playlist via api.deezer.com —
+ * only a fallback when /api/import is unreachable, since Deezer does not
+ * reliably send CORS headers. No password is ever asked for.
  */
 export async function fetchDeezerPlaylist(url: string): Promise<ImportedList> {
+  return fetchPlaylistFromUrl(url);
+}
+
+async function fetchDeezerPlaylistDirect(url: string): Promise<ImportedList> {
   const id = url.match(/playlist\/(\d+)/)?.[1] || (/^\d+$/.test(url.trim()) ? url.trim() : '');
   if (!id) throw new Error('That does not look like a Deezer playlist link.');
 
@@ -348,12 +408,15 @@ function findTrackList(node: any, depth = 0): any[] | null {
 }
 
 /**
- * Best-effort read of a public Spotify playlist link via its oEmbed/embed
- * pages (no login, no password). Spotify usually blocks this from browsers;
- * when it does, this throws an "export file needed" error — export the
- * playlist with Exportify (CSV) or TuneMyMusic/Soundiiz and import the file.
+ * Direct browser read of a public Spotify playlist via its oEmbed/embed
+ * pages — only a fallback when /api/import is unreachable, since Spotify
+ * blocks this from browsers (CORS). No login, no password.
  */
 export async function fetchSpotifyPlaylist(url: string): Promise<ImportedList> {
+  return fetchPlaylistFromUrl(url);
+}
+
+async function fetchSpotifyPlaylistDirect(url: string): Promise<ImportedList> {
   const id = url.match(/playlist[/:]([A-Za-z0-9]+)/)?.[1];
   if (!id) throw new Error('That does not look like a Spotify playlist link.');
   const exportNeeded = new Error(

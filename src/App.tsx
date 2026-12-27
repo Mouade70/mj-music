@@ -9,7 +9,8 @@ import { fetchLyrics, type LyricLine } from './engine/lyrics';
 import { rankTracks, splitOfficial } from './engine/rank';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
-import { detectAndParse, fetchDeezerPlaylist, fetchSpotifyPlaylist, type ImportedList } from './engine/importer';
+import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
+import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { usePlayer, useCurrent } from './store';
 import { db, logEvent, type Playlist } from './db';
@@ -157,21 +158,17 @@ function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
       <span className="card-title center">{a.name}</span>
     </button>))}</div>;
 }
-const CHART_Q = ['Believer Imagine Dragons', 'Shape of You Ed Sheeran', 'Blinding Lights The Weeknd', 'Levitating Dua Lipa', 'Kesariya Arijit Singh', 'Perfect Ed Sheeran', 'As It Was Harry Styles', 'Stay The Kid Laroi'];
-async function curatedChart(): Promise<Track[]> {
-  const lists = await Promise.all(CHART_Q.map((q) => searchSongs(q, 4).catch(() => [] as Track[])));
-  const seen = new Set<string>(); const out: Track[] = [];
-  for (const list of lists) for (const tr of list.slice(0, 2)) if (!seen.has(tr.id)) { seen.add(tr.id); out.push(tr); }
-  if (!out.length) throw new Error('empty');
-  return enrichArtwork(out);
-}
+// Home chart = real global chart (iTunes US/FR + Deezer world) matched to
+// full streams; see engine/global.ts. No hardcoded/Bollywood defaults.
 
 /* ---------- Listen Now ---------- */
 function ListenNow(ctx: Ctx) {
   const { t } = ctx;
-  const chart = useLive(() => curatedChart().catch(async () => {
+  const chart = useLive(() => globalChartTracks(20).catch(async () => {
     const f = await (await fetch('/data/fallback.json')).json();
-    return (f.chart || []).map(mapSong).filter(Boolean) as Track[];
+    const rows = ((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
+    // Offline snapshot is Hindi-heavy; keep it last-resort and deprioritised.
+    return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
   }), []);
   const made = useLive(() => madeForYou(), []);
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
@@ -204,13 +201,13 @@ function ListenNow(ctx: Ctx) {
 }
 
 /* ---------- Browse ---------- */
-const GENRES = ['Pop', 'Rock', 'Hip-Hop', 'R&B', 'Electronic', 'Bollywood', 'Arabic', 'Jazz', 'Classical', 'Latin', 'K-Pop', 'Indie'];
+const GENRES = ['Pop', 'Rock', 'Hip-Hop', 'R&B', 'Electronic', 'Arabic', 'Jazz', 'Classical', 'Latin', 'K-Pop', 'Indie', 'Bollywood'];
 const MOODS = ['Chill', 'Workout', 'Focus', 'Party', 'Romance', 'Sleep', 'Drive', 'Acoustic'];
 const COUNTRIES = ['Global', 'Algeria', 'France', 'USA', 'UK', 'India', 'Egypt', 'Morocco'];
 function Browse(ctx: Ctx) {
   const { t } = ctx;
   const [country, setCountry] = useState('Global');
-  const chart = useLive(() => searchSongs(country === 'Global' ? 'top hits 2026' : `top ${country} songs`, 20).then(enrichArtwork), [country]);
+  const chart = useLive(() => countryChartTracks(country, 20), [country]);
   const albums = useLive(() => searchAlbums('new album 2026', 14), []);
   return <div className="page">
     <h1 className="large-title">{t.browse}</h1>
@@ -233,7 +230,7 @@ function Browse(ctx: Ctx) {
 function RadioView(ctx: Ctx) {
   const { t } = ctx;
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track, []);
-  const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Bollywood', 'Chill'].map(async (g) => ({
+  const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
     name: `${g} ${t.radio}`, tracks: await searchSongs(`${g} radio hits`, 12),
   }))), []);
   const startRadio = usePlayer((s) => s.startRadio);
@@ -274,7 +271,7 @@ function SearchView(ctx: Ctx & { initial?: string }) {
     const { official, more } = splitOfficial(ranked);
     return { official: await enrichArtwork(official), more, albums, artists };
   }, [deb]);
-  const browseQ = useLive(() => searchSongs('top hits 2026', 10), []);
+  const browseQ = useLive(() => globalChartTracks(10).catch(() => [] as Track[]), []);
   return <div className="page">
     <h1 className="large-title">{t.search}</h1>
     <div className="searchbox big"><Icon name="search" size={18} />
@@ -506,7 +503,7 @@ function ImportView(ctx: Ctx) {
   const fromUrl = async () => {
     setBusy(true); setResult(null);
     try {
-      const list = /deezer\.com/.test(url) ? await fetchDeezerPlaylist(url) : await fetchSpotifyPlaylist(url);
+      const list = await fetchPlaylistFromUrl(url);
       await runImport(list);
     } catch (e) { setBusy(false); setResult(e instanceof Error ? e.message : t.error); }
   };

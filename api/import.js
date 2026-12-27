@@ -1,0 +1,335 @@
+// Vercel serverless function: read a PUBLIC playlist/album/track link from
+// Spotify, Deezer, Apple Music or YouTube (Music) and return
+//   { name, items: [{ title, artist, album? }], source }
+// The browser cannot do this itself (Spotify/Apple pages send no CORS
+// headers), so the client calls GET /api/import?url=<link> same-origin.
+//
+// No login, no password, no API keys. Only known service hosts are read:
+// the user-supplied URL is parsed for an id and every upstream URL is
+// constructed here, so this is not an open proxy / SSRF hole.
+//
+// Verified live 2026-12-27:
+//   Spotify embed page __NEXT_DATA__ entity.trackList (50 tracks playlist)
+//   Deezer api.deezer.com/playlist/{id} (+ album/track)
+//   Apple album/song via iTunes lookup; playlist via serialized-server-data
+//     track-lockup ids -> batch iTunes lookup
+//   YouTube playlist via Piped instances, then Invidious instances
+//     (Piped currently returns empty relatedStreams; Invidious works)
+
+const UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const MAX_ITEMS = 300;
+
+const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
+
+function toItem(title, artist, album) {
+  const t = clean(title);
+  if (!t) return null;
+  const item = { title: t, artist: clean(artist) || 'Unknown artist' };
+  const a = clean(album);
+  if (a) item.album = a;
+  return item;
+}
+
+function finish(name, items, source) {
+  const list = items.filter(Boolean).slice(0, MAX_ITEMS);
+  if (!list.length) {
+    const err = new Error(
+      `No songs could be read from that ${source} link. It may be private — ` +
+      'make it public, or export it as CSV/JSON and import the file instead.',
+    );
+    err.status = 422;
+    throw err;
+  }
+  return { name: clean(name) || `${source} import`, items: list, source };
+}
+
+async function fetchText(url, ms = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
+      redirect: 'follow',
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchJson(url, ms = 12000) {
+  return JSON.parse(await fetchText(url, ms));
+}
+
+/* ---------------- Spotify ---------------- */
+
+function findEntity(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 14) return null;
+  if (Array.isArray(node.trackList) && node.trackList.length) return node;
+  if (node.type === 'track' && (node.title || node.name)) return node;
+  for (const v of Object.values(node)) {
+    const hit = findEntity(v, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const spotifyArtist = (t) =>
+  clean(t?.subtitle) ||
+  (Array.isArray(t?.artists) ? t.artists.map((a) => a?.name).filter(Boolean).join(', ') : '') ||
+  (Array.isArray(t?.authors) ? t.authors.map((a) => a?.name).filter(Boolean).join(', ') : '');
+
+export async function importSpotify(kind, id) {
+  const html = await fetchText(`https://open.spotify.com/embed/${kind}/${id}`);
+  const nextData = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  if (!nextData) throw new Error('Spotify page did not contain playlist data.');
+  const entity = findEntity(JSON.parse(nextData));
+  if (!entity) throw new Error('Spotify page did not contain playlist data.');
+  if (Array.isArray(entity.trackList) && entity.trackList.length) {
+    const album = kind === 'album' ? clean(entity.name || entity.title) : undefined;
+    return finish(
+      entity.name || entity.title || 'Spotify playlist',
+      entity.trackList.map((t) => toItem(t?.title ?? t?.name, spotifyArtist(t), album)),
+      'Spotify',
+    );
+  }
+  // Single track embed: the entity itself is the song.
+  return finish(entity.title || entity.name, [toItem(entity.title || entity.name, spotifyArtist(entity))], 'Spotify');
+}
+
+/* ---------------- Deezer ---------------- */
+
+export async function importDeezer(kind, id) {
+  if (kind === 'track') {
+    const t = await fetchJson(`https://api.deezer.com/track/${id}`);
+    if (t?.error) throw new Error('Deezer could not read that track.');
+    return finish(t.title, [toItem(t.title, t.artist?.name, t.album?.title)], 'Deezer');
+  }
+  let next = `https://api.deezer.com/${kind}/${id}`;
+  let name = kind === 'album' ? 'Deezer album' : 'Deezer playlist';
+  let albumName;
+  const items = [];
+  while (next && items.length < MAX_ITEMS) {
+    const json = await fetchJson(next);
+    if (json?.error) {
+      throw new Error('Deezer could not read that link (it may be private). Export it as CSV/JSON and import the file instead.');
+    }
+    if (json?.title) {
+      name = json.title;
+      if (kind === 'album') albumName = json.title;
+    }
+    const page = json?.tracks?.data ?? json?.data ?? [];
+    for (const t of page) items.push(toItem(t?.title, t?.artist?.name, t?.album?.title || albumName));
+    next = json?.tracks?.next ?? null;
+  }
+  return finish(name, items, 'Deezer');
+}
+
+/* ---------------- Apple Music ---------------- */
+
+async function itunesLookup(ids, country, extra = '') {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50).join(',');
+    const json = await fetchJson(
+      `https://itunes.apple.com/lookup?id=${chunk}&country=${country}${extra}`,
+    );
+    out.push(...(json?.results || []));
+  }
+  return out;
+}
+
+export async function importAppleAlbum(albumId, songId, country = 'us') {
+  if (songId) {
+    const [song] = await itunesLookup([songId], country);
+    return finish(song?.trackName, [toItem(song?.trackName, song?.artistName, song?.collectionName)], 'Apple Music');
+  }
+  const results = await itunesLookup([albumId], country, '&entity=song&limit=200');
+  const collection = results.find((r) => r.wrapperType === 'collection');
+  const songs = results.filter((r) => r.wrapperType === 'track' && r.kind === 'song');
+  return finish(
+    collection?.collectionName || songs[0]?.collectionName || 'Apple Music album',
+    songs.map((s) => toItem(s.trackName, s.artistName, s.collectionName)),
+    'Apple Music',
+  );
+}
+
+export async function importApplePlaylist(url, country = 'us') {
+  // url is validated by the dispatcher to be music.apple.com/.../playlist/...
+  const html = await fetchText(url);
+  const name =
+    clean(html.match(/<meta property="og:title" content="([^"]+)"/)?.[1])?.replace(/\s+on Apple Music$/i, '') ||
+    clean(html.match(/<title>([^<]+)<\/title>/)?.[1]?.replace(/\s*[-–]\s*Playlist\s*[-–]\s*Apple Music\s*$/i, '')) ||
+    'Apple Music playlist';
+  const serialized = html.match(/<script[^>]+id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  if (!serialized) throw new Error('Apple Music page did not contain playlist data.');
+  const data = JSON.parse(serialized);
+  // Track rows appear in playlist order as track-lockup nodes carrying the
+  // song's storeAdamID; titles/artists are resolved cleanly via lookup.
+  const ids = [];
+  const seen = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.id === 'string' && node.id.startsWith('track-lockup')) {
+      const adamId = node.contentDescriptor?.identifiers?.storeAdamID || node.id.split(' - ').pop();
+      if (adamId && /^\d+$/.test(String(adamId)) && !seen.has(String(adamId))) {
+        seen.add(String(adamId));
+        ids.push(String(adamId));
+      }
+    }
+    for (const v of Object.values(node)) walk(v);
+  };
+  walk(data);
+  if (!ids.length) throw new Error('Apple Music page did not contain playlist tracks.');
+  const results = await itunesLookup(ids.slice(0, MAX_ITEMS), country);
+  const byId = new Map(results.map((r) => [String(r.trackId), r]));
+  const items = ids.map((id) => {
+    const s = byId.get(id);
+    return s ? toItem(s.trackName, s.artistName, s.collectionName) : null;
+  });
+  return finish(name, items, 'Apple Music');
+}
+
+/* ---------------- YouTube / YouTube Music ---------------- */
+
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://api.piped.yt',
+  'https://pipedapi.adminforge.de',
+  'https://pipedapi.leptons.xyz',
+  'https://piped-api.garudalinux.org',
+  'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party',
+];
+const INVIDIOUS_INSTANCES = [
+  'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+  'https://invidious.jing.rocks',
+  'https://iv.melmac.space',
+  'https://invidious.privacyredirect.com',
+];
+
+const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function cleanVideoTitle(title, uploader) {
+  let t = clean(title)
+    .replace(/\s*[\[(][^\])]*\b(official|oficial|video|audio|lyrics?|visualizer|hd|4k)\b[^\])]*[\])]\s*/gi, ' ')
+    .replace(/\s*\|\s*official.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let artist = clean(uploader).replace(/\s*-\s*Topic$/i, '').replace(/\s*VEVO$/i, '').trim();
+  // "Artist - Title" uploads: split when the uploader is generic or matches.
+  const dash = t.match(/^(.{2,60}?)\s+[-–—]\s+(.+)$/);
+  if (dash && (!artist || /^(various|unknown)/i.test(artist) ||
+      fold(dash[1]).includes(fold(artist)) || fold(artist).includes(fold(dash[1])))) {
+    artist = dash[1].trim();
+    t = dash[2].trim();
+  }
+  return toItem(t, artist);
+}
+
+export async function importYouTubePlaylist(playlistId) {
+  const errors = [];
+  for (const base of PIPED_INSTANCES) {
+    try {
+      const json = await fetchJson(`${base}/playlists/${encodeURIComponent(playlistId)}`, 8000);
+      const streams = json?.relatedStreams || [];
+      if (streams.length) {
+        return finish(json.name || 'YouTube playlist',
+          streams.map((v) => cleanVideoTitle(v.title, v.uploaderName)), 'YouTube');
+      }
+      errors.push(`${base}: empty`);
+    } catch (e) { errors.push(`${base}: ${e.message}`); }
+  }
+  for (const base of INVIDIOUS_INSTANCES) {
+    try {
+      const json = await fetchJson(`${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`, 8000);
+      const videos = json?.videos || [];
+      if (videos.length) {
+        return finish(json.title || 'YouTube playlist',
+          videos.map((v) => cleanVideoTitle(v.title, v.author)), 'YouTube');
+      }
+      errors.push(`${base}: empty`);
+    } catch (e) { errors.push(`${base}: ${e.message}`); }
+  }
+  const err = new Error(
+    'YouTube playlist could not be read right now (all public reader instances failed). ' +
+    'Export it as CSV (e.g. via TuneMyMusic or Soundiiz) and import the file instead.',
+  );
+  err.status = 502;
+  err.detail = errors.join('; ');
+  throw err;
+}
+
+/* ---------------- dispatcher ---------------- */
+
+export async function importFromUrl(rawUrl) {
+  const raw = clean(rawUrl);
+  if (!raw) { const e = new Error('Paste a playlist link first.'); e.status = 400; throw e; }
+
+  // spotify:playlist:ID / spotify:album:ID / spotify:track:ID URIs
+  const uri = raw.match(/^spotify:(playlist|album|track):([A-Za-z0-9]+)$/);
+  if (uri) return importSpotify(uri[1], uri[2]);
+
+  let url;
+  try {
+    url = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+  } catch {
+    const e = new Error('That does not look like a valid link.'); e.status = 400; throw e;
+  }
+  const host = url.hostname.replace(/^www\./, '').toLowerCase();
+  const path = url.pathname;
+
+  if (host === 'open.spotify.com' || host === 'play.spotify.com') {
+    const m = path.match(/\/(?:intl-[a-z]{2}\/|embed\/)?(playlist|album|track)\/([A-Za-z0-9]+)/);
+    if (m) return importSpotify(m[1], m[2]);
+  }
+  if (host === 'deezer.com' || host.endsWith('.deezer.com')) {
+    const m = path.match(/\/(?:[a-z]{2}\/)?(playlist|album|track)\/(\d+)/);
+    if (m) return importDeezer(m[1], m[2]);
+  }
+  if (host === 'music.apple.com' || host === 'itunes.apple.com') {
+    const country = (path.match(/^\/([a-z]{2})\//)?.[1] || 'us').toLowerCase();
+    if (/\/playlist\//.test(path) && /pl\.[A-Za-z0-9]+/.test(path)) {
+      return importApplePlaylist(`https://music.apple.com${path}`, country);
+    }
+    const album = path.match(/\/album\/(?:[^/]+\/)?(\d+)/);
+    if (album) return importAppleAlbum(album[1], url.searchParams.get('i'), country);
+    const song = path.match(/\/song\/(?:[^/]+\/)?(\d+)/);
+    if (song) return importAppleAlbum(null, song[1], country);
+  }
+  if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
+    const list = url.searchParams.get('list');
+    if (list) return importYouTubePlaylist(list);
+  }
+  if (host === 'youtu.be' && url.searchParams.get('list')) {
+    return importYouTubePlaylist(url.searchParams.get('list'));
+  }
+
+  const e = new Error(
+    'Unsupported link. Paste a public Spotify, Deezer, Apple Music or YouTube Music ' +
+    'playlist/album link — or import an export file (CSV/JSON/XML) instead.',
+  );
+  e.status = 400;
+  throw e;
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+  const url = req.query?.url;
+  if (!url || typeof url !== 'string') {
+    return res.status(400).json({ error: 'Missing ?url= playlist link.' });
+  }
+  try {
+    const result = await importFromUrl(url);
+    return res.status(200).json(result);
+  } catch (e) {
+    return res.status(e.status || 502).json({ error: e.message || 'Import failed.' });
+  }
+}

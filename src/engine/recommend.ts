@@ -9,6 +9,7 @@ import { db, type Fav, type HistoryRow, type TasteEvent } from '../db';
 import type { Track } from '../types';
 import { searchSongs, suggestions } from './saavn';
 import { rankTracks } from './rank';
+import { globalChartTracks } from './global';
 
 export type { TasteEvent };
 
@@ -188,7 +189,9 @@ async function seedSuggestions(seeds: Track[], limit = 20): Promise<Track[]> {
   return interleave(lists);
 }
 
-/** Chart seeds for cold start (no history, favorites or events yet). */
+/** Cold-start shelves (no history yet): slices of the real global chart.
+ *  Generic Saavn text searches ('top hits') skew heavily Hindi/Bollywood,
+ *  so they are only a fallback if the chart sources are unreachable. */
 const CHART_SEEDS: { title: string; query: string }[] = [
   { title: 'Trending now', query: 'top hits' },
   { title: 'Popular right now', query: 'trending songs' },
@@ -211,7 +214,11 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
 
   if (taste.strength === 0) {
     // Cold start: chart shelves until the user builds a history.
-    const lists = await Promise.all(CHART_SEEDS.map((c) => safe(searchSongs(c.query, 20), [] as Track[])));
+    const chart = await safe(globalChartTracks(36), [] as Track[]);
+    const per = Math.ceil(chart.length / CHART_SEEDS.length);
+    const lists = chart.length
+      ? CHART_SEEDS.map((_, i) => chart.slice(i * per, (i + 1) * per))
+      : await Promise.all(CHART_SEEDS.map((c) => safe(searchSongs(c.query, 20), [] as Track[])));
     const used = new Set<string>();
     CHART_SEEDS.forEach((c, i) => {
       const tracks = dedupeTracks(lists[i], used).slice(0, SHELF_SIZE);
