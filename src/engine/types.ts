@@ -17,6 +17,7 @@ export interface ResolvedStream {
   via: string // e.g. "Innertube IOS", "Piped", "Audius"
   bitrate?: number
   mimeType?: string
+  embed?: boolean // play via official YouTube embed (full song, user IP)
 }
 
 export type RepeatMode = 'off' | 'all' | 'one'

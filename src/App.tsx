@@ -143,6 +143,11 @@ export default function App() {
         <NavBtn active={view === 'library'} onClick={() => setView('library')} icon={<I.IconLibrary/>} label={t.library}/>
       </nav>
 
+      {player.embedMode && player.current && (
+        <div className="yt-dock" aria-label="YouTube player">
+          <div id="mj-yt-embed"/>
+        </div>
+      )}
       {npOpen && player.current && (
         <NowPlaying ctx={ctx} onClose={() => setNpOpen(false)}/>
       )}

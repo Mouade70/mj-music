@@ -6,6 +6,7 @@ import type {Track, RepeatMode} from './types'
 import {resolveStream} from './streamResolver'
 import {shuffledOrder, nextIndex, prevIndex, radioTracks} from './queue'
 import {library} from './db'
+import {embedPlay, embedToggle, embedSeek, embedSetVolume, embedStop} from './ytEmbed'
 
 const audio = typeof Audio !== 'undefined' ? new Audio() : null
 if (audio) { audio.preload = 'auto'; audio.crossOrigin = 'anonymous' }
@@ -25,6 +26,7 @@ interface PlayerState {
   via: string
   error: string
   radioMode: boolean
+  embedMode: boolean
   playQueue: (tracks: Track[], startIndex?: number, radio?: boolean) => Promise<void>
   playTrack: (track: Track, context?: Track[]) => Promise<void>
   toggle: () => void
@@ -58,7 +60,21 @@ async function loadAndPlay(
   try {
     const stream = await resolveStream(track)
     if (token !== playToken) return
-    set({via: stream.via + (stream.bitrate ? ` · ${Math.round(stream.bitrate / 1000)} kbps` : '')})
+    set({via: stream.via + (stream.bitrate ? ` · ${Math.round(stream.bitrate / 1000)} kbps` : ''), embedMode: !!stream.embed})
+    if (stream.embed && track.videoId) {
+      audio.pause(); audio.removeAttribute('src')
+      await embedPlay(track.videoId, {
+        onState: (playing) => { if (token === playToken) set({playing, resolving: false}) },
+        onEnded: () => { if (token === playToken) get().next(false) },
+        onTick: (position, duration) => { if (token === playToken) set({position, ...(duration ? {duration} : {})}) },
+        onError: (code) => { if (token === playToken) set({error: `YouTube embed refused this video (code ${code}) — it may be embed-restricted.`, playing: false, resolving: false}) },
+      })
+      if (token !== playToken) return
+      set({resolving: false, playing: true})
+      library.addRecent(track).catch(() => {})
+      return
+    }
+    embedStop()
     audio.dataset.proxyUrl = stream.proxyUrl || ''
     audio.src = stream.url
     await audio.play()
@@ -120,7 +136,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   return {
     queue: [], order: [], index: -1, current: null,
     playing: false, resolving: false, position: 0, duration: 0,
-    shuffle: false, repeat: 'off', volume: 1, via: '', error: '', radioMode: false,
+    shuffle: false, repeat: 'off', volume: 1, via: '', error: '', radioMode: false, embedMode: false,
 
     async playQueue(tracks, startIndex = 0, radio = false) {
       if (!tracks.length) return
@@ -137,6 +153,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     toggle() {
+      if (get().embedMode) { embedToggle(); return }
       if (!audio || !get().current) return
       if (audio.paused) audio.play().catch(() => {})
       else audio.pause()
@@ -159,9 +176,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         set({playing: false})
         return
       }
-      if (idx === s.index && s.repeat === 'one' && !manual && audio) {
-        audio.currentTime = 0
-        audio.play().catch(() => {})
+      if (idx === s.index && s.repeat === 'one' && !manual) {
+        if (s.embedMode) { embedSeek(0); embedToggle() }
+        else if (audio) { audio.currentTime = 0; audio.play().catch(() => {}) }
         return
       }
       set({index: idx})
@@ -170,7 +187,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     async prev() {
       const s = get()
-      if (audio && audio.currentTime > 3) { audio.currentTime = 0; return }
+      if (get().embedMode && get().position > 3) { embedSeek(0); return }
+      if (!get().embedMode && audio && audio.currentTime > 3) { audio.currentTime = 0; return }
       const idx = prevIndex(s.order, posInOrder())
       if (idx == null) return
       set({index: idx})
@@ -178,10 +196,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     seek(t) {
+      if (get().embedMode) { embedSeek(t); set({position: t}); return }
       if (audio) { audio.currentTime = t; set({position: t}) }
     },
     setVolume(v) {
       if (audio) audio.volume = v
+      embedSetVolume(v)
       set({volume: v})
     },
     toggleShuffle() {
