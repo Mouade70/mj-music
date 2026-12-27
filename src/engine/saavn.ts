@@ -2,6 +2,8 @@
 // Full-length streams are inline in search results (downloadUrl). No previews, ever.
 import type { Track, Album, Artist, ArtistPage, AlbumPage } from '../types';
 import { decode } from '../types';
+import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
+import { rankTracks } from './rank';
 
 export const INSTANCES = [
   'https://saavn.vercel.app',
@@ -19,7 +21,7 @@ async function api<T>(path: string): Promise<T> {
     const base = INSTANCES[(lastGood + i) % INSTANCES.length];
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const timer = setTimeout(() => ctrl.abort(), 9000);
       const res = await fetch(base + path, { signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -66,24 +68,45 @@ export const mapArtist = (r: any): Artist => ({
   id: String(r.id), name: decode(r.name || r.title || ''), cover: img(r.image), role: r.role,
 });
 
-/** Dedupe duplicate catalogue entries (same title+artist+~duration), keep first. */
+/**
+ * Dedupe duplicate catalogue entries (same core title + primary artist +
+ * duration within 3s), keeping the most-played copy. The old bucket key
+ * (Math.round(duration/4)) let 233s/234s copies of one song both survive,
+ * and its [^a-z0-9] normalisation collapsed every Arabic title to "".
+ */
 export function dedupe(tracks: Track[]): Track[] {
-  const seen = new Map<string, Track>();
+  const kept: Track[] = [];
   for (const t of tracks) {
-    const key = `${t.title.toLowerCase().replace(/\(.*?\)/g, '').trim()}|${t.artist.toLowerCase().split(',')[0].trim()}|${Math.round(t.duration / 4)}`;
-    if (!seen.has(key)) seen.set(key, t); // API order puts the original album first
+    const title = coreTitle(t.title);
+    const artist = primaryArtist(t.artist);
+    const dup = kept.findIndex(
+      (k) =>
+        coreTitle(k.title) === title &&
+        primaryArtist(k.artist) === artist &&
+        Math.abs(k.duration - t.duration) <= 3,
+    );
+    if (dup === -1) kept.push(t);
+    else if ((t.playCount ?? 0) > (kept[dup].playCount ?? 0)) kept[dup] = t;
   }
-  return [...seen.values()];
+  return kept;
 }
 
 const BAD = /\b(karaoke|cover version|tribute|nightcore|sped up|slowed|lofi|8d audio|ringtone|instrumental version)\b/i;
-/** Score a candidate against a wanted title/artist; penalise covers etc. unless asked for. */
+/**
+ * Score a candidate against a wanted title/artist; penalise covers etc.
+ * unless asked for. Fuzzy + Arabic-safe (the old exact-token, ASCII-only
+ * version scored 0 for typos and for every Arabic title).
+ * Scale kept compatible with existing callers: ~3/title word, ~4/artist
+ * word for exact matches, covers -12, popularity bonus up to +7.
+ */
 export function matchScore(t: Track, title: string, artist: string): number {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
-  const tw = new Set(norm(title)), aw = new Set(norm(artist));
-  let score = 0;
-  for (const w of norm(t.title)) if (tw.has(w)) score += 3;
-  for (const w of norm(t.artist)) if (aw.has(w)) score += 4;
+  const titleWords = tokens(coreTitle(title));
+  const artistWords = tokens(primaryArtist(artist));
+  let score =
+    fuzzyCoverage(titleWords, tokens(t.title)) * Math.max(3, titleWords.length * 3) +
+    fuzzyCoverage(artistWords, tokens(t.artist)) * Math.max(4, artistWords.length * 4);
+  // Whole-string agreement separates "Believer" from "Believer (Remix)".
+  score += stringSimilarity(coreTitle(t.title), coreTitle(title)) * 2;
   if (BAD.test(t.title) && !BAD.test(title)) score -= 12;
   if (t.playCount) score += Math.min(7, Math.max(0, Math.log10(t.playCount) - 3));
   return score;
@@ -92,11 +115,9 @@ export function matchScore(t: Track, title: string, artist: string): number {
 export async function searchSongs(query: string, limit = 30): Promise<Track[]> {
   const data = await api<any>(`/api/search/songs?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);
   const tracks = (data.results || []).map(mapSong).filter(Boolean) as Track[];
-  // Rank: exact-ish title/artist match first, covers pushed down, then popularity.
-  return dedupe(tracks)
-    .map((t, i) => ({ t, s: matchScore(t, query, query) + Math.max(0, 3 - i * 0.12) }))
-    .sort((a, b) => b.s - a.s)
-    .map((x) => x.t);
+  // Official-first, typo-tolerant ranking (rank.ts). For the full
+  // multi-source search with artist verification use search.ts searchAll().
+  return rankTracks(dedupe(tracks), query);
 }
 export async function searchAlbums(query: string, limit = 20): Promise<Album[]> {
   const data = await api<any>(`/api/search/albums?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);

@@ -5,10 +5,31 @@
 // scores every hit against the query and flags the ones that look like the
 // official release, so the UI can show "Songs" (official) first and push the
 // rest into "More results" via splitOfficial.
+//
+// Rebuilt matching (2026-12-27):
+//  - Fuzzy token similarity: a typo'd query ("beliver") now scores against
+//    "Believer" instead of matching nothing (exact-token coverage was 0).
+//  - Arabic-safe normalisation via text.ts (old norm erased Arabic script).
+//  - Query variants: Arabic queries also match their Latin transliteration
+//    ("عمرو دياب" ranks "Amr Diab" rows), and vice versa.
+//  - Artist verification: tracks search.ts matched to an iTunes/Deezer
+//    reference (verified flag) get a decisive boost + official=true, and a
+//    track whose artist does not match a verified artist for this query is
+//    demoted — same-title covers by other people sink.
 
 import type { Track } from '../types';
+import type { TrackMeta } from './filters';
+import {
+  coreTitle,
+  fuzzyCoverage,
+  norm,
+  primaryArtist,
+  queryVariants,
+  stringSimilarity,
+  tokens,
+} from './text';
 
-export interface RankedTrack extends Track {
+export interface RankedTrack extends Track, TrackMeta {
   /** Looks like the official catalogue release (not a cover/upload/variant). */
   official: boolean;
   /** Ranking score for this query; higher is better. */
@@ -28,79 +49,47 @@ const VARIANTS: { label: string; re: RegExp }[] = [
   { label: 'instrumental', re: /\binstrumental(\s+version)?\b/i },
   { label: '8d', re: /\b8d(\s+audio)?\b/i },
   { label: 'ringtone', re: /\bringtone\b/i },
+  { label: 'mix', re: /\b(megamix|mixtape|dj mix|mixات|ميكس)\b/i },
 ];
 
-/** Lowercase, strip diacritics/punctuation, collapse whitespace. */
-function norm(s: string): string {
-  return (s || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
-}
-
-/** Title without "(From …)", "[feat. …]" or " - Single" style suffixes. */
-function coreTitle(title: string): string {
-  return norm(
-    (title || '')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
-      .replace(/\s+-\s+.*$/, ' '),
-  );
-}
-
-/** First-billed artist only: "A, B & C feat. D" -> "a". */
-function primaryArtist(artist: string): string {
-  return norm((artist || '').split(/,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b/i)[0]);
-}
-
-function tokens(s: string): string[] {
-  return s ? s.split(' ').filter(Boolean) : [];
-}
-
-/** Fraction of `query` tokens present in `haystack` (0..1). */
-function coverage(query: string[], haystack: Set<string>): number {
-  if (!query.length) return 0;
-  let hit = 0;
-  for (const w of query) if (haystack.has(w)) hit++;
-  return hit / query.length;
-}
-
-/** Variant labels present in the title that the user did not ask for. */
 function unrequestedVariants(title: string, query: string): string[] {
   return VARIANTS.filter((v) => v.re.test(title) && !v.re.test(query)).map((v) => v.label);
 }
 
-function scoreTrack(t: Track, query: string): { score: number; official: boolean } {
+function relevanceFor(t: Track, query: string): number {
   const q = norm(query);
+  if (!q) return 0;
   const qTokens = tokens(q);
   const title = coreTitle(t.title);
-  const fullTitle = norm(t.title);
   const artist = primaryArtist(t.artist);
-  const allArtists = norm(t.artist);
-  const titleTokens = new Set(tokens(fullTitle));
-  const artistTokens = new Set(tokens(allArtists));
+  const titleTokens = tokens(t.title);
+  const artistTokens = tokens(t.artist);
 
-  let score = 0;
-
-  // --- Relevance to the query (exact/near title + artist wins) ---
   let relevance = 0;
-  if (q) {
-    if (title === q) relevance += 50;
-    else if (title.startsWith(q) || q.startsWith(title)) relevance += 34;
-    else if (title.includes(q)) relevance += 28;
-    if (artist === q) relevance += 42;
-    else if (artist && (artist.startsWith(q) || q.startsWith(artist))) relevance += 26;
-    else if (artist && artist.includes(q)) relevance += 20;
-    // "title artist" / "artist title" typed in full.
-    if (`${title} ${artist}` === q || `${artist} ${title}` === q) relevance += 30;
-    relevance += coverage(qTokens, titleTokens) * 22;
-    relevance += coverage(qTokens, artistTokens) * 18;
+  const titleSim = stringSimilarity(title, q);
+  const artistSim = stringSimilarity(artist, q);
+  if (title === q) relevance += 50;
+  else relevance += titleSim * 38;
+  if (artist === q) relevance += 46;
+  else relevance += artistSim * 34;
+  // "title artist" / "artist title" typed in full.
+  if (`${title} ${artist}` === q || `${artist} ${title}` === q) relevance += 34;
+  else {
+    relevance += stringSimilarity(`${title} ${artist}`, q) * 18;
   }
-  score += relevance;
+  // Fuzzy token coverage catches typos and partial queries.
+  relevance += fuzzyCoverage(qTokens, titleTokens) * 22;
+  relevance += fuzzyCoverage(qTokens, artistTokens) * 18;
+  return relevance;
+}
+
+function scoreTrack(
+  t: Track & TrackMeta,
+  queries: string[],
+  verifiedArtists: Set<string>,
+): { score: number; official: boolean } {
+  const relevance = Math.max(...queries.map((q) => relevanceFor(t, q)), 0);
+  let score = relevance;
 
   // --- Official-release signals ---
   // Audius rows carry genre in `album`, so album only counts for Saavn.
@@ -110,37 +99,60 @@ function scoreTrack(t: Track, query: string): { score: number; official: boolean
   else score -= 10; // Audius = user upload until proven otherwise
   if (hasAlbum) score += 8;
   else if (t.source === 'saavn') score -= 5;
-  if (plays > 0) score += Math.min(20, Math.max(0, (Math.log10(plays) - 3) * 4));
+  if (plays > 0) score += Math.min(24, Math.max(0, (Math.log10(plays) - 3) * 4));
   else if (t.source === 'saavn') score -= 2; // unknown popularity
+  // An exact-title song nobody plays (48 plays) must not outrank the
+  // 95M-play recording the user typo'd toward.
+  if (plays > 0 && plays < 100) score -= 14;
+  else if (plays > 0 && plays < 1_000) score -= 8;
+  if (t.refRank) score += Math.min(10, t.refRank / 100_000);
   if (t.duration > 0 && t.duration < 45) score -= 15; // ringtone / snippet length
 
+  // --- Artist verification (iTunes/Deezer reference match from search.ts) ---
+  const artist = primaryArtist(t.artist);
+  const artistVerified = verifiedArtists.has(artist);
+  if (t.verified) score += 45; // this exact recording exists in an official catalogue
+  else if (artistVerified) score += 12; // right artist, unverified recording
+  else if (verifiedArtists.size && relevance >= 30) score -= 10; // same title, wrong artist
+
   // --- Variant penalty (skipped for variants the query explicitly asks for) ---
-  const variants = unrequestedVariants(t.title, query);
+  const variants = unrequestedVariants(t.title, queries[0] || '');
   score -= Math.min(70, variants.length * 35);
 
-  // --- Official flag: catalogue release, not a variant, not an upload ---
+  // --- Official flag ---
   let officialPoints = 0;
+  if (t.verified) officialPoints += 6;
+  if (artistVerified) officialPoints += 2;
   if (t.source === 'saavn') officialPoints += 2;
   else officialPoints -= 4;
   if (hasAlbum) officialPoints += 2;
   else if (t.source === 'saavn') officialPoints -= 3; // no album = upload-like
   if (plays >= 100_000) officialPoints += 2;
   else if (plays >= 10_000) officialPoints += 1;
-  else if (t.source === 'saavn' && plays > 0 && plays < 2_000) officialPoints -= 3; // barely played
-  if (relevance >= 40) officialPoints += 2; // exact/near title or artist
+  else if (t.source === 'saavn' && plays > 0 && plays < 2_000) officialPoints -= 3;
+  if (relevance >= 40) officialPoints += 2;
   else if (relevance >= 15) officialPoints += 1;
   if (variants.length) officialPoints -= 6;
 
-  return { score, official: officialPoints >= 4 };
+  return { score, official: officialPoints >= 4 && !variants.length };
 }
 
 /**
  * Rank search hits official-first for `query`.
+ * `verifiedArtists` (normalised primary-artist names from reference
+ * catalogues) is optional; search.ts passes it, older callers don't.
  * Input is not mutated; ties break by play count, then original order.
  */
-export function rankTracks(tracks: Track[], query: string): RankedTrack[] {
+export function rankTracks(
+  tracks: (Track & TrackMeta)[],
+  query: string,
+  verifiedArtists: Iterable<string> = [],
+  extraQueries: string[] = [],
+): RankedTrack[] {
+  const queries = [...queryVariants(query), ...extraQueries.filter(Boolean)];
+  const artists = new Set([...verifiedArtists].map((a) => primaryArtist(a)));
   return tracks
-    .map((t, i) => ({ ...t, ...scoreTrack(t, query), _i: i }))
+    .map((t, i) => ({ ...t, ...scoreTrack(t, queries, artists), _i: i }))
     .sort((a, b) => b.score - a.score || (b.playCount ?? 0) - (a.playCount ?? 0) || a._i - b._i)
     .map(({ _i, ...t }) => t);
 }

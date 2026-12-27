@@ -4,14 +4,15 @@ import { T, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, mapSong, mapAlbum, mapArtist } from './engine/saavn';
-import { searchAudius } from './engine/audius';
 import { fetchLyrics, type LyricLine } from './engine/lyrics';
-import { rankTracks, splitOfficial } from './engine/rank';
+import { rankTracks } from './engine/rank';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
+import { searchAll } from './engine/search';
+import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent } from './store';
 import { db, logEvent, type Playlist } from './db';
 
@@ -32,12 +33,20 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
 };
 type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
 
+const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
+const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
+const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
+
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'listen' });
   const [stack, setStack] = useState<Route[]>([]);
   const [lang, setLang] = useState<Lang>((localStorage.getItem('mj-lang') as Lang) || 'en');
   const [theme, setTheme] = useState(localStorage.getItem('mj-theme') || 'light');
   const [nowOpen, setNowOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState('');
+  const [minimized, setMinimized] = useState(false);
+  const prevTab = useRef<Route>({ name: 'listen' });
+  const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const t = T[lang];
   const current = useCurrent();
@@ -48,30 +57,56 @@ export default function App() {
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff'); }, [theme]);
   useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
   const go = useCallback((r: Route) => { setStack((s) => [...s, route]); setRoute(r); window.scrollTo(0, 0); }, [route]);
-  const tab = (r: Route) => { setStack([]); setRoute(r); window.scrollTo(0, 0); };
+  const tab = (r: Route) => { setStack([]); setRoute(r); setMinimized(false); window.scrollTo(0, 0); };
+  const searching = route.name === 'search';
+  useEffect(() => { if (route.name === 'search' && route.q) setSearchQ(route.q); }, [route]);
+  const openSearch = () => {
+    if (!searching) prevTab.current = isTabRoute(route) ? route : { name: 'listen' };
+    setStack([]); setRoute({ name: 'search' }); setMinimized(false);
+    setTimeout(() => searchInput.current?.focus(), 380);
+  };
+  const closeSearch = () => tab(prevTab.current);
+  // iOS 26 tab-bar minimize: scroll down collapses the dock to one row,
+  // scroll up (or back to top) expands it again.
+  useEffect(() => {
+    let last = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY; const d = y - last; last = y;
+      if (searching) return;
+      if (y < 60) setMinimized(false);
+      else if (d > 8 && y > 160) setMinimized(true);
+      else if (d < -8) setMinimized(false);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [searching]);
   const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
   const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack };
   const tabs = [
-    { name: 'listen' as const, icon: 'play', label: t.listenNow },
-    { name: 'browse' as const, icon: 'compass', label: t.browse },
-    { name: 'radio' as const, icon: 'radio', label: t.radio },
-    { name: 'library' as const, icon: 'library', label: t.library },
-    { name: 'search' as const, icon: 'search', label: t.search },
+    { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(lang) },
+    { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(lang) },
+    { name: 'radio' as const, icon: 'radio', iconFill: 'radioFill', label: t.radio },
+    { name: 'library' as const, icon: 'stack', iconFill: 'stackFill', label: t.library },
   ];
-  const isTab = tabs.some((x) => x.name === route.name);
+  const isTab = isTabRoute(route) || searching;
+  const activeTab = Math.max(0, tabs.findIndex((x) => x.name ===
+    (searching ? prevTab.current.name : route.name)));
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
-        <div className="searchbox side-search" onClick={() => tab({ name: 'search' })}>
+        <div className="searchbox side-search" onClick={openSearch}>
           <Icon name="search" size={16} /><span>{t.search}</span>
         </div>
         <nav className="side-nav">
           {tabs.map((x) => (
             <button key={x.name} className={route.name === x.name ? 'nav-item active' : 'nav-item'} onClick={() => tab({ name: x.name })}>
-              <Icon name={x.icon} size={20} />{x.label}
+              <Icon name={route.name === x.name ? x.iconFill : x.icon} size={20} />{x.label}
             </button>
           ))}
+          <button className={searching ? 'nav-item active' : 'nav-item'} onClick={openSearch}>
+            <Icon name="search" size={20} />{t.search}
+          </button>
         </nav>
       </aside>
       <main className="main">
@@ -80,7 +115,7 @@ export default function App() {
         {route.name === 'browse' && <Browse {...ctx} />}
         {route.name === 'radio' && <RadioView {...ctx} />}
         {route.name === 'library' && <Library {...ctx} />}
-        {route.name === 'search' && <SearchView key={route.q || ''} {...ctx} initial={route.q} />}
+        {route.name === 'search' && <SearchView {...ctx} q={searchQ} setQ={setSearchQ} />}
         {route.name === 'artist' && <ArtistView {...ctx} id={route.id} />}
         {route.name === 'album' && <AlbumView {...ctx} id={route.id} />}
         {route.name === 'playlist' && <PlaylistView {...ctx} id={route.id} />}
@@ -92,15 +127,44 @@ export default function App() {
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
-      <div className="dock">
+      <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
         {current && <MiniPlayer onOpen={() => setNowOpen(true)} />}
-        <nav className="tabbar" aria-label="Main">
-          {tabs.map((x) => (
-            <button key={x.name} className={route.name === x.name ? 'tab active' : 'tab'} onClick={() => tab({ name: x.name })}>
-              <Icon name={x.icon} size={24} /><span>{x.label}</span>
-            </button>
-          ))}
-        </nav>
+        <div className="tabrow">
+          <nav className="tabbar" aria-label="Main">
+            <span className="tab-lens" aria-hidden="true"
+              style={{ transform: `translateX(${(lang === 'ar' ? -1 : 1) * activeTab * 100}%)` }} />
+            {tabs.map((x, i) => (
+              <button key={x.name} aria-current={i === activeTab && !searching ? 'page' : undefined}
+                className={`tab ${i === activeTab ? 'active' : ''} ${i === activeTab ? 'tab-current' : ''}`}
+                onClick={() => {
+                  if (searching) return closeSearch();
+                  if (minimized) return setMinimized(false);
+                  tab({ name: x.name });
+                }}>
+                <Icon name={i === activeTab ? x.iconFill : x.icon} size={24} /><span>{x.label}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="search-morph">
+            {searching ? (
+              <div className="search-field">
+                <Icon name="search" size={20} />
+                <input ref={searchInput} value={searchQ} type="search" enterKeyHint="search"
+                  onChange={(e) => setSearchQ(e.target.value)} placeholder={t.search}
+                  aria-label={t.search} />
+                {searchQ
+                  ? <button className="search-clear" aria-label="Clear"
+                      onClick={() => { setSearchQ(''); searchInput.current?.focus(); }}>
+                      <Icon name="x" size={13} /></button>
+                  : <button className="search-cancel" onClick={closeSearch}>{t.cancel}</button>}
+              </div>
+            ) : (
+              <button className="search-circle" aria-label={t.search} onClick={openSearch}>
+                <Icon name="search" size={24} />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
       {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
@@ -109,8 +173,18 @@ export default function App() {
 }
 
 /* ---------- shared ---------- */
+function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
+  return <header className="page-head">
+    <h1 className="large-title">{title}</h1>
+    <button className="profile-btn" aria-label={ctx.t.settings}
+      onClick={() => ctx.go({ name: 'settings' })}>MJ</button>
+  </header>;
+}
 function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
-  return src ? <img className={className} src={src} alt={alt} loading="lazy" />
+  const [bad, setBad] = useState(false);
+  useEffect(() => setBad(false), [src]);
+  return src && !bad
+    ? <img className={className} src={src} alt={alt} loading="lazy" onError={() => setBad(true)} />
     : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
 }
 function Section({ title, children, onSeeAll, t }: { title: string; children: React.ReactNode; onSeeAll?: () => void; t?: Strings }) {
@@ -145,6 +219,7 @@ function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?:
     </div>))}</div>;
 }
 function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
+  if (!albums.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{albums.map((a) => (
     <button key={a.id} className="card" onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art" />
@@ -152,6 +227,7 @@ function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
     </button>))}</div>;
 }
 function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
+  if (!artists.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{artists.map((a) => (
     <button key={a.id} className="card artist-card" onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
@@ -179,11 +255,13 @@ function ListenNow(ctx: Ctx) {
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
   return <div className="page">
-    <h1 className="large-title">{t.listenNow}</h1>
+    <PageHeader ctx={ctx} title={homeLabel(ctx.lang)} />
+    {!hero && <div className="skeleton hero-skel" aria-hidden="true" />}
     {hero && <button className="hero" onClick={() => play(hero, chart.data || [hero])}>
       <Cover src={hero.cover} alt={hero.title} className="hero-art" />
       <span className="hero-meta"><span className="hero-kicker">{t.topCharts}</span>
         <span className="hero-title">{hero.title}</span><span className="hero-sub">{hero.artist}</span></span>
+      <span className="hero-play" aria-hidden="true"><Icon name="play" size={22} /></span>
     </button>}
     {(made.data || []).map((shelf) => shelf.tracks.length > 0 && (
       <Section key={shelf.title} title={shelf.seed ? `${t.because} ${shelf.seed}` : shelf.title} t={t}
@@ -194,7 +272,9 @@ function ListenNow(ctx: Ctx) {
       <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>)}
     <Section title={t.topCharts} t={t}
       onSeeAll={chart.data ? () => ctx.go({ name: 'shelf', title: t.topCharts, tracks: chart.data! }) : undefined}>
-      <Rows tracks={(chart.data || []).slice(0, 8)} ctx={ctx} numbered /></Section>
+      {chart.data?.length
+        ? <Rows tracks={chart.data.slice(0, 8)} ctx={ctx} numbered />
+        : <div className="rows">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>}</Section>
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
     <Section title={t.popularArtists} t={t}><ArtistShelf artists={artists.data || []} ctx={ctx} /></Section>
   </div>;
@@ -210,7 +290,8 @@ function Browse(ctx: Ctx) {
   const chart = useLive(() => countryChartTracks(country, 20), [country]);
   const albums = useLive(() => searchAlbums('new album 2026', 14), []);
   return <div className="page">
-    <h1 className="large-title">{t.browse}</h1>
+    <PageHeader ctx={ctx} title={newLabel(ctx.lang)} />
+    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
     <Section title={t.genres} t={t}><div className="grid">
       {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{g}</button>)}
     </div></Section>
@@ -222,7 +303,6 @@ function Browse(ctx: Ctx) {
         <button key={c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{c}</button>))}</div>
       <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
     </Section>
-    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
   </div>;
 }
 
@@ -236,7 +316,7 @@ function RadioView(ctx: Ctx) {
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
   return <div className="page">
-    <h1 className="large-title">{t.radio}</h1>
+    <PageHeader ctx={ctx} title={t.radio} />
     {recent.data && <button className="hero station" onClick={() => void startRadio(recent.data!)}>
       <Cover src={recent.data.cover} alt="" className="hero-art" />
       <span className="hero-meta"><span className="hero-kicker">{t.yourStation}</span>
@@ -253,29 +333,21 @@ function RadioView(ctx: Ctx) {
 }
 
 /* ---------- Search ---------- */
-function SearchView(ctx: Ctx & { initial?: string }) {
-  const { t } = ctx;
-  const [q, setQ] = useState(ctx.initial || '');
-  const [deb, setDeb] = useState(ctx.initial || '');
+function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
+  const { t, q, setQ } = ctx;
+  const [deb, setDeb] = useState(q);
   useEffect(() => { const id = setTimeout(() => setDeb(q.trim()), 350); return () => clearTimeout(id); }, [q]);
   useEffect(() => { if (deb) logEvent('search', undefined, deb); }, [deb]);
-  const res = useLive(async () => {
-    if (!deb) return null;
-    const [saavn, audius, albums, artists] = await Promise.all([
-      searchSongs(deb, 30).catch(() => [] as Track[]),
-      searchAudius(deb, 10).catch(() => [] as Track[]),
-      searchAlbums(deb, 12).catch(() => [] as Album[]),
-      searchArtists(deb, 10).catch(() => [] as Artist[]),
-    ]);
-    const ranked = rankTracks([...saavn, ...audius], deb);
-    const { official, more } = splitOfficial(ranked);
-    return { official: await enrichArtwork(official), more, albums, artists };
-  }, [deb]);
+  const [genre,setGenre]=useState(''); const [explicit,setExplicit]=useState<ExplicitFilter>('all'); const [sort,setSort]=useState<SortKey>('relevance');
+  const res = useLive(async () => { if (!deb) return null; const r=await searchAll(deb); return {...r, official: await enrichArtwork(r.official)}; }, [deb]);
+  const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never) : null;
+  const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
   const browseQ = useLive(() => globalChartTracks(10).catch(() => [] as Track[]), []);
   return <div className="page">
-    <h1 className="large-title">{t.search}</h1>
-    <div className="searchbox big"><Icon name="search" size={18} />
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} autoFocus={!ctx.initial} />
+    <PageHeader ctx={ctx} title={t.search} />
+    {/* desktop only — on iPhone the morphing glass field in the dock is the input */}
+    <div className="searchbox big search-top"><Icon name="search" size={18} />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} />
       {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label="Clear"><Icon name="x" size={16} /></button>}
     </div>
     {!deb && <>
@@ -285,9 +357,17 @@ function SearchView(ctx: Ctx & { initial?: string }) {
     </>}
     {deb && res.data && <>
       {res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
-      {res.data.official.length > 0 && <Section title={t.songs} t={t}><Rows tracks={res.data.official} ctx={ctx} /></Section>}
+      {facets && <div className="chip-row">
+      <button className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>All</button>
+      {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{g} {n}</button>)}
+      <button className={'chip'+(explicit==='clean'?' active':'')} onClick={()=>setExplicit(explicit==='clean'?'all':'clean')}>Clean</button>
+      <button className={'chip'+(sort==='popularity'?' active':'')} onClick={()=>setSort(sort==='popularity'?'relevance':'popularity')}>Popular</button>
+      <button className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>Newest</button>
+    </div>}
+    {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{res.data.correctedQuery}</p>}
+    {filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
       {res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
-      {res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={res.data.more} ctx={ctx} /></Section>}
+      {res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
       {!res.data.official.length && !res.data.more.length && !res.data.albums.length && <p className="empty">{t.noResults}</p>}
     </>}
     {deb && !res.data && !res.err && <div className="rows">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>}
@@ -309,7 +389,7 @@ function Library(ctx: Ctx) {
     { icon: 'sliders', label: t.settings, go: () => ctx.go({ name: 'settings' }) },
   ];
   return <div className="page">
-    <h1 className="large-title">{t.library}</h1>
+    <PageHeader ctx={ctx} title={t.library} />
     <div className="rows nav-rows">{items.map((x) => (
       <button key={x.label} className="row nav-row" onClick={x.go}>
         <span className="row-icon"><Icon name={x.icon} size={20} /></span>
@@ -558,10 +638,18 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
 function MiniPlayer({ onOpen }: { onOpen: () => void }) {
   const current = useCurrent();
   const playing = usePlayer((s) => s.playing); const toggle = usePlayer((s) => s.toggle);
-  const next = usePlayer((s) => s.next); const position = usePlayer((s) => s.position);
+  const next = usePlayer((s) => s.next); const prev = usePlayer((s) => s.prev);
+  const position = usePlayer((s) => s.position);
+  const touchX = useRef<number | null>(null);
   const duration = usePlayer((s) => s.duration);
   if (!current) return null;
-  return <div className="mini" onClick={onOpen}>
+  return <div className="mini" onClick={onOpen}
+    onTouchStart={(e) => { touchX.current = e.touches[0].clientX; }}
+    onTouchEnd={(e) => {
+      if (touchX.current === null) return;
+      const d = e.changedTouches[0].clientX - touchX.current; touchX.current = null;
+      if (d < -48) next(); else if (d > 48) prev();
+    }}>
     <Cover src={current.cover} alt="" className="mini-art" />
     <div className="mini-main"><span className="mini-title">{current.title}</span>
       <span className="mini-sub">{current.artist}</span></div>

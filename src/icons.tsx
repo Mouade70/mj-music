@@ -1,5 +1,11 @@
 const P: Record<string, React.ReactNode> = {
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></>,
+  homeFill: <path d="M12 3.2 3.4 10.6a.9.9 0 0 0 .6 1.6h1.5V20a1.6 1.6 0 0 0 1.6 1.6h3.4v-5.9h3v5.9h3.4A1.6 1.6 0 0 0 18.5 20v-7.8H20a.9.9 0 0 0 .6-1.6L12 3.2Z" fill="currentColor" stroke="none"/>,
+  grid: <><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></>,
+  gridFill: <><rect x="3.6" y="3.6" width="7.6" height="7.6" rx="2.2" fill="currentColor" stroke="none"/><rect x="12.8" y="3.6" width="7.6" height="7.6" rx="2.2" fill="currentColor" stroke="none"/><rect x="3.6" y="12.8" width="7.6" height="7.6" rx="2.2" fill="currentColor" stroke="none"/><rect x="12.8" y="12.8" width="7.6" height="7.6" rx="2.2" fill="currentColor" stroke="none"/></>,
+  stack: <><path d="M8.5 4.5h11v11"/><path d="M5.5 7.5h11v11h-11z"/><path d="M13.2 15.8V10l3.6-.9v5.4"/><circle cx="11.7" cy="15.9" r="1.55" fill="currentColor" stroke="none"/><circle cx="15.3" cy="14.6" r="1.55" fill="currentColor" stroke="none"/></>,
+  stackFill: <><path d="M9 3.6h11.4v11.4h-2.2V5.8H9z" fill="currentColor" stroke="none"/><path d="M4.6 7.2h11.6a1 1 0 0 1 1 1v11.6a1 1 0 0 1-1 1H4.6a1 1 0 0 1-1-1V8.2a1 1 0 0 1 1-1Zm8.6 7.9V9.6l3.4-.85v5.1a2.05 2.05 0 1 1-1.7-2.02V10.7l-1.7.42v4.4a2.05 2.05 0 1 1-1.7-2.02v1.6Z" fill="currentColor" stroke="none" fillRule="evenodd"/></>,
+  radioFill: <><circle cx="12" cy="12" r="2.3" fill="currentColor" stroke="none"/><path d="M7.6 7.6a6.2 6.2 0 0 0 0 8.8M16.4 7.6a6.2 6.2 0 0 1 0 8.8M5.1 5.1a9.8 9.8 0 0 0 0 13.8M18.9 5.1a9.8 9.8 0 0 1 0 13.8" strokeWidth="2.1"/></>,
   search: <><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></>,
   library: <><path d="M4 4v16"/><path d="M9 4v16"/><path d="m14.5 5 4.8 14.2"/><path d="M4 20h16"/></>,
   play: <path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>,
