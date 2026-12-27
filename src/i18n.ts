@@ -24,6 +24,8 @@ export const T = {
     genres: 'Genres', moods: 'Moods', stations: 'Stations', yourStation: 'Your Station',
     continueListening: 'Continue Listening', seeAll: 'See All', done: 'Done',
     importDone: 'Import complete', chooseSource: 'Choose a source', shuffle: 'Shuffle', repeat: 'Repeat', favorite: 'Favorite',
+    tmmSend: 'Send to TuneMyMusic', tmmCreating: 'Creating link…', tmmCopy: 'Copy Link', tmmOpen: 'Open',
+    tmmHint: 'Move playlists between services with TuneMyMusic, export CSV/TXT there, then import the file here. Send any MJ playlist out with the TuneMyMusic button on its page.',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -49,6 +51,8 @@ export const T = {
     genres: 'الأنواع', moods: 'المزاج', stations: 'المحطات', yourStation: 'محطتك',
     continueListening: 'تابع الاستماع', seeAll: 'عرض الكل', done: 'تم',
     importDone: 'اكتمل الاستيراد', chooseSource: 'اختر مصدراً', shuffle: 'خلط', repeat: 'تكرار', favorite: 'مفضلة',
+    tmmSend: 'إرسال إلى TuneMyMusic', tmmCreating: 'جارٍ إنشاء الرابط…', tmmCopy: 'نسخ الرابط', tmmOpen: 'فتح',
+    tmmHint: 'انقل قوائمك بين الخدمات عبر TuneMyMusic وصدّر CSV/TXT من هناك ثم استورد الملف هنا. وأرسل أي قائمة من MJ بزر TuneMyMusic في صفحتها.',
   },
 } as const;
 export type Strings = { [K in keyof typeof T.en]: string };

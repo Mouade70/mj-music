@@ -11,6 +11,7 @@ import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
+import { createTuneMyMusicLink, TUNEMYMUSIC_HOME } from './engine/tunemymusic';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll } from './engine/search';
@@ -444,6 +445,8 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
 function PlaylistView(ctx: Ctx & { id: number }) {
   const { t } = ctx;
   const [pl, setPl] = useState<Playlist | null>(null);
+  const [tmm, setTmm] = useState<string | null>(null);
+  const [tmmBusy, setTmmBusy] = useState(false);
   useEffect(() => { void db.playlists.get(ctx.id).then((p) => setPl(p || null)); }, [ctx.id]);
   const play = usePlayer((s) => s.playTracks);
   if (!pl) return <div className="page"><div className="skeleton hero-skel" /></div>;
@@ -468,7 +471,23 @@ function PlaylistView(ctx: Ctx & { id: number }) {
               onClick={() => { const f = fn(pl.name, pl.tracks); downloadText(f.filename, f.text); }}>
               <Icon name="download" size={14} />{label}</button>
           ))}
-        </div></div>
+          <button className="btn btn-small" disabled={!pl.tracks.length || tmmBusy}
+            onClick={async () => {
+              setTmmBusy(true); setTmm(null);
+              try { setTmm(await createTuneMyMusicLink(pl.name, pl.tracks)); }
+              catch { setTmm(t.error); }
+              setTmmBusy(false);
+            }}>
+            <Icon name="share" size={14} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>
+        </div>
+        {tmm && (tmm.startsWith('http')
+          ? <p className="import-result" role="status">
+              <a href={tmm} target="_blank" rel="noreferrer">{tmm}</a>{' '}
+              <button className="btn btn-small" onClick={() => void navigator.clipboard?.writeText(tmm)}>{t.tmmCopy}</button>{' '}
+              <a className="btn btn-small" href={tmm} target="_blank" rel="noreferrer">{t.tmmOpen}</a>
+            </p>
+          : <p className="import-result" role="status">{tmm}</p>)}
+        </div>
     </div>
     <div className="rows">{pl.tracks.map((tr, i) => (
       <div key={tr.id + i} className="row" onClick={() => play(pl.tracks, i)}>
@@ -613,6 +632,12 @@ function ImportView(ctx: Ctx) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
     {result && <p className="import-result" role="status">{result}</p>}
+    <div className="section-head"><h2>TuneMyMusic</h2></div>
+    <p className="detail-sub">{t.tmmHint}</p>
+    <div className="play-row">
+      <a className="btn" href={TUNEMYMUSIC_HOME} target="_blank" rel="noreferrer">
+        <Icon name="share" size={16} />TuneMyMusic</a>
+    </div>
   </div>;
 }
 
