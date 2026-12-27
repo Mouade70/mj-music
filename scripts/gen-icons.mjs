@@ -1,6 +1,7 @@
 // Generates PWA PNG icons at build time (repo snapshot push is text-only).
-// Design: MJ monogram as equalizer bars + play triangle on red-orange
-// gradient — Spotify/Apple Music/Deezer style, original glyph, no purple.
+// Design: ONE idea — a play triangle formed by four equalizer bars whose
+// heights decrease left to right, on red-orange gradient. No monogram,
+// nothing overlapping; readable at 32px. Original glyph, no purple.
 import { deflateSync } from 'node:zlib';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
@@ -30,13 +31,8 @@ function png(size, rounded) {
       x >= bx && x <= bx + bw && y >= by && y <= by + bh;
   };
   const glyph = (x, y) =>
-    inBar(x, y, 88, 150, 52, 212) || inBar(x, y, 168, 216, 52, 146) ||
-    inBar(x, y, 248, 150, 52, 212) || inBar(x, y, 372, 150, 52, 176) ||
-    // J hook ring segment, centre (347,326) outer 77 inner 25, lower half
-    (y >= 326 && Math.hypot(x - 347, y - 326) <= 77 && Math.hypot(x - 347, y - 326) >= 25) ||
-    Math.hypot(x - 296, y - 326) <= 26 ||
-    // play triangle
-    (x >= 218 && x <= 284 && Math.abs(y - 166) <= (284 - x) * 42 / 66);
+    inBar(x, y, 118, 130, 54, 252) || inBar(x, y, 198, 158, 54, 196) ||
+    inBar(x, y, 278, 186, 54, 140) || inBar(x, y, 358, 214, 54, 84);
   const c1 = [255, 92, 115], c2 = [250, 45, 72], c3 = [255, 122, 24];
   for (let py = 0; py < size; py++) {
     const row = py * (size * 4 + 1);
