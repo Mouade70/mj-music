@@ -10,6 +10,8 @@ export interface ImportItem {
   title: string;
   artist: string;
   album?: string;
+  isrc?: string;
+  duration?: number;
 }
 
 export interface ImportedList {
@@ -478,6 +480,34 @@ export function detectAndParse(filename: string, text: string): ImportedList {
   if (ext === 'json' || head.startsWith('{') || head.startsWith('[')) {
     return parseJSON(text, name);
   }
+  if (ext === 'm3u' || ext === 'm3u8' || head.startsWith('#EXTM3U')) {
+    return parseM3U(text, name);
+  }
+  if (ext === 'txt' && !head.includes(',')) {
+    return finish(name, head.split(/\r?\n/).map((l) => splitDash(l.trim())), 'text file');
+  }
   if (/takeout|youtube/i.test(base)) return parseTakeoutCSV(text, name);
   return parseCSV(text, name);
+}
+
+/** M3U/M3U8 (SongMirror, Jellyfin, local players): #EXTINF carries
+ *  duration + "Artist - Title"; #EXTISRC preserves recording identity. */
+export function parseM3U(text: string, name = 'Imported playlist'): ImportedList {
+  const items: ImportItem[] = [];
+  let pending: ImportItem | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('#EXTINF:')) {
+      const m = line.match(/^#EXTINF:(-?\d+)[^,]*,(.*)$/);
+      pending = m ? splitDash(m[2]) : null;
+      if (pending && m && Number(m[1]) > 0) pending.duration = Number(m[1]);
+    } else if (line.startsWith('#EXTISRC:') && pending) {
+      pending.isrc = line.slice(9).trim();
+    } else if (line && !line.startsWith('#')) {
+      if (pending) { items.push(pending); pending = null; }
+      else { const it = splitDash(line.replace(/\.(mp3|m4a|flac|ogg|wav)$/i, '')); if (it) items.push(it); }
+    }
+  }
+  if (pending) items.push(pending);
+  return finish(name, items, 'M3U file');
 }

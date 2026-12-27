@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons';
+import { GlassSurface } from './Glass';
 import { T, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
@@ -9,6 +10,7 @@ import { rankTracks } from './engine/rank';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
+import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll } from './engine/search';
@@ -130,7 +132,7 @@ export default function App() {
       <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
         {current && <MiniPlayer onOpen={() => setNowOpen(true)} />}
         <div className="tabrow">
-          <nav className="tabbar" aria-label="Main">
+          <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label="Main">
             <span className="tab-lens" aria-hidden="true"
               style={{ transform: `translateX(${(lang === 'ar' ? -1 : 1) * activeTab * 100}%)` }} />
             {tabs.map((x, i) => (
@@ -144,7 +146,7 @@ export default function App() {
                 <Icon name={i === activeTab ? x.iconFill : x.icon} size={24} /><span>{x.label}</span>
               </button>
             ))}
-          </nav>
+          </GlassSurface>
           <div className="search-morph">
             {searching ? (
               <div className="search-field">
@@ -459,6 +461,13 @@ function PlaylistView(ctx: Ctx & { id: number }) {
         <div className="play-row">
           <button className="btn btn-primary" disabled={!pl.tracks.length} onClick={() => play(pl.tracks)}><Icon name="play" size={16} />{t.play}</button>
           <button className="btn" disabled={!pl.tracks.length} onClick={() => play(pl.tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+        </div>
+        <div className="play-row export-row">
+          {([['CSV', exportCSV], ['JSON', exportJSON], ['M3U8', exportM3U8]] as const).map(([label, fn]) => (
+            <button key={label} className="btn btn-small" disabled={!pl.tracks.length}
+              onClick={() => { const f = fn(pl.name, pl.tracks); downloadText(f.filename, f.text); }}>
+              <Icon name="download" size={14} />{label}</button>
+          ))}
         </div></div>
     </div>
     <div className="rows">{pl.tracks.map((tr, i) => (
@@ -600,7 +609,7 @@ function ImportView(ctx: Ctx) {
       <button className="btn btn-primary" disabled={!url.trim() || busy} onClick={() => void fromUrl()}>
         {busy ? t.importing : t.importLib}</button>
       <label className="btn file-btn">{t.importFile}
-        <input type="file" accept=".csv,.json,.xml,.txt" hidden
+        <input type="file" accept=".csv,.tsv,.json,.xml,.txt,.m3u,.m3u8" hidden
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
     {result && <p className="import-result" role="status">{result}</p>}
@@ -643,9 +652,9 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
   const touchX = useRef<number | null>(null);
   const duration = usePlayer((s) => s.duration);
   if (!current) return null;
-  return <div className="mini" onClick={onOpen}
-    onTouchStart={(e) => { touchX.current = e.touches[0].clientX; }}
-    onTouchEnd={(e) => {
+  return <GlassSurface className="mini" contentClassName="mini-content" onClick={onOpen}
+    onTouchStart={(e: React.TouchEvent) => { touchX.current = e.touches[0].clientX; }}
+    onTouchEnd={(e: React.TouchEvent) => {
       if (touchX.current === null) return;
       const d = e.changedTouches[0].clientX - touchX.current; touchX.current = null;
       if (d < -48) next(); else if (d > 48) prev();
@@ -658,7 +667,7 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
     <button className="icon-btn" aria-label="Next"
       onClick={(e) => { e.stopPropagation(); next(); }}><Icon name="next" size={24} /></button>
     <span className="mini-progress" style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
-  </div>;
+  </GlassSurface>;
 }
 
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
@@ -667,6 +676,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
   const [lines, setLines] = useState<LyricLine[] | null>(null);
   const [fav, setFav] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
   const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setLines(null);
@@ -717,16 +727,22 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           </div>))}
       </div>}
       <div className="np-meta">
-        <div><h2 className="np-title">{current.title}</h2>
+        <div className="np-meta-text"><h2 className="np-title" dir="auto">{current.title}</h2>
           <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
-            {current.artist}</button></div>
+            <span dir="auto">{current.artist}</span></button></div>
         <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()} aria-label="Favorite">
           <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
       </div>
-      <div className="scrub">
+      <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
         <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
-          onChange={(e) => seek(Number(e.target.value))} aria-label="Seek" />
-        <div className="scrub-times"><span>{fmtTime(position)}</span><span>-{fmtTime(Math.max(0, duration - position))}</span></div>
+          style={{ '--pct': `${duration ? Math.min(100, (position / duration) * 100) : 0}%` } as React.CSSProperties}
+          onChange={(e) => seek(Number(e.target.value))} aria-label="Seek"
+          onPointerDown={() => setScrubbing(true)} onPointerUp={() => setScrubbing(false)}
+          onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
+        <div className="scrub-times" dir="ltr">
+          <span className="scrub-elapsed">{fmtTime(position)}</span>
+          <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
+        </div>
       </div>
       <div className="controls">
         <button className="icon-btn big" onClick={prev} aria-label="Previous"><Icon name="prev" size={34} /></button>
@@ -734,19 +750,25 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
         <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
       </div>
-      <div className="np-actions">
-        <button className={`icon-btn ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics}
-          onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}><Icon name="lyrics" size={23} /></button>
-        <button className={`icon-btn ${shuffle ? 'accent' : ''}`} aria-label="Shuffle"
-          onClick={() => setShuffle(!shuffle)}><Icon name="shuffle" size={21} /></button>
-        <button className={`icon-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label="Repeat" onClick={cycleRepeat}>
-          <Icon name="repeat" size={21} />{repeat === 'one' && <span className="repeat-one">1</span>}</button>
-        <button className={`icon-btn ${sleepAt ? 'accent' : ''}`} aria-label={t.sleepTimer}
-          onClick={() => setSleep(sleepAt ? null : 30)}><Icon name="clock" size={21} /></button>
-        <button className="icon-btn" aria-label={t.share} onClick={() => void share()}><Icon name="share" size={21} /></button>
-        <button className={`icon-btn ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue}
-          onClick={() => setView(view === 'queue' ? 'art' : 'queue')}><Icon name="queue" size={23} /></button>
-      </div>
+      <GlassSurface variant="dark" className="np-actions" contentClassName="np-actions-content">
+        <button className={`np-action ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics} title={t.lyrics}
+          onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
+          <Icon name="lyrics" size={22} /><span>{t.lyrics}</span></button>
+        <button className={`np-action ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle} title={t.shuffle}
+          onClick={() => setShuffle(!shuffle)}>
+          <Icon name="shuffle" size={20} /><span>{t.shuffle}</span></button>
+        <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} onClick={cycleRepeat}>
+          <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
+          <span>{t.repeat}</span></button>
+        <button className={`np-action ${sleepAt ? 'accent' : ''}`} aria-label={t.sleepTimer} title={t.sleepTimer}
+          onClick={() => setSleep(sleepAt ? null : 30)}>
+          <Icon name="clock" size={20} /><span>{t.sleepTimer}</span></button>
+        <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
+          <Icon name="share" size={20} /><span>{t.share}</span></button>
+        <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue}
+          onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
+          <Icon name="queue" size={22} /><span>{t.queue}</span></button>
+      </GlassSurface>
     </div>
   </div>;
 }

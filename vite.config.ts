@@ -12,13 +12,15 @@ export default defineConfig({
         name: 'MJ Music',
         short_name: 'MJ Music',
         description: 'MJ Music',
-        theme_color: '#121110',
+        theme_color: '#FA2D48',
         background_color: '#121110',
         display: 'standalone',
         orientation: 'portrait',
         icons: [
+          {src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
+          {src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
           {src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any'},
-          {src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'maskable'},
         ],
       },
       workbox: {
