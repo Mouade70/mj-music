@@ -18,6 +18,7 @@ import { COUNTRIES, countryName, loadProfile, saveProfile, loadRecentSearches, p
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
+import { Logo } from './components/Logo';
 import { BrandIcon, type ServiceId } from './brands';
 import { Spinner, LottieView } from './components/anim';
 import { TuneMyMusicWizard } from './components/Wizard';
@@ -124,7 +125,7 @@ export default function App() {
     <div className="app notranslate" translate="no">
       <a className="skip-link" href="#main-content">{t.skipToContent}</a>
       <aside className="sidebar">
-        <div className="brand notranslate" translate="no"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
+        <div className="brand"><Logo size={34} /></div>
         <button type="button" className="searchbox side-search" onClick={openSearch} aria-label={t.search}>
           <Icon name="search" size={16} /><span>{t.search}</span>
         </button>
@@ -1047,6 +1048,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
     <h2 className="settings-heading">{t.aboutSection}</h2>
     <div className="settings-group">
+      <div className="about-logo"><Logo size={56} /></div>
       <button type="button" className="settings-row settings-link"
         onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
         <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>

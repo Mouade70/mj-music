@@ -31,13 +31,14 @@ function png(size, rounded) {
       x >= bx && x <= bx + bw && y >= by && y <= by + bh;
   };
   const glyph = (x, y) =>
-    inBar(x, y, 118, 130, 54, 252) || inBar(x, y, 198, 158, 54, 196) ||
-    inBar(x, y, 278, 186, 54, 140) || inBar(x, y, 358, 214, 54, 84);
+    inBar(x, y, 88, 138, 52, 236) || inBar(x, y, 164, 198, 52, 116) ||
+    inBar(x, y, 230, 138, 52, 236) || inBar(x, y, 296, 198, 52, 116) ||
+    inBar(x, y, 372, 138, 52, 236);
   const c1 = [255, 92, 115], c2 = [250, 45, 72], c3 = [255, 122, 24];
   for (let py = 0; py < size; py++) {
     const row = py * (size * 4 + 1);
     for (let px = 0; px < size; px++) {
-      const x = px / u, y = py / u, t = (x + y) / 1024;
+      const x = px / u, y = py / u, t = y / 512;
       const [a, b, k] = t < 0.52 ? [c1, c2, t / 0.52] : [c2, c3, (t - 0.52) / 0.48];
       let [r, g, bl] = a.map((v, i) => Math.round(v + (b[i] - v) * k));
       let alpha = 255;
@@ -46,7 +47,7 @@ function png(size, rounded) {
         const cy = Math.max(R, Math.min(y, 512 - R));
         if (Math.hypot(x - cx, y - cy) > R) alpha = 0;
       }
-      if (glyph(x, y)) { r = 255; g = 255; bl = 255; }
+      if (!glyph(x, y)) { r = 10; g = 10; bl = 12; }
       const o = row + 1 + px * 4;
       raw[o] = r; raw[o + 1] = g; raw[o + 2] = bl; raw[o + 3] = alpha;
     }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Logo } from './Logo';
 import { LANGUAGES, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, guessCountry, type Profile } from '../engine/profile';
 import {
@@ -35,7 +36,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   return (
     <div className="onboard auth-gate" role="dialog" aria-modal="true" aria-label={t.signIn}>
       <div className="onboard-card auth-card">
-        <div className="onboard-mark" aria-hidden="true">MJ</div>
+        <div className="auth-logo"><Logo size={72} /></div>
         <h2 className="onboard-title">{t.welcome}</h2>
         <p className="onboard-sub">{t.welcomeSub}</p>
 
