@@ -62,6 +62,7 @@ export const T = {
     clearAll: 'Clear All', didYouMean: 'Did you mean', topIn: 'Top in', goodMorning: 'Good morning',
     goodAfternoon: 'Good afternoon', goodEvening: 'Good evening', profile: 'Profile',
     wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', artistInfo: 'Artist info',
+    copied: 'Copied', mute: 'Mute', unmute: 'Unmute',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -125,6 +126,7 @@ export const T = {
     clearAll: 'مسح الكل', didYouMean: 'هل تقصد', topIn: 'الأشهر في', goodMorning: 'صباح الخير',
     goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير', profile: 'الملف',
     wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', artistInfo: 'معلومات الفنان',
+    copied: 'تم النسخ', mute: 'كتم الصوت', unmute: 'إلغاء الكتم',
   },
 } as const;
 export type Strings = { [K in keyof typeof T.en]: string };
