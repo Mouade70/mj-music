@@ -435,7 +435,6 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
   const failedSources = res.data
     ? (Object.entries(res.data.sources) as [string, string][]).filter(([, v]) => v === 'failed').map(([k]) => k)
     : [];
-  const sourceName = (k: string) => ({ saavn: 'JioSaavn', audius: 'Audius', itunes: 'iTunes', deezer: 'Deezer' } as Record<string, string>)[k] || k;
   const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never, deb) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
   const browseQ = useLive(() => countryChartTracks(ctx.profile?.country || 'global', 10).catch(() => [] as Track[]), [ctx.profile?.country]);
@@ -494,7 +493,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       {explicit==='clean' && <p className="filter-note">{t.cleanNote}</p>}
       {failedSources.length > 0 && failedSources.length < 4 && (
         <p className="partial-banner" role="status">
-          {t.partialResults} {failedSources.map(sourceName).join(', ')}
+          {t.partialResults}
           <button type="button" className="partial-retry" onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
         </p>)}
     {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{t.didYouMean}: <button className="link-btn" onClick={() => setQ(res.data!.correctedQuery!)}>{res.data.correctedQuery}</button></p>}
@@ -999,6 +998,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
   return <div className="page">
     <h1 className="large-title">{t.settings}</h1>
+    <AccountPanel lang={ctx.lang} name={ctx.profile?.name || ''} country={ctx.profile?.country || 'global'}
+      onProfile={(name, country) => ctx.setProfile({ name, country })} />
     <h2 className="settings-heading">{t.profileSection}</h2>
     <div className="settings-group">
       <Row label={t.yourName}><input className="settings-input" value={ctx.profile?.name || ''}
@@ -1010,8 +1011,6 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{ctx.lang === 'ar' ? c.ar : c.en}</option>)}
       </select></Row>
     </div>
-    <AccountPanel lang={ctx.lang} name={ctx.profile?.name || ''} country={ctx.profile?.country || 'global'}
-      onProfile={(name, country) => ctx.setProfile({ name, country })} />
     <h2 className="settings-heading">{t.appearanceSection}</h2>
     <div className="settings-group">
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
@@ -1023,6 +1022,19 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <h2 className="settings-heading">{t.playbackSection}</h2>
     <div className="settings-group">
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
+      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
+      {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
+        {[60, 230, 910, 3600, 14000].map((f, i) => (
+          <label key={f} className="eq-band">
+            <span>{eqCustom[i] > 0 ? '+' : ''}{eqCustom[i]}</span>
+            <input type="range" min={-12} max={12} step={1} value={eqCustom[i]}
+              aria-label={`${f} Hz`} onChange={(e) => setEqBand(i, Number(e.target.value))} />
+            <span>{f >= 1000 ? `${f / 1000}k` : f}</span>
+          </label>))}
+      </div>}
+    </div>
+    <h2 className="settings-heading">{t.lyrics}</h2>
+    <div className="settings-group">
       <Row label={t.lyricsSize}><span className="lyrics-size-setting">
         <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
           aria-label={t.lyricsSize}
@@ -1037,17 +1049,15 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
             localStorage.setItem('mj-lyrics-offset', String(v));
             window.dispatchEvent(new CustomEvent('mj-lyrics-offset', { detail: v })); }} />
         <span className="dim">{syncOffset > 0 ? '+' : ''}{syncOffset.toFixed(1)}s</span></span></Row>
-      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
-      {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
-        {[60, 230, 910, 3600, 14000].map((f, i) => (
-          <label key={f} className="eq-band">
-            <span>{eqCustom[i] > 0 ? '+' : ''}{eqCustom[i]}</span>
-            <input type="range" min={-12} max={12} step={1} value={eqCustom[i]}
-              aria-label={`${f} Hz`} onChange={(e) => setEqBand(i, Number(e.target.value))} />
-            <span>{f >= 1000 ? `${f / 1000}k` : f}</span>
-          </label>))}
-      </div>}
-      <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
+    </div>
+    <h2 className="settings-heading">{t.downloads}</h2>
+    <div className="settings-group">
+      <Row label={t.storage}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
+      {size > 0 && <button type="button" className="settings-row settings-link account-signout"
+        onClick={() => void (async () => {
+          for (const d of await listDownloads()) await deleteDownload(d.track.id);
+          setSize(0);
+        })()}><span>{t.clear} {t.downloads}</span></button>}
     </div>
     <h2 className="settings-heading">{t.librarySection}</h2>
     <div className="settings-group"><div className="backup-row">
@@ -1060,6 +1070,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <h2 className="settings-heading">{t.aboutSection}</h2>
     <div className="settings-group">
       <div className="about-logo"><Logo size={56} /></div>
+      <Row label="MJ Music"><span className="dim">3.1.0</span></Row>
       <button type="button" className="settings-row settings-link"
         onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
         <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>

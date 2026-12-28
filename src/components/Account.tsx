@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Lang } from '../i18n';
-import { COUNTRIES } from '../engine/profile';
 import {
-  loadSupabaseConfig, currentSession, signUp, signIn,
+  currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
   pushLibrary, pullLibrary, fetchAppConfig, adminListUsers, adminSetRole,
   adminSaveConfig, type AccountProfile, type AdminUser,
@@ -10,28 +9,24 @@ import {
 
 const L = {
   en: {
-    account: 'Account & Sync', setup: 'Connect Supabase (free)', setupBody: 'Create a free project at supabase.com, run supabase/schema.sql in the SQL Editor, then paste the Project URL and anon (public) key. Never paste the service_role key.',
-    url: 'Project URL', anon: 'anon public key', saveCfg: 'Save & Connect', removeCfg: 'Disconnect Supabase',
+    account: 'Account', guest: 'Guest', guestSub: 'Sign in to sync your library and taste across devices.',
     email: 'Email', password: 'Password', signIn: 'Sign In', signUp: 'Create Account', google: 'Continue with Google',
-    confirm: 'Check your email to confirm, then sign in.', signedOut: 'Local only — sign in to sync your library and taste.',
+    confirm: 'Check your email to confirm, then sign in.', 
     syncNow: 'Sync Now', pull: 'Download My Library', synced: 'Synced', pulled: 'Library downloaded',
-    signOut: 'Sign Out', avatar: 'Profile photo', admin: 'Admin', users: 'Users',
-    announcement: 'Announcement (shown to everyone)', save: 'Save', role: 'Role',
+    signOut: 'Sign Out', avatar: 'Change Photo', admin: 'Admin', users: 'Users',
+    announcement: 'Announcement', save: 'Save', role: 'Role',
     playlists: 'playlists', favorites: 'favorites', history: 'history', taste: 'taste',
     localOnly: 'Only your account, taste and library sync. Downloads stay on this device.',
-    lastfm: 'Last.fm API key (optional, smarter similar artists)',
   },
   ar: {
-    account: 'الحساب والمزامنة', setup: 'ربط Supabase (مجاني)', setupBody: 'أنشئ مشروعاً مجانياً في supabase.com، شغّل supabase/schema.sql في SQL Editor، ثم الصق Project URL ومفتاح anon العام. لا تلصق مفتاح service_role أبداً.',
-    url: 'رابط المشروع', anon: 'مفتاح anon العام', saveCfg: 'حفظ وربط', removeCfg: 'فصل Supabase',
+    account: 'الحساب', guest: 'ضيف', guestSub: 'سجّل دخولك لمزامنة مكتبتك وذوقك بين أجهزتك.',
     email: 'البريد الإلكتروني', password: 'كلمة السر', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', google: 'المتابعة بـGoogle',
-    confirm: 'تحقق من بريدك للتأكيد، ثم سجّل الدخول.', signedOut: 'محلي فقط — سجّل دخولك لمزامنة مكتبتك وذوقك.',
+    confirm: 'تحقق من بريدك للتأكيد، ثم سجّل الدخول.', 
     syncNow: 'مزامنة الآن', pull: 'تنزيل مكتبتي', synced: 'تمت المزامنة', pulled: 'نزلت المكتبة',
-    signOut: 'تسجيل الخروج', avatar: 'صورة الملف', admin: 'Admin', users: 'المستخدمون',
-    announcement: 'إعلان (يظهر للجميع)', save: 'حفظ', role: 'الدور',
+    signOut: 'تسجيل الخروج', avatar: 'تغيير الصورة', admin: 'Admin', users: 'المستخدمون',
+    announcement: 'إعلان', save: 'حفظ', role: 'الدور',
     playlists: 'قوائم', favorites: 'مفضلة', history: 'سجل', taste: 'ذوق',
     localOnly: 'تتزامن فقط حسابك وذوقك ومكتبتك. التنزيلات تبقى على هذا الجهاز.',
-    lastfm: 'مفتاح Last.fm API (اختياري، فنانون مشابهون أذكى)',
   },
 } as const;
 
@@ -40,7 +35,6 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   onProfile: (name: string, country: string) => void;
 }) {
   const t = lang === 'ar' ? L.ar : L.en;
-  const [, setCfg] = useState(loadSupabaseConfig());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [me, setMe] = useState<AccountProfile | null>(null);
@@ -48,11 +42,9 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [busy, setBusy] = useState(false);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcement, setAnnouncement] = useState('');
-  const [lastfm, setLastfm] = useState(() => localStorage.getItem('mj-lastfm-key') || '');
   const session = currentSession();
 
   const refresh = useCallback(async () => {
-    setCfg(loadSupabaseConfig());
     if (!currentSession()) { setMe(null); return; }
     try {
       const p = await fetchMyProfile();
@@ -80,69 +72,59 @@ export function AccountPanel({ lang, name, country, onProfile }: {
     void refresh();
   };
 
+  const initials = (me?.name || name || me?.email || session?.email || 'MJ').slice(0, 2).toUpperCase();
   return <>
-    <h2 className="settings-heading">{t.account}</h2>
-    <div className="settings-group account-box">
-            {!session && <>
-        <p className="account-note">{t.signedOut}</p>
+    <div className="settings-group account-card">
+      <div className="account-head">
+        {me?.avatarUrl
+          ? <img className="account-avatar" src={me.avatarUrl} alt="" />
+          : <span className="account-avatar account-initials" aria-hidden="true">{initials}</span>}
+        <span className="account-id">
+          <strong>{me?.name || name || (session ? session.email : t.guest)}</strong>
+          <span className="dim">{session ? (me?.email || session.email) : t.guestSub}</span>
+        </span>
+        {me?.role === 'admin' && <span className="account-role">{t.admin}</span>}
+      </div>
+
+      {!session && <div className="account-form">
         <input className="account-input" value={email} onChange={(e) => setEmail(e.target.value)}
-          placeholder={t.email} aria-label={t.email} type="email" autoComplete="email" />
+          placeholder={t.email} aria-label={t.email} type="email" autoComplete="email" dir="ltr" />
         <input className="account-input" value={password} onChange={(e) => setPassword(e.target.value)}
-          placeholder={t.password} aria-label={t.password} type="password" autoComplete="current-password" />
-        <div className="account-actions">
-          <button type="button" className="btn btn-primary" disabled={busy || !email || !password}
-            onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); return t.synced; })}>
-            {t.signIn}</button>
-          <button type="button" className="btn" disabled={busy || !email || password.length < 6}
-            onClick={() => void run(async () =>
-              (await signUp(email, password, name, country)) === 'confirm-email' ? t.confirm : t.synced)}>
-            {t.signUp}</button>
-        </div>
-        <button type="button" className="btn account-google" disabled={busy}
+          placeholder={t.password} aria-label={t.password} type="password" autoComplete="current-password" dir="ltr" />
+        <button type="button" className="btn btn-primary account-primary" disabled={busy || !email || !password}
+          onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); return t.synced; })}>
+          {t.signIn}</button>
+        <button type="button" className="btn account-secondary" disabled={busy}
           onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
           {t.google}</button>
-      </>}
-      {session && !me && <>
-        <p className="account-note">{session.email || t.account}</p>
-        <div className="account-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>{t.syncNow}</button>
-          <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => { await signOut(); return ''; })}>{t.signOut}</button>
-        </div>
-      </>}
-      {session && me && <>
-        <div className="account-head">
-          {me.avatarUrl
-            ? <img className="account-avatar" src={me.avatarUrl} alt="" />
-            : <span className="account-avatar account-initials">{(me.name || me.email || 'MJ').slice(0, 2).toUpperCase()}</span>}
-          <span className="account-id">
-            <strong>{me.name || me.email}</strong>
-            <span className="dim">{me.email} · {me.role}</span>
-          </span>
-        </div>
-        <label className="btn file-btn">{t.avatar}
+        <button type="button" className="account-text-btn" disabled={busy || !email || password.length < 6}
+          onClick={() => void run(async () =>
+            (await signUp(email, password, name, country)) === 'confirm-email' ? t.confirm : t.synced)}>
+          {t.signUp}</button>
+      </div>}
+
+      {session && <div className="account-rows">
+        {me && <label className="settings-row settings-link account-row">
+          <span>{t.avatar}</span>
           <input type="file" accept="image/*" hidden
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void run(async () => { await uploadAvatar(f); return t.synced; }); }} />
-        </label>
-        <div className="account-actions">
-          <button type="button" className="btn btn-primary" disabled={busy}
-            onClick={() => void run(async () => {
-              await updateMyProfile({ name, country });
-              const r = await pushLibrary();
-              return `${t.synced} · ${r.playlists} ${t.playlists} · ${r.favorites} ${t.favorites}`;
-            })}>{t.syncNow}</button>
-          <button type="button" className="btn" disabled={busy}
-            onClick={() => void run(async () => { await pullLibrary(); return t.pulled; })}>{t.pull}</button>
-          <button type="button" className="btn" disabled={busy}
-            onClick={() => void run(async () => { await signOut(); return ''; })}>{t.signOut}</button>
-        </div>
-        <p className="account-note">{t.localOnly}</p>
-      </>}
-      {msg && <p className="import-result" role="status">{msg}</p>}
-      <label className="account-note">{t.lastfm}
-        <input className="account-input" value={lastfm} aria-label={t.lastfm}
-          onChange={(e) => { setLastfm(e.target.value); localStorage.setItem('mj-lastfm-key', e.target.value.trim()); }} />
-      </label>
+        </label>}
+        <button type="button" className="settings-row settings-link account-row" disabled={busy}
+          onClick={() => void run(async () => {
+            if (me) await updateMyProfile({ name, country });
+            const r = await pushLibrary();
+            return `${t.synced} · ${r.playlists} ${t.playlists} · ${r.favorites} ${t.favorites}`;
+          })}><span>{t.syncNow}</span></button>
+        <button type="button" className="settings-row settings-link account-row" disabled={busy}
+          onClick={() => void run(async () => { await pullLibrary(); return t.pulled; })}>
+          <span>{t.pull}</span></button>
+        <button type="button" className="settings-row settings-link account-row account-signout" disabled={busy}
+          onClick={() => void run(async () => { await signOut(); return ''; })}>
+          <span>{t.signOut}</span></button>
+      </div>}
+      {msg && <p className="account-msg" role="status">{msg}</p>}
     </div>
+    {session && <p className="settings-footnote">{t.localOnly}</p>}
 
     {me?.role === 'admin' && <>
       <h2 className="settings-heading">{t.admin} · {t.users} ({users.length})</h2>
@@ -179,7 +161,5 @@ export function AccountPanel({ lang, name, country, onProfile }: {
           })}>{t.save}</button>
       </div>
     </>}
-    {/* country list kept for parity with profile settings */}
-    <span hidden>{COUNTRIES.length}</span>
   </>;
 }

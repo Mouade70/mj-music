@@ -2443,3 +2443,100 @@ html{background:#000000}
 .auth-guest{align-self:center;background:none;border:0;color:var(--label-2);font-size:15px;font-weight:500;
   cursor:pointer;padding:8px 16px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ============================================================
+   Coherence pass (2026-12-29): one design system everywhere.
+   Auth, home, search, library, settings and player share the
+   same canvas, grouped surfaces, radii, controls and spacing.
+   Settings contain real user settings only — no developer/API
+   surfaces. Tokens only; no hard-coded brand colours here.
+   ============================================================ */
+:root{--group-radius:16px;--control-radius:12px;--control-h:52px}
+.page{max-width:760px;margin-inline:auto;width:100%}
+.large-title{letter-spacing:-.02em}
+.section-head{letter-spacing:-.01em}
+.btn{min-height:48px;border-radius:var(--control-radius);font-weight:600}
+.btn:active,.chip:active,.settings-link:active{transform:scale(.985)}
+.chip{min-height:38px;border-radius:999px}
+.searchbox,.search-box{border-radius:var(--control-radius)}
+.top-result{border-radius:var(--group-radius);background:var(--bg-grouped)}
+[data-theme="dark"] .top-result{background:var(--surface)}
+
+/* Settings: iOS grouped list */
+.settings-heading{font-size:13px;font-weight:600;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--label-2);margin:30px 4px 8px}
+html[lang^="ar"] .settings-heading{letter-spacing:0;text-transform:none;font-size:15px}
+.settings-group{background:var(--bg-grouped);border-radius:var(--group-radius);
+  padding:2px 16px;overflow:hidden}
+[data-theme="dark"] .settings-group{background:var(--surface)}
+.settings-row{min-height:54px;padding:8px 0;gap:16px;font-size:16px}
+.settings-row::after{inset-inline:0}
+.settings-control{margin-inline-start:auto}
+.settings-input,.settings-select{height:40px;border-radius:10px;border:0;
+  background:var(--fill-2);color:var(--label);padding:0 12px;font-size:16px;
+  max-width:min(200px,52vw);text-align:end}
+.settings-input:focus,.settings-select:focus{outline:2.5px solid var(--accent);outline-offset:1px}
+.settings-footnote{font-size:13px;line-height:1.5;color:var(--label-2);margin:8px 4px 0}
+.settings-group .segmented{max-width:100%;overflow-x:auto;scrollbar-width:none}
+.settings-group .segmented::-webkit-scrollbar{display:none}
+.settings-group .segmented button{white-space:nowrap;min-height:36px}
+.backup-row{display:flex;gap:10px;flex-wrap:wrap;padding:14px 0}
+.backup-row .btn{flex:1;min-width:140px;justify-content:center}
+.about-logo{padding:20px 0 8px}
+.credits-note{font-size:12px;line-height:1.55;color:var(--label-2);margin:14px 4px 0}
+
+/* Account identity card + action rows */
+.account-card{padding:0 16px}
+.account-head{padding:18px 0 14px;gap:14px}
+.account-avatar{width:60px;height:60px;font-size:20px}
+.account-avatar.small{width:40px;height:40px;font-size:14px}
+.account-id strong{font-size:19px;font-weight:700;letter-spacing:-.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.account-id .dim{font-size:14px;color:var(--label-2);white-space:normal;line-height:1.4}
+.account-role{flex:none;font-size:12px;font-weight:700;color:var(--accent);
+  background:var(--accent-soft);border-radius:999px;padding:4px 10px}
+.account-form{display:flex;flex-direction:column;gap:10px;padding:4px 0 18px}
+.account-input{height:var(--control-h);border-radius:var(--control-radius);border:1px solid var(--separator);
+  background:var(--bg);color:var(--label);padding:0 16px;font-size:16px;width:100%;box-sizing:border-box}
+[data-theme="dark"] .account-input{background:var(--bg-grouped)}
+.account-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);outline:none}
+.account-primary,.account-secondary{height:var(--control-h);width:100%;font-size:16px}
+.account-text-btn{background:none;border:0;color:var(--accent);font-size:15px;
+  font-weight:600;cursor:pointer;padding:8px;min-height:44px}
+.account-text-btn:disabled{opacity:.45}
+.account-rows{border-top:.5px solid var(--separator)}
+.account-row{width:100%;cursor:pointer;background:none;border:0;color:var(--label);
+  font:inherit;text-align:start}
+.account-row:disabled{opacity:.5}
+.account-signout{color:var(--accent)}
+.account-msg{font-size:14px;line-height:1.45;color:var(--label-2);margin:0;padding:0 0 14px}
+.account-box{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+
+/* Auth shares the same controls as settings */
+.auth-card{gap:16px}
+.auth-tabs{border-radius:var(--control-radius)}
+.auth-input{border-radius:var(--control-radius);background:var(--bg-grouped)}
+[data-theme="dark"] .auth-input{background:var(--surface)}
+.auth-primary,.auth-google{border-radius:var(--control-radius)}
+.auth-brand{letter-spacing:-.02em}
+
+/* Library / rows keep Apple metrics, grouped where tappable */
+.library-import-btn{border-radius:var(--control-radius)}
+.row{min-height:56px}
+.card-art,.top-art{border-radius:12px}
+@media (max-width:430px){
+  .settings-row{flex-wrap:nowrap}
+  .settings-row>span:first-child{min-width:0}
+  .settings-control{flex:none}
+  .lyrics-size-setting input[type="range"]{width:118px}
+}
+@media (prefers-reduced-motion:reduce){
+  .btn:active,.chip:active,.settings-link:active{transform:none}
+}
+.settings-row:has(.segmented){flex-wrap:wrap}
+.settings-row:has(.segmented) .settings-control{flex:1 1 100%;margin-inline-start:0}
+.settings-row:has(.segmented) .segmented{width:100%}
+.settings-row:has(.segmented) .segmented button{flex:1}
+.settings-input{width:min(190px,52vw)}
+.account-secondary{background:#fff;color:#1f1f1f;border:1px solid rgba(0,0,0,.14)}
+[data-theme="dark"] .account-secondary{background:#fff;color:#1f1f1f}
