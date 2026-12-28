@@ -34,9 +34,15 @@ export const COUNTRIES: Country[] = [
   { code: 'ng', en: 'Nigeria', ar: 'نيجيريا' },
   { code: 'za', en: 'South Africa', ar: 'جنوب أفريقيا' },
   { code: 'au', en: 'Australia', ar: 'أستراليا' },
+  { code: 'ru', en: 'Russia', ar: 'روسيا' },
+  { code: 'ua', en: 'Ukraine', ar: 'أوكرانيا' },
+  { code: 'cn', en: 'China', ar: 'الصين' },
 ];
-export const countryName = (code: string, lang: 'en' | 'ar') =>
-  COUNTRIES.find((c) => c.code === code)?.[lang] || code.toUpperCase();
+export const countryName = (code: string, lang: string) => {
+  const c = COUNTRIES.find((x) => x.code === code);
+  if (!c) return code.toUpperCase();
+  return lang === 'ar' ? c.ar : c.en;
+};
 
 const TZ_COUNTRY: Record<string, string> = {
   'Africa/Algiers': 'dz', 'Africa/Casablanca': 'ma', 'Africa/Tunis': 'tn',
@@ -48,7 +54,7 @@ const TZ_COUNTRY: Record<string, string> = {
   'Europe/London': 'gb', 'Europe/Istanbul': 'tr', 'Asia/Kolkata': 'in',
   'Asia/Seoul': 'kr', 'Asia/Tokyo': 'jp', 'America/Toronto': 'ca',
   'America/Mexico_City': 'mx', 'Africa/Lagos': 'ng', 'Africa/Johannesburg': 'za',
-  'Australia/Sydney': 'au',
+  'Australia/Sydney': 'au', 'Europe/Moscow': 'ru', 'Europe/Kyiv': 'ua', 'Asia/Shanghai': 'cn',
 };
 /** Guess from timezone first, then locale region; Algeria for ar-DZ etc. */
 export function guessCountry(tz?: string, locale?: string): string {

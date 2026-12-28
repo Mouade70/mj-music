@@ -3,7 +3,6 @@
 // optional Supabase account (only account+taste+library sync, RLS), library data in IndexedDB (Dexie) + localStorage,
 // downloads in IndexedDB/Cache storage on the device. If behaviour changes,
 // update this file in the same change.
-import type { Lang } from './i18n';
 
 export interface LegalDoc {
   title: string;
@@ -128,4 +127,4 @@ const ar: Record<'terms' | 'privacy', LegalDoc> = {
   },
 };
 
-export const LEGAL: Record<Lang, Record<'terms' | 'privacy', LegalDoc>> = { en, ar };
+export const LEGAL: Record<'en'|'ar', Record<'terms' | 'privacy', LegalDoc>> = { en, ar };

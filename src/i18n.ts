@@ -1,5 +1,28 @@
-export type Lang = 'en' | 'ar';
-export const T = {
+import { fr, de, es } from './locales/fr-de-es';
+import { ru, uk, zh, ja } from './locales/ru-uk-zh-ja';
+
+export type Lang = 'en' | 'ar' | 'fr' | 'de' | 'ru' | 'uk' | 'es' | 'zh' | 'ja';
+export const LANGUAGES: { code: Lang; native: string; english: string }[] = [
+  { code: 'en', native: 'English', english: 'English' },
+  { code: 'ar', native: 'العربية', english: 'Arabic' },
+  { code: 'fr', native: 'Français', english: 'French' },
+  { code: 'de', native: 'Deutsch', english: 'German' },
+  { code: 'ru', native: 'Русский', english: 'Russian' },
+  { code: 'uk', native: 'Українська', english: 'Ukrainian' },
+  { code: 'es', native: 'Español', english: 'Spanish' },
+  { code: 'zh', native: '中文', english: 'Chinese' },
+  { code: 'ja', native: '日本語', english: 'Japanese' },
+];
+export const isLang = (v: unknown): v is Lang =>
+  typeof v === 'string' && LANGUAGES.some((l) => l.code === v);
+export const isRtlLang = (lang: Lang) => lang === 'ar';
+export function detectLang(): Lang {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('mj-lang') : null;
+  if (isLang(saved)) return saved;
+  const nav = (typeof navigator !== 'undefined' ? navigator.language : 'en').slice(0, 2).toLowerCase();
+  return isLang(nav) ? nav : 'en';
+}
+const base = {
   en: {
     listenNow: 'Listen Now', browse: 'Browse', radio: 'Radio', library: 'Library', search: 'Search',
     madeForYou: 'Made for You', dailyMix: 'Daily Mix', because: 'Because you listened to',
@@ -63,6 +86,15 @@ export const T = {
     goodAfternoon: 'Good afternoon', goodEvening: 'Good evening', profile: 'Profile',
     wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', lyricsSync: 'Lyrics sync (+ earlier)', volume: 'Volume', artistInfo: 'Artist info',
     copied: 'Copied', mute: 'Mute', unmute: 'Unmute',
+    home: 'Home', new: 'New', signIn: 'Sign In', signUp: 'Create Account', guest: 'Guest',
+    continueGuest: 'Continue as Guest', email: 'Email', password: 'Password',
+    verificationCode: 'Email Code', sendCode: 'Send Code', verifyCode: 'Verify & Sign In',
+    resendCode: 'Resend Code', continueGoogle: 'Continue with Google', or: 'or',
+    createAccount: 'Create Account', haveAccount: 'Already have an account?', noAccount: 'No account yet?',
+    account: 'Account', profileSection: 'Profile', appearanceSection: 'Appearance & Language',
+    playbackSection: 'Playback', librarySection: 'Library & Data', dataSection: 'Data',
+    aboutSection: 'About', languageSection: 'Language', signOut: 'Sign Out', syncNow: 'Sync Now',
+    checkEmail: 'Check your email for the verification code.',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -127,6 +159,22 @@ export const T = {
     goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير', profile: 'الملف',
     wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', lyricsSync: 'مزامنة الكلمات (+ أبكر)', volume: 'الصوت', artistInfo: 'معلومات الفنان',
     copied: 'تم النسخ', mute: 'كتم الصوت', unmute: 'إلغاء الكتم',
+    home: 'الرئيسية', new: 'جديد', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', guest: 'ضيف',
+    continueGuest: 'المتابعة كضيف', email: 'البريد الإلكتروني', password: 'كلمة السر',
+    verificationCode: 'رمز البريد', sendCode: 'إرسال الرمز', verifyCode: 'تحقق وسجّل الدخول',
+    resendCode: 'إعادة إرسال الرمز', continueGoogle: 'المتابعة بـGoogle', or: 'أو',
+    createAccount: 'إنشاء حساب', haveAccount: 'عندك حساب؟', noAccount: 'ما عندكش حساب؟',
+    account: 'الحساب', profileSection: 'الملف', appearanceSection: 'المظهر واللغة',
+    playbackSection: 'التشغيل', librarySection: 'المكتبة والبيانات', dataSection: 'البيانات',
+    aboutSection: 'حول', languageSection: 'اللغة', signOut: 'تسجيل الخروج', syncNow: 'مزامنة الآن',
+    checkEmail: 'تحقق من بريدك، وصلك رمز التحقق.',
   },
 } as const;
-export type Strings = { [K in keyof typeof T.en]: string };
+export type Strings = { [K in keyof typeof base.en]: string };
+const fill = (dict: Record<string, string>): Strings =>
+  ({ ...base.en, ...dict }) as Strings;
+export const T: Record<Lang, Strings> = {
+  en: base.en, ar: base.ar,
+  fr: fill(fr), de: fill(de), es: fill(es),
+  ru: fill(ru), uk: fill(uk), zh: fill(zh), ja: fill(ja),
+};

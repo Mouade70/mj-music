@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Lang } from '../i18n';
 import { COUNTRIES } from '../engine/profile';
 import {
-  loadSupabaseConfig, saveSupabaseConfig, currentSession, signUp, signIn,
+  loadSupabaseConfig, currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
   pushLibrary, pullLibrary, fetchAppConfig, adminListUsers, adminSetRole,
   adminSaveConfig, type AccountProfile, type AdminUser,
@@ -39,10 +39,8 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   lang: Lang; name: string; country: string;
   onProfile: (name: string, country: string) => void;
 }) {
-  const t = L[lang];
-  const [cfg, setCfg] = useState(loadSupabaseConfig());
-  const [url, setUrl] = useState(cfg?.url || '');
-  const [anon, setAnon] = useState(cfg?.anonKey || '');
+  const t = lang === 'ar' ? L.ar : L.en;
+  const [, setCfg] = useState(loadSupabaseConfig());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [me, setMe] = useState<AccountProfile | null>(null);
@@ -85,17 +83,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   return <>
     <h2 className="settings-heading">{t.account}</h2>
     <div className="settings-group account-box">
-      {!cfg && <>
-        <p className="account-note"><strong>{t.setup}</strong><br />{t.setupBody}</p>
-        <input className="account-input" value={url} onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://xxxx.supabase.co" aria-label={t.url} inputMode="url" />
-        <input className="account-input" value={anon} onChange={(e) => setAnon(e.target.value)}
-          placeholder={t.anon} aria-label={t.anon} />
-        <button type="button" className="btn btn-primary" disabled={!url.trim() || !anon.trim()}
-          onClick={() => { saveSupabaseConfig({ url: url.trim(), anonKey: anon.trim() }); void refresh(); }}>
-          {t.saveCfg}</button>
-      </>}
-      {cfg && !session && <>
+            {!session && <>
         <p className="account-note">{t.signedOut}</p>
         <input className="account-input" value={email} onChange={(e) => setEmail(e.target.value)}
           placeholder={t.email} aria-label={t.email} type="email" autoComplete="email" />
@@ -114,7 +102,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
           onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
           {t.google}</button>
       </>}
-      {cfg && session && me && <>
+      {session && me && <>
         <div className="account-head">
           {me.avatarUrl
             ? <img className="account-avatar" src={me.avatarUrl} alt="" />

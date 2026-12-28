@@ -2385,3 +2385,16 @@ html{background:#000000}
 .account-id .dim{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .admin-user{padding:8px 0;border-bottom:1px solid var(--separator)}
 .admin-user:last-of-type{border-bottom:0}
+
+/* Auth gate + decluttered settings */
+.auth-card{padding-bottom:24px}
+.auth-tabs{width:100%}
+.auth-tabs button{flex:1}
+.auth-code{letter-spacing:.35em;text-align:center;font-weight:700}
+.auth-or{display:flex;align-items:center;gap:12px;color:var(--label-2);font-size:13px;margin:2px 0}
+.auth-or::before,.auth-or::after{content:"";flex:1;height:1px;background:var(--separator)}
+.auth-google{height:50px;border-radius:14px;font-size:16px;font-weight:600}
+.settings-heading{letter-spacing:.01em}
+.settings-group{margin-bottom:6px}
+.library-import-btn{align-self:flex-start;margin:4px 0 14px}
+.auth-tabs button{font-size:13px;white-space:nowrap;padding:8px 4px}

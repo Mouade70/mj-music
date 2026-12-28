@@ -96,6 +96,22 @@ export async function signUp(email: string, password: string, name: string, coun
   if (data.access_token) { saveSession(sessionFrom(data)); return 'signed-in' as const; }
   return 'confirm-email' as const;
 }
+export const isValidEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+export const normalizeOtp = (v: string) => v.replace(/\D/g, '').slice(0, 8);
+/** Email one-time code: sends a 6-digit code (Supabase Auth OTP). */
+export async function sendEmailOtp(email: string, name = '', country = 'global') {
+  if (!isValidEmail(email)) throw new Error('invalid-email');
+  await authFetch('/otp', { email: email.trim(), create_user: true, data: { name, country } });
+  return 'code-sent' as const;
+}
+export async function verifyEmailOtp(email: string, code: string) {
+  const token = normalizeOtp(code);
+  if (token.length < 6) throw new Error('invalid-code');
+  const data = await authFetch('/verify', { type: 'email', email: email.trim(), token });
+  if (!data.access_token) throw new Error('invalid-code');
+  saveSession(sessionFrom(data));
+  return 'signed-in' as const;
+}
 export async function signIn(email: string, password: string) {
   const data = await authFetch('/token?grant_type=password', { email, password });
   saveSession(sessionFrom(data));

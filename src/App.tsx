@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
-import { T, type Lang, type Strings } from './i18n';
+import { T, LANGUAGES, detectLang, isRtlLang, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
@@ -14,7 +14,7 @@ import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymu
 import { countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll, searchSuggestions } from './engine/search';
-import { COUNTRIES, countryName, guessCountry, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
+import { COUNTRIES, countryName, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
@@ -23,6 +23,7 @@ import { Spinner, LottieView } from './components/anim';
 import { TuneMyMusicWizard } from './components/Wizard';
 import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
+import { AuthGate } from './components/AuthGate';
 import { captureOAuthRedirect, fetchAppConfig } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
@@ -46,8 +47,8 @@ type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track
 
 
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
-const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
-const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
+const homeLabel = (t: Strings) => t.home;
+const newLabel = (t: Strings) => t.new;
 const SHELF_AR: Record<string, string> = { 'Trending now': 'رائج الآن', 'Popular right now': 'الأكثر شعبية الآن', 'Chart toppers': 'متصدرو القوائم', 'Daily Mix': 'مزيج يومي', 'More like your favorites': 'يشبه مفضلاتك', 'Discover Weekly': 'اكتشاف الأسبوع' };
 const shelfTitle = (title: string, lang: Lang) => (lang === 'ar' ? SHELF_AR[title] || title : title);
 
@@ -55,7 +56,7 @@ const shelfTitle = (title: string, lang: Lang) => (lang === 'ar' ? SHELF_AR[titl
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'listen' });
   const [stack, setStack] = useState<Route[]>([]);
-  const [lang, setLang] = useState<Lang>((localStorage.getItem('mj-lang') as Lang) || 'en');
+  const [lang, setLang] = useState<Lang>(() => detectLang());
   const [theme, setTheme] = useState(localStorage.getItem('mj-theme') || 'light');
   const [nowOpen, setNowOpen] = useState(false);
   const [searchQ, setSearchQ] = useState('');
@@ -74,7 +75,7 @@ export default function App() {
   const current = useCurrent();
   const error = usePlayer((s) => s.error);
   const clearError = usePlayer((s) => s.clearError);
-  useEffect(() => { document.documentElement.lang = lang; document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr'; localStorage.setItem('mj-lang', lang); }, [lang]);
+  useEffect(() => { document.documentElement.lang = lang; document.documentElement.dir = isRtlLang(lang) ? 'rtl' : 'ltr'; localStorage.setItem('mj-lang', lang); }, [lang]);
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('mj-theme', theme);
     document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', '#000000')); }, [theme]);
   useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
@@ -111,8 +112,8 @@ export default function App() {
   const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
   const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack, profile, setProfile };
   const tabs = [
-    { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(lang) },
-    { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(lang) },
+    { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(t) },
+    { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(t) },
     { name: 'radio' as const, icon: 'radio', iconFill: 'radioFill', label: t.radio },
     { name: 'library' as const, icon: 'stack', iconFill: 'stackFill', label: t.library },
   ];
@@ -163,7 +164,7 @@ export default function App() {
         <div className="tabrow">
           <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label="Main">
             <span className="tab-lens" aria-hidden="true"
-              style={{ transform: `translateX(${(lang === 'ar' ? -1 : 1) * activeTab * 100}%)` }} />
+              style={{ transform: `translateX(${(isRtlLang(lang) ? -1 : 1) * activeTab * 100}%)` }} />
             {tabs.map((x, i) => (
               <button key={x.name} aria-current={i === activeTab && !searching ? 'page' : undefined}
                 className={`tab ${i === activeTab ? 'active' : ''} ${i === activeTab ? 'tab-current' : ''}`}
@@ -198,7 +199,7 @@ export default function App() {
         </div>
       </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
-      {!profile && <Onboarding t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
+      {!profile && <AuthGate t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
     </div>
   );
@@ -282,44 +283,6 @@ function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
 // full streams; see engine/global.ts. No hardcoded/Bollywood defaults.
 
 
-/* ---------- First-run onboarding ---------- */
-function Onboarding({ t, lang, setLang, onDone }: { t: Strings; lang: Lang; setLang: (l: Lang) => void; onDone: (p: Profile) => void }) {
-  const [name, setName] = useState('');
-  const [country, setCountry] = useState(() => guessCountry());
-  const [filter, setFilter] = useState('');
-  const list = COUNTRIES.filter((c) => !filter ||
-    c.en.toLowerCase().includes(filter.toLowerCase()) || c.ar.includes(filter));
-  return <div className="onboard" role="dialog" aria-modal="true" aria-label={t.welcome}>
-    <div className="onboard-card">
-      <div className="onboard-mark" aria-hidden="true">MJ</div>
-      <h1>{t.welcome}</h1>
-      <p className="onboard-sub">{t.welcomeSub}</p>
-      <div className="segmented onboard-lang">
-        <button aria-pressed={lang === 'ar'} className={lang === 'ar' ? 'active' : ''} onClick={() => setLang('ar')}>العربية</button>
-        <button aria-pressed={lang === 'en'} className={lang === 'en' ? 'active' : ''} onClick={() => setLang('en')}>English</button>
-      </div>
-      <label className="onboard-label">{t.yourName}
-        <input className="onboard-input" value={name} maxLength={40} autoComplete="name"
-          placeholder={lang === 'ar' ? 'مثال: معاذ' : 'e.g. Mouade'}
-          onChange={(e) => setName(e.target.value)} /></label>
-      <label className="onboard-label">{t.country}
-        <input className="onboard-input" value={filter} placeholder={t.search}
-          onChange={(e) => setFilter(e.target.value)} aria-label={t.search} /></label>
-      <div className="onboard-countries" role="listbox" aria-label={t.country} ref={(el) => { el?.querySelector('.onboard-country.active')?.scrollIntoView({ block: 'center' }); }}>
-        {list.map((c) => (
-          <button key={c.code} role="option" aria-selected={country === c.code}
-            className={`onboard-country ${country === c.code ? 'active' : ''}`}
-            onClick={() => setCountry(c.code)}>
-            <span>{lang === 'ar' ? c.ar : c.en}</span>
-            {country === c.code && <Icon name="check" size={18} />}
-          </button>))}
-      </div>
-      <button className="btn btn-primary onboard-go" onClick={() => onDone({ name, country })}>{t.getStarted}</button>
-      <button className="onboard-skip" onClick={() => onDone({ name: '', country })}>{t.skip}</button>
-    </div>
-  </div>;
-}
-
 /* ---------- Listen Now ---------- */
 function ListenNow(ctx: Ctx) {
   const { t } = ctx;
@@ -350,7 +313,7 @@ function ListenNow(ctx: Ctx) {
   const hour = new Date().getHours();
   const greet = hour < 12 ? t.goodMorning : hour < 18 ? t.goodAfternoon : t.goodEvening;
   return <div className="page">
-    <PageHeader ctx={ctx} title={homeLabel(ctx.lang)} />
+    <PageHeader ctx={ctx} title={homeLabel(t)} />
     {ctx.profile?.name && <p className="greeting">{greet}, {ctx.profile.name}</p>}
     <Section title={t.topPicks} t={t}>
       {!hero && <div className="shelf"><div className="pick-card skeleton" aria-hidden="true" /></div>}
@@ -389,7 +352,7 @@ function Browse(ctx: Ctx) {
   const chart = useLive(() => countryChartTracks(country, 20), [country]);
   const albums = useLive(() => searchAlbums('new album 2026', 14), []);
   return <div className="page">
-    <PageHeader ctx={ctx} title={newLabel(ctx.lang)} />
+    <PageHeader ctx={ctx} title={newLabel(t)} />
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
     <Section title={t.genres} t={t}><div className="grid">
       {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{g}</button>)}
@@ -575,8 +538,6 @@ function Library(ctx: Ctx) {
     { icon: 'heart', label: t.favorites, go: () => ctx.go({ name: 'favorites' }) },
     { icon: 'download', label: t.downloads, go: () => ctx.go({ name: 'downloads' }) },
     { icon: 'clock', label: t.history, go: () => ctx.go({ name: 'history' }) },
-    { icon: 'import', label: t.importLib, go: () => ctx.go({ name: 'import' }) },
-    { icon: 'sliders', label: t.settings, go: () => ctx.go({ name: 'settings' }) },
   ];
   return <div className="page">
     <PageHeader ctx={ctx} title={t.library} />
@@ -592,6 +553,7 @@ function Library(ctx: Ctx) {
         <span className="row-main"><span className="row-title">{x.label}</span></span>
         <Icon name="chevR" size={16} className="rtl-flip dim" />
       </button>))}</div>
+    <button className="btn library-import-btn" onClick={() => ctx.go({ name: 'import' })}><Icon name="import" size={18} />{t.importLib}</button>
     <Section title={t.playlists} t={t}>
       <div className="shelf">
         <button className="card" onClick={() => setCreating(true)}>
@@ -1025,7 +987,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
   return <div className="page">
     <h1 className="large-title">{t.settings}</h1>
-    <h2 className="settings-heading">{t.profile}</h2>
+    <h2 className="settings-heading">{t.profileSection}</h2>
     <div className="settings-group">
       <Row label={t.yourName}><input className="settings-input" value={ctx.profile?.name || ''}
         maxLength={40} aria-label={t.yourName}
@@ -1038,9 +1000,16 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     </div>
     <AccountPanel lang={ctx.lang} name={ctx.profile?.name || ''} country={ctx.profile?.country || 'global'}
       onProfile={(name, country) => ctx.setProfile({ name, country })} />
+    <h2 className="settings-heading">{t.appearanceSection}</h2>
     <div className="settings-group">
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
-      <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
+      <Row label={t.language}><select className="settings-select" value={ctx.lang} aria-label={t.language}
+        onChange={(e) => ctx.setLang(e.target.value as Lang)}>
+        {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+      </select></Row>
+    </div>
+    <h2 className="settings-heading">{t.playbackSection}</h2>
+    <div className="settings-group">
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
       <Row label={t.lyricsSize}><span className="lyrics-size-setting">
         <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
@@ -1068,7 +1037,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       </div>}
       <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
     </div>
-    <h2 className="settings-heading">{t.backup}</h2>
+    <h2 className="settings-heading">{t.librarySection}</h2>
     <div className="settings-group"><div className="backup-row">
       <button type="button" className="btn" onClick={() => void exportBackup()}>
         <Icon name="backup" size={18} />{t.backupExport}</button>
@@ -1076,7 +1045,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         <input type="file" accept=".json" hidden
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBackup(f); }} /></label>
     </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
-    <h2 className="settings-heading">{t.legal}</h2>
+    <h2 className="settings-heading">{t.aboutSection}</h2>
     <div className="settings-group">
       <button type="button" className="settings-row settings-link"
         onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
