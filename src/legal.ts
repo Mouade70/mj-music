@@ -1,6 +1,6 @@
 // Terms of Use & Privacy Policy content (EN/AR). Written to match what the
 // code actually does — verified 2026-12-28: no analytics/tracking/ads code,
-// no MJ account system, library data in IndexedDB (Dexie) + localStorage,
+// optional Supabase account (only account+taste+library sync, RLS), library data in IndexedDB (Dexie) + localStorage,
 // downloads in IndexedDB/Cache storage on the device. If behaviour changes,
 // update this file in the same change.
 import type { Lang } from './i18n';
@@ -21,7 +21,7 @@ const en: Record<'terms' | 'privacy', LegalDoc> = {
     intro: 'MJ Music is a free, local-first music player. By using it you agree to these terms. They are written plainly, without fine-print tricks.',
     sections: [
       { h: 'What MJ Music is', body: [
-        'MJ Music searches and plays music through third-party sources and keeps your library — playlists, favorites, history and downloads — on your own device. There is no MJ Music account and no MJ Music server storing your library.',
+        'MJ Music searches and plays music through third-party sources and keeps your library — playlists, favorites, history and downloads — on your own device. An optional account (Supabase) can sync only your profile, taste and library; without it everything stays on your device.',
         'MJ Music does not host the music catalogue. Streams, artwork, metadata and lyrics come from the third-party services listed in the Privacy Policy, and they remain the property of their respective owners.',
       ] },
       { h: 'Your responsibility', body: [
@@ -44,11 +44,11 @@ const en: Record<'terms' | 'privacy', LegalDoc> = {
   privacy: {
     title: 'Privacy Policy',
     updated: `Last updated ${LEGAL_UPDATED}`,
-    intro: 'Short version: MJ Music has no account, no ads, no analytics and no tracking. Your library lives on your device. The only data that leaves your device is what a search, stream, lyrics lookup or import needs to send to the third-party service providing it.',
+    intro: 'Short version: MJ Music has no ads, no analytics and no tracking. Your library lives on your device; an optional Supabase account syncs only your profile, taste and library. The only data that leaves your device is what a search, stream, lyrics lookup or import needs to send to the third-party service providing it.',
     sections: [
       { h: 'Data stored on your device', body: [
         'Your playlists, favorite songs, listening history, search history signals used for recommendations, and downloaded songs are stored locally in your browser (IndexedDB). Preferences such as language, theme, audio quality, equalizer and your last TuneMyMusic destination are stored in localStorage.',
-        'This data never goes to an MJ Music server — there isn’t one for your library. Recommendations (“Made for You”, radio) are computed on your device from your local history.',
+        'This data stays on your device unless you create the optional Supabase account and sync, which stores only your profile (name, country, avatar), taste profile and library (playlists, favorites, history) under Row Level Security. Downloads never sync. Recommendations (“Made for You”, radio) are computed on your device from your local history.',
       ] },
       { h: 'What is sent to third parties, and when', body: [
         'Searching and playing: your search text and the track you play are sent to the music sources that answer the request — JioSaavn (through public API instances), Audius, and the iTunes and Deezer catalogues used to verify and enrich results. Streaming a song contacts the source hosting that stream, which will see your IP address like any website you visit.',
@@ -58,11 +58,11 @@ const en: Record<'terms' | 'privacy', LegalDoc> = {
         'Hosting and fonts: the app itself is hosted on Vercel, which processes standard web-server logs (such as IP address and browser type) to deliver the site. Fonts are loaded from Google Fonts, which receives your IP address when the font files are fetched.',
       ] },
       { h: 'What MJ Music does not do', body: [
-        'No account, no sign-up, no email collection. No advertising, no analytics, no tracking pixels, no fingerprinting, and no sale or sharing of personal data — MJ Music does not collect personal data to sell in the first place.',
+        'The account is optional; without it no email is collected. No advertising, no analytics, no tracking pixels, no fingerprinting, and no sale or sharing of personal data — MJ Music does not collect personal data to sell in the first place.',
         'Each third-party service above has its own privacy policy, which governs what it does with the requests it receives. MJ Music cannot control that.',
       ] },
       { h: 'Deleting your data', body: [
-        'Because everything is on your device, you delete it yourself: clear this site’s data in your browser settings (site data / cookies and storage) to erase your library, history and preferences, and delete downloaded songs from the Downloads screen or by clearing site data. There is no account to close and nothing to request from us.',
+        'Because everything is on your device, you delete it yourself: clear this site’s data in your browser settings (site data / cookies and storage) to erase your library, history and preferences, and delete downloaded songs from the Downloads screen or by clearing site data. If you created the optional account, sign out and ask the admin to delete it, or delete the user in Supabase.',
       ] },
       { h: 'Changes', body: [
         'If MJ Music’s data behaviour changes, this policy will be updated and the “last updated” date above will change with it.',

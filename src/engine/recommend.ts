@@ -10,6 +10,8 @@ import type { Track } from '../types';
 import { searchSongs, suggestions } from './saavn';
 import { rankTracks } from './rank';
 import { globalChartTracks } from './global';
+import { buildTasteVector, rankByTaste } from './taste';
+import { relatedArtists, lastfmSimilarTracks } from './related';
 
 export type { TasteEvent };
 
@@ -30,6 +32,8 @@ export interface TasteProfile {
 
 export interface MadeForYouSection {
   title: string;
+  /** Localisable explanation key: daily/discover/because/favorites/artist/chart */
+  reason?: string;
   /** Seed track title for "Because you listened to …" shelves. */
   seed?: string;
   tracks: Track[];
@@ -198,6 +202,24 @@ const CHART_SEEDS: { title: string; query: string }[] = [
   { title: 'Chart toppers', query: 'popular hits' },
 ];
 
+/** Weighted listening signals for the taste vector (same weights as buildTaste). */
+function weightedSignals(events: TasteEvent[], history: HistoryRow[], favorites: Fav[]) {
+  const now = Date.now();
+  const out: { track: Track; weight: number }[] = [];
+  for (const r of history) out.push({ track: r.track, weight: 2 * decay(r.at, now) });
+  for (const r of favorites) out.push({ track: r.track, weight: 6 * decay(r.at, now) });
+  for (const e of events) if (e.track) out.push({ track: e.track, weight: (EVENT_WEIGHT[e.kind] ?? 0) * decay(e.at, now) });
+  return out;
+}
+
+/** Candidate pool from collaborative graphs: related artists' top tracks. */
+async function relatedCandidates(topArtists: string[]): Promise<Track[]> {
+  const names = (await Promise.all(topArtists.slice(0, 2).map((a) => relatedArtists(a, 5)))).flat();
+  const uniq = [...new Set(names)].slice(0, 6);
+  const lists = await Promise.all(uniq.map((a) => artistTracks(a, 6)));
+  return interleave(lists);
+}
+
 /**
  * Build the Made for You shelves from local history/favorites/events.
  * Returns only non-empty shelves; [] when every source is unreachable.
@@ -228,6 +250,7 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
     return sections;
   }
 
+  const vector = buildTasteVector(weightedSignals(events, history, favorites));
   const recentTracks = history.map((r) => r.track);
   const favoriteTracks = favorites.map((r) => r.track);
   const topArtists = taste.artists.slice(0, 3).map((a) => a.name);
@@ -236,26 +259,45 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
   // --- Daily Mix: top artists + suggestion seeds + a few known favorites,
   //     shuffled deterministically per day. Mostly new, some familiar. ---
   const dailySeeds = [...favoriteTracks.slice(0, 2), ...recentTracks.slice(0, 2)];
-  const [dailyFromArtists, dailyFromSeeds] = await Promise.all([
+  const [dailyFromArtists, dailyFromSeeds, dailyFromRelated] = await Promise.all([
     Promise.all(topArtists.map((a) => artistTracks(a, 10))).then(interleave),
     seedSuggestions(dailySeeds, 15),
+    relatedCandidates(topArtists),
   ]);
-  const dailyNew = dedupeTracks(interleave([dailyFromArtists, dailyFromSeeds]), known);
+  const dailyPool = dedupeTracks(interleave([dailyFromArtists, dailyFromSeeds, dailyFromRelated]), known);
+  const dailyNew = rankByTaste(dailyPool, vector, SHELF_SIZE, { known }).map((x) => x.track);
   const dailyKnown = dayShuffle(favoriteTracks, 'known').slice(0, 4);
   const daily = dayShuffle(
     dedupeTracks([...dailyNew.slice(0, SHELF_SIZE - dailyKnown.length), ...dailyKnown], new Set()),
     topArtists.join('|') + (topLanguage || ''),
   ).slice(0, SHELF_SIZE);
-  if (daily.length) sections.push({ title: 'Daily Mix', tracks: daily });
+  if (daily.length) sections.push({ title: 'Daily Mix', reason: 'daily', tracks: daily });
+
+  // --- Discover Weekly: novelty-first, related-graph heavy, weekly-stable. ---
+  const discoverPool = dedupeTracks([...dailyFromRelated, ...dailyFromSeeds], known);
+  const discover = dayShuffle(
+    rankByTaste(discoverPool, vector, SHELF_SIZE, { known, noveltyBonus: 0.16, lambda: 0.6 }).map((x) => x.track),
+    'discover-' + new Date().toISOString().slice(0, 4) + '-w' + Math.floor(Date.now() / 604_800_000),
+  ).slice(0, SHELF_SIZE);
+  if (discover.length >= 6) sections.push({ title: 'Discover Weekly', reason: 'discover', tracks: discover });
 
   // --- Because you listened to X: newest Saavn track in history. ---
   const becauseSeed =
     recentTracks.find((t) => t.source === 'saavn') || favoriteTracks.find((t) => t.source === 'saavn');
   if (becauseSeed) {
-    const tracks = dedupeTracks(await seedSuggestions([becauseSeed], 24), known).slice(0, SHELF_SIZE);
+    const [sugg, lfSeeds] = await Promise.all([
+      seedSuggestions([becauseSeed], 24),
+      lastfmSimilarTracks(becauseSeed.artist.split(',')[0], becauseSeed.title, 8),
+    ]);
+    const lfTracks = lfSeeds.length
+      ? interleave(await Promise.all(lfSeeds.slice(0, 4).map((q) => safe(searchSongs(q, 3), [] as Track[]))))
+      : [];
+    const tracks = rankByTaste(dedupeTracks([...lfTracks, ...sugg], known), vector, SHELF_SIZE, { known })
+      .map((x) => x.track);
     if (tracks.length) {
       sections.push({
         title: `Because you listened to ${becauseSeed.title}`,
+        reason: 'because',
         seed: becauseSeed.title,
         tracks,
       });
@@ -269,10 +311,10 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
       topArtists[0] ? artistTracks(topArtists[0], 10) : Promise.resolve([] as Track[]),
     ]);
     const tracks = dedupeTracks(interleave([fromSeeds, fromArtists]), known).slice(0, SHELF_SIZE);
-    if (tracks.length) sections.push({ title: 'More like your favorites', tracks });
+    if (tracks.length) sections.push({ title: 'More like your favorites', reason: 'favorites', tracks });
   } else if (topArtists.length > 1) {
     const tracks = dedupeTracks(await artistTracks(topArtists[1], 16), known).slice(0, SHELF_SIZE);
-    if (tracks.length) sections.push({ title: `More from ${topArtists[1]}`, tracks });
+    if (tracks.length) sections.push({ title: `More from ${topArtists[1]}`, reason: 'artist', tracks });
   }
 
   // Thin history can leave one shelf; top up with a chart shelf.

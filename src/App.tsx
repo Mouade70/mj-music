@@ -22,6 +22,8 @@ import { BrandIcon, type ServiceId } from './brands';
 import { Spinner, LottieView } from './components/anim';
 import { TuneMyMusicWizard } from './components/Wizard';
 import { LegalPage, LegalLinks } from './components/Legal';
+import { AccountPanel } from './components/Account';
+import { captureOAuthRedirect, fetchAppConfig } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -46,7 +48,7 @@ type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
 const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
-const SHELF_AR: Record<string, string> = { 'Trending now': 'رائج الآن', 'Popular right now': 'الأكثر شعبية الآن', 'Chart toppers': 'متصدرو القوائم', 'Daily Mix': 'مزيج يومي', 'More like your favorites': 'يشبه مفضلاتك' };
+const SHELF_AR: Record<string, string> = { 'Trending now': 'رائج الآن', 'Popular right now': 'الأكثر شعبية الآن', 'Chart toppers': 'متصدرو القوائم', 'Daily Mix': 'مزيج يومي', 'More like your favorites': 'يشبه مفضلاتك', 'Discover Weekly': 'اكتشاف الأسبوع' };
 const shelfTitle = (title: string, lang: Lang) => (lang === 'ar' ? SHELF_AR[title] || title : title);
 
 
@@ -62,6 +64,11 @@ export default function App() {
   const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
+  const [announcement, setAnnouncement] = useState('');
+  useEffect(() => {
+    captureOAuthRedirect();
+    void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
+  }, []);
   const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
   const t = T[lang];
   const current = useCurrent();
@@ -132,6 +139,7 @@ export default function App() {
         </nav>
       </aside>
       <main className="main" id="main-content" tabIndex={-1}>
+        {announcement && <p className="announcement" role="status">{announcement}</p>}
         {!isTab && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
         {route.name === 'listen' && <ListenNow {...ctx} />}
         {route.name === 'browse' && <Browse {...ctx} />}
@@ -1028,6 +1036,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{ctx.lang === 'ar' ? c.ar : c.en}</option>)}
       </select></Row>
     </div>
+    <AccountPanel lang={ctx.lang} name={ctx.profile?.name || ''} country={ctx.profile?.country || 'global'}
+      onProfile={(name, country) => ctx.setProfile({ name, country })} />
     <div className="settings-group">
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
