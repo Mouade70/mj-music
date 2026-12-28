@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
 import { T, type Lang, type Strings } from './i18n';
@@ -730,19 +730,55 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const data = useLive(() => getArtist(ctx.id), [ctx.id]);
   const play = usePlayer((s) => s.playTracks);
+  const [starred, setStarred] = useState(() => {
+    try { return (JSON.parse(localStorage.getItem('mj-fav-artists') || '[]') as string[]).includes(ctx.id); }
+    catch { return false; }
+  });
   if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const { artist, topSongs, topAlbums, singles, similar } = data.data;
+  const latest = topAlbums[0] || singles[0];
+  const toggleStar = () => {
+    let list: string[] = [];
+    try { list = JSON.parse(localStorage.getItem('mj-fav-artists') || '[]'); } catch { /* fresh */ }
+    list = starred ? list.filter((x) => x !== ctx.id) : [...list, ctx.id];
+    localStorage.setItem('mj-fav-artists', JSON.stringify(list));
+    setStarred(!starred);
+  };
+  const shareArtist = async () => {
+    const d = { title: artist.name, text: artist.name, url: location.href };
+    try { if (navigator.share) await navigator.share(d); else await navigator.clipboard.writeText(location.href); } catch { /* dismissed */ }
+  };
   return <div className="page artist-page">
     <Cover src={artist.cover} alt="" className="artist-bg" />
+    <div className="artist-chrome">
+      <span className="artist-chrome-spacer" />
+      <div className="artist-chrome-pill">
+        <button aria-label={t.share} onClick={() => void shareArtist()}><Icon name="share" size={19} /></button>
+        <span className="artist-chrome-sep" aria-hidden="true" />
+        <button aria-label={t.more} onClick={() => topSongs[0] && ctx.openMenu(topSongs[0])}><Icon name="dots" size={20} /></button>
+      </div>
+    </div>
     <div className="artist-hero">
       {artist.followers ? <p className="artist-chip">{artist.followers.toLocaleString()} {t.followers}</p> : null}
       <h1 className="artist-name">{artist.name}</h1>
       <div className="artist-controls">
-        <button className="artist-side" aria-label={t.shufflePlay} onClick={() => play(topSongs, 0, true)}><Icon name="shuffle" size={20} /></button>
+        <button className="artist-side" aria-label={t.artistInfo}
+          onClick={() => document.getElementById('artist-latest')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+          <Icon name="info" size={21} /></button>
         <button className="artist-play" aria-label={t.play} onClick={() => play(topSongs)}><Icon name="play" size={26} /></button>
-        <button className="artist-side" aria-label={t.favorites} onClick={() => ctx.go({ name: 'favorites' })}><Icon name="heart" size={20} /></button>
+        <button className={`artist-side ${starred ? 'starred' : ''}`} aria-label={t.favorite} aria-pressed={starred}
+          onClick={toggleStar}><Icon name="star" size={21} /></button>
       </div>
     </div>
+    {latest && <button id="artist-latest" className="artist-latest" onClick={() => ctx.go({ name: 'album', id: latest.id })}>
+      <Cover src={latest.cover} alt="" className="artist-latest-art" />
+      <span className="artist-latest-meta">
+        <span className="artist-latest-kicker">{t.latestRelease}{latest.year ? ` · ${latest.year}` : ''}</span>
+        <span className="artist-latest-title">{latest.name}</span>
+        <span className="artist-latest-sub">{latest.artist}</span>
+      </span>
+      <span className="artist-latest-plus" aria-hidden="true"><Icon name="plus" size={20} /></span>
+    </button>}
     <Section title={t.topSongs} t={t}><Rows tracks={topSongs.slice(0, 10)} ctx={ctx} numbered /></Section>
     {topAlbums.length > 0 && <Section title={t.discography} t={t}><AlbumShelf albums={topAlbums} ctx={ctx} /></Section>}
     {singles.length > 0 && <Section title={t.singles} t={t}><AlbumShelf albums={singles} ctx={ctx} /></Section>}
@@ -970,9 +1006,71 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
   </GlassSurface>;
 }
 
+
+/* Lyrics clock isolated from Now Playing: rAF updates only the singing
+   word's --wp via DOM (no React re-render per frame — that was the
+   glitch/black-flash cause), and active-line state changes once per line.
+   Lines are memoised; distance styling is opacity/transform only. */
+const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
+  lines: LyricLine[] | null | undefined; t: Strings; seek: (s: number) => void; scale: number;
+}) {
+  const [active, setActive] = useState(-1);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const activeRef = useRef(-1);
+  useEffect(() => { activeRef.current = -1; setActive(-1); }, [lines]);
+  useEffect(() => {
+    if (!lines?.length) return;
+    let raf = 0; let last = 0;
+    const tick = (ts: number) => {
+      raf = requestAnimationFrame(tick);
+      if (ts - last < 33) return; // ~30fps is plenty for a word sweep
+      last = ts;
+      const pos = audio.currentTime;
+      let lo = 0, hi = lines.length - 1, idx = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1;
+        if (lines[mid].time >= 0 && pos >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
+      if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); return; }
+      const words = idx >= 0 ? lines[idx].words : undefined;
+      if (words?.length) words.forEach((w, j) => {
+        const el = wordRefs.current[j]; if (!el) return;
+        const wp = Math.min(1, Math.max(0, (pos - w.start) / Math.max(0.12, w.end - w.start)));
+        el.style.setProperty('--wp', `${wp * 100}%`);
+        el.classList.toggle('sung', pos >= w.end);
+        el.classList.toggle('singing', pos >= w.start && pos < w.end);
+      });
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [lines]);
+  useEffect(() => {
+    if (active < 0) return;
+    boxRef.current?.querySelector('.lyric-line.active')
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [active]);
+  if (lines === undefined) return <div className="lyrics" role="status">
+    <p className="lyrics-loading"><Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p></div>;
+  if (!lines?.length) return <div className="lyrics"><p className="lyric-line active">{t.noLyrics}</p></div>;
+  return <div className="lyrics" ref={boxRef} style={{ '--lyric-scale': scale } as React.CSSProperties}>
+    {lines.map((l, i) => (
+      <button type="button" key={i} dir="auto"
+        className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} ${active >= 0 ? `dist-${Math.min(3, Math.abs(i - active))}` : ''}`}
+        aria-current={i === active ? 'true' : undefined}
+        onClick={() => l.time >= 0 && seek(l.time)}>
+        {i === active && l.words?.length
+          ? l.words.map((w, j) => (
+              <span key={j} ref={(el) => { wordRefs.current[j] = el; }}
+                className={`lyric-word ${w.background ? 'bg' : ''}`}>
+                {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>))
+          : (l.text || '♪')}
+      </button>
+    ))}
+  </div>;
+});
+
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
   const current = useCurrent();
-  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo } = usePlayer();
+  const { playing, position, duration, shuffle, repeat, quality, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo } = usePlayer();
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
@@ -981,6 +1079,14 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [layout, setLayoutState] = useState<PlayerLayout>(getLayout());
   const [npAccent, setNpAccent] = useState<string | null>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
+  const [volume, setVolume] = useState(() => {
+    const v = Number(localStorage.getItem('mj-volume')); return v > 0 && v <= 1 ? v : 1;
+  });
+  useEffect(() => { audio.volume = volume; localStorage.setItem('mj-volume', String(volume)); }, [volume]);
+  const [lyricScale, setLyricScale] = useState(() => {
+    const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
+  });
+  useEffect(() => { localStorage.setItem('mj-lyrics-size', String(lyricScale)); }, [lyricScale]);
   useEffect(() => {
     const on = (e: Event) => setLayoutState((e as CustomEvent<PlayerLayout>).detail);
     window.addEventListener('mj-layout', on);
@@ -991,16 +1097,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     void accentFromCover(current?.cover).then((c) => { if (alive) setNpAccent(c); });
     return () => { alive = false; };
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Smooth clock for word-by-word sweep (timeupdate alone is ~4Hz).
-  const [nowPos, setNowPos] = useState(position);
-  useEffect(() => {
-    if (view !== 'lyrics') { setNowPos(position); return; }
-    let raf = 0;
-    const tick = () => { setNowPos(audio.currentTime); raf = requestAnimationFrame(tick); };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [view, position]);
-  const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const meta = document.querySelector('meta[name=theme-color]');
     const prev = meta?.getAttribute('content');
@@ -1019,17 +1115,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     void db.favorites.get(id).then((f) => { if (alive) setFav(!!f); });
     return () => { alive = false; };
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const activeLine = useMemo(() => {
-    if (!lines) return -1;
-    let idx = -1;
-    lines.forEach((l, i) => { if (l.time >= 0 && nowPos >= l.time) idx = i; });
-    return idx;
-  }, [lines, nowPos]);
-  useEffect(() => {
-    if (view !== 'lyrics') return;
-    lyricRef.current?.querySelector('.lyric-line.active')
-      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [activeLine, view]);
   if (!current) return null;
   const toggleFav = async () => {
     if (fav) { await db.favorites.delete(current.id); setFav(false); }
@@ -1054,31 +1139,27 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     <div className="np-bg" style={{ backgroundImage: current.cover ? `url(${current.cover})` : undefined }} />
     <div className="np-inner">
       <div className="np-top">
-        <button className="icon-btn" onClick={close} aria-label={t.close}><Icon name="chevD" size={26} /></button>
+        {view === 'lyrics'
+          ? <button className="np-top-track" onClick={() => setView('art')} aria-label={current.title}>
+              <Cover src={current.cover} alt="" className="np-top-art" />
+              <span className="np-top-meta">
+                <span className="np-top-title" dir="auto">{current.title}</span>
+                <span className="np-top-artist" dir="auto">{current.artist}</span>
+              </span>
+            </button>
+          : <button className="icon-btn" onClick={close} aria-label={t.close}><Icon name="chevD" size={26} /></button>}
         <button className="icon-btn" onClick={() => openMenu(current)} aria-label={t.more}><Icon name="dots" size={24} /></button>
       </div>
       {view === 'art' && <Cover key={current.id} src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
-      {view === 'lyrics' && <div className="lyrics" ref={lyricRef}>
-        {lines === undefined
-          ? <p className="lyrics-loading" role="status">
-              <Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p>
-          : lines && lines.length ? lines.map((l, i) => (
-            <button type="button" key={i} dir="auto"
-              className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === activeLine ? 'active' : ''} ${activeLine >= 0 && i < activeLine ? 'past' : ''} ${activeLine >= 0 ? `dist-${Math.min(3, Math.abs(i - activeLine))}` : ''}`}
-              aria-current={i === activeLine ? 'true' : undefined}
-              onClick={() => l.time >= 0 && seek(l.time)}>
-              {i === activeLine && l.words?.length
-                ? l.words.map((w, j) => {
-                    const wp = Math.min(1, Math.max(0,
-                      (nowPos - w.start) / Math.max(0.05, w.end - w.start)));
-                    return <span key={j}
-                      className={`lyric-word ${w.background ? 'bg' : ''} ${nowPos >= w.end ? 'sung' : nowPos >= w.start ? 'singing' : ''}`}
-                      style={{ '--wp': `${wp * 100}%` } as React.CSSProperties}>
-                      {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>;
-                  })
-                : (l.text || '♪')}
-            </button>
-          )) : <p className="lyric-line active">{t.noLyrics}</p>}
+      {view === 'lyrics' && <div className="lyrics-wrap">
+        <LyricsView lines={lines} t={t} seek={seek} scale={lyricScale} />
+        <div className="lyric-size" dir="ltr">
+          <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
+            aria-label={t.lyricsSize}
+            style={{ '--fill': `${((lyricScale - 0.8) / 0.55) * 100}%` } as React.CSSProperties}
+            onChange={(e) => setLyricScale(Number(e.target.value))} />
+          <span className="lyric-size-icon" aria-hidden="true"><Icon name="textSize" size={20} /></span>
+        </div>
       </div>}
       {view === 'queue' && <div className="queue-list">
         <h3>{t.queue}</h3>
@@ -1094,14 +1175,14 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
             <span className="row-end">{fmtTime(tr.duration)}</span>
           </div>))}
       </div>}
-      <div className="np-meta">
+      {view !== 'lyrics' && <div className="np-meta">
         <div className="np-meta-text"><h2 className="np-title" dir="auto">{current.title}</h2>
           <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
             <span dir="auto">{current.artist}</span></button></div>
         <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()}
           aria-label={t.favorite} aria-pressed={fav}>
           <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
-      </div>
+      </div>}
       <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
         <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
           style={{ '--pct': `${duration ? Math.min(100, (position / duration) * 100) : 0}%` } as React.CSSProperties}
@@ -1110,6 +1191,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
         <div className="scrub-times" dir="ltr">
           <span className="scrub-elapsed">{fmtTime(position)}</span>
+          <span className="np-badge">{view === 'lyrics' ? t.sing : `MJ · ${quality}`}</span>
           <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
         </div>
       </div>
@@ -1119,27 +1201,29 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
         <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
       </div>
-      <GlassSurface variant="dark" className="np-actions" contentClassName="np-actions-content">
-        <button className={`np-action ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics} title={t.lyrics} aria-pressed={view === 'lyrics'}
-          onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
-          <Icon name="lyrics" size={22} /><span>{t.lyrics}</span></button>
-        <button className={`np-action ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle} title={t.shuffle} aria-pressed={shuffle}
-          onClick={() => setShuffle(!shuffle)}>
-          <Icon name="shuffle" size={20} /><span>{t.shuffle}</span></button>
-        <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
-          <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
-          <span>{t.repeat}</span></button>
-        <button className={`np-action ${layout === 'expressive' ? 'accent' : ''}`}
-          aria-label={`${t.layout}: ${layout === 'expressive' ? t.layoutExpressive : t.layoutApple}`}
-          title={t.layout} aria-pressed={layout === 'expressive'}
-          onClick={() => { const v = layout === 'expressive' ? 'apple' : 'expressive'; setLayoutState(v); setLayoutPref(v); }}>
-          <Icon name="layout" size={20} /><span>{t.layout}</span></button>
-        <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
-          <Icon name="share" size={20} /><span>{t.share}</span></button>
-        <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue} aria-pressed={view === 'queue'}
-          onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
-          <Icon name="queue" size={22} /><span>{t.queueShort}</span></button>
-      </GlassSurface>
+      <div className="np-volume" dir="ltr">
+        <Icon name="volume" size={15} />
+        <input type="range" min={0} max={1} step={0.01} value={volume} aria-label={t.volume}
+          style={{ '--pct': `${volume * 100}%` } as React.CSSProperties}
+          onChange={(e) => setVolume(Number(e.target.value))} />
+        <Icon name="volume" size={19} />
+      </div>
+      <div className="np-bottom">
+        <button className={`np-bottom-btn ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics}
+          aria-pressed={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
+          <Icon name="lyrics" size={24} /></button>
+        <button className={`np-bottom-btn ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle}
+          aria-pressed={shuffle} onClick={() => setShuffle(!shuffle)}>
+          <Icon name="shuffle" size={21} /></button>
+        <button className="np-bottom-btn" aria-label={t.share} onClick={() => void share()}>
+          <Icon name="airplay" size={24} /></button>
+        <button className={`np-bottom-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat}
+          aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
+          <span className="np-action-icon"><Icon name="repeat" size={21} />{repeat === 'one' && <span className="repeat-one">1</span>}</span></button>
+        <button className={`np-bottom-btn ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue}
+          aria-pressed={view === 'queue'} onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
+          <Icon name="queue" size={24} /></button>
+      </div>
     </div>
   </div>;
 }

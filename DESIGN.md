@@ -239,3 +239,22 @@ family), custom 5-band EQ, library backup/restore. Gestures: swipe
 down on Now Playing closes, swipe artwork left/right = next/prev.
 Motion: spring artwork/page/sheet/mini entrances, press scale .96,
 `content-visibility` rows, shelf momentum; reduced-motion respected.
+
+## Reference exact screens + lyrics performance (2026-12-28)
+
+Measured from Mouade's 3 images (390pt): Sing lyrics = 44 art + title
+top-start, active line 34 bold / others 30 at distance opacity, vertical
+54×172 glass capsule at trailing edge (MJ: lyrics-size slider, karaoke
+stays removed), scrub with centred "Sing" badge, volume row, 5-icon
+bottom row. Now Playing = full-bleed hero artwork (360, aspect .94,
+radius 14), title/artist + glass heart, scrub with centred
+"MJ · {quality}" badge (never Dolby branding), transport, volume,
+bottom icons (lyrics/shuffle/AirPlay-share/repeat/queue). Artist =
+glass share+more pill top-trailing, followers chip, centred 30 name,
+info/star 44 glass circles around white 58 play, latest-release glass
+card (64 art, kicker, 2-line title, plus), Top Songs glass rows.
+Lyrics perf: clock isolated in memoised LyricsView, rAF ~30fps updates
+only the singing word's `--wp` in DOM, active-line state once per line,
+opacity-only distance styling (no blur filters), backdrop blur 48 and
+static while lyrics open, balanced sqrt word weights with capped sung
+span so repeated words highlight evenly.

@@ -2126,3 +2126,129 @@ button{transition:transform .15s var(--ease)}
   .np.playing .np-bg,.np-art,.page,.sheet,.mini{animation:none}
   button{transition:none}
 }
+
+/* ============================================================
+   Reference exact layer (2026-12-28, Mouade 3 images, copy_any_ui
+   + REA measured at 390pt) + lyrics performance fix.
+   1) Sing lyrics: small art+title top, 34pt word lyrics, vertical
+      size capsule at trailing edge. 2) NP full-bleed hero artwork,
+      MJ quality badge, volume, 5-icon bottom row. 3) Artist iOS27
+      glass over artwork, latest-release glass card.
+   Perf: no per-frame React render (LyricsView DOM sweep), lyric
+   lines opacity/transform only (blur filters removed — they plus
+   blur(72px) animated backdrop caused glitch/black flash on
+   Android GPUs), backdrop blur 72->48 and static in lyrics view.
+   ============================================================ */
+.np-bg{filter:blur(48px) saturate(92%) brightness(.5);will-change:auto;
+  contain:paint}
+.np:has(.lyrics-wrap) .np-bg{animation:none}
+.np-art{width:min(100%,360px,48dvh);aspect-ratio:.94;margin-top:16px;
+  border-radius:14px}
+.np-expressive .np-art{aspect-ratio:1}
+.np-top-track{display:flex;align-items:center;gap:10px;min-width:0;
+  text-align:start;color:#fff;border-radius:12px;padding:2px}
+.np-top-art{width:44px;height:44px;border-radius:8px;object-fit:cover;
+  flex-shrink:0;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.np-top-meta{display:flex;flex-direction:column;min-width:0}
+.np-top-title{font-size:15px;font-weight:650;line-height:19px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.np-top-artist{font-size:13px;line-height:17px;color:rgba(255,255,255,.72);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lyrics-wrap{position:relative;flex:1;min-height:0;display:flex}
+.lyrics{padding:26px 74px 18dvh 2px;contain:layout style}
+[dir="rtl"] .lyrics{padding:26px 2px 18dvh 74px}
+.lyric-line{font-size:calc(30px * var(--lyric-scale,1));line-height:1.28;
+  padding-block:10px;opacity:.34;filter:none;transform:none;
+  transition:opacity .4s var(--ease),color .4s var(--ease)}
+.lyric-line.dist-1{opacity:.58;filter:none}
+.lyric-line.dist-2{opacity:.42;filter:none}
+.lyric-line.dist-3{opacity:.30;filter:none}
+.lyric-line.past{opacity:.62;color:#fff}
+.lyric-line.active{font-size:calc(34px * var(--lyric-scale,1));opacity:1;
+  transform:none;text-shadow:none}
+.lyric-line.plain{font-size:calc(24px * var(--lyric-scale,1));opacity:.9}
+.lyric-size{position:absolute;inset-inline-end:0;top:34%;width:54px;
+  height:172px;border-radius:28px;overflow:hidden;
+  background:rgba(255,255,255,.16);
+  -webkit-backdrop-filter:blur(18px) saturate(170%);
+  backdrop-filter:blur(18px) saturate(170%);
+  border:.5px solid rgba(255,255,255,.28);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 14px 34px rgba(0,0,0,.35)}
+.lyric-size input[type="range"]{appearance:none;-webkit-appearance:none;
+  writing-mode:vertical-lr;direction:rtl;width:54px;height:172px;margin:0;
+  background:linear-gradient(to top,#fff var(--fill,36%),
+    rgba(250,45,72,.55) var(--fill,36%));cursor:pointer}
+.lyric-size input[type="range"]::-webkit-slider-thumb{appearance:none;
+  -webkit-appearance:none;width:44px;height:44px;border-radius:50%;
+  background:transparent;border:0}
+.lyric-size input[type="range"]::-moz-range-thumb{width:44px;height:44px;
+  border-radius:50%;background:transparent;border:0}
+.lyric-size-icon{position:absolute;inset-inline:0;bottom:12px;
+  display:grid;place-items:center;color:#FA2D48;pointer-events:none}
+.scrub-times{display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+.scrub-remaining{text-align:end}
+.np-badge{font-size:12px;font-weight:650;letter-spacing:.02em;
+  color:rgba(255,255,255,.68);white-space:nowrap}
+.np-volume{display:flex;align-items:center;gap:10px;margin-top:12px;
+  color:rgba(255,255,255,.72)}
+.np-volume input[type="range"]{flex:1;appearance:none;-webkit-appearance:none;
+  height:32px;background:linear-gradient(to right,rgba(255,255,255,.85) var(--pct,100%),
+    rgba(255,255,255,.30) var(--pct,100%)) center/100% 4px no-repeat;cursor:pointer}
+.np-volume input[type="range"]::-webkit-slider-thumb{appearance:none;
+  -webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff}
+.np-volume input[type="range"]::-moz-range-thumb{width:14px;height:14px;
+  border-radius:50%;background:#fff;border:0}
+.np-bottom{display:flex;align-items:center;justify-content:space-between;
+  padding:12px 20px 0}
+.np-bottom-btn{position:relative;width:48px;height:48px;display:grid;
+  place-items:center;border-radius:50%;color:rgba(255,255,255,.78);
+  transition:color .18s var(--ease),transform .15s var(--ease)}
+.np-bottom-btn:hover{color:#fff}
+.np-bottom-btn:active{transform:scale(.92)}
+.np-bottom-btn.accent{color:#fff}
+.np-bottom-btn.accent::after{content:"";position:absolute;bottom:4px;
+  left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;
+  background:var(--accent-bright)}
+/* Artist iOS27 chrome + latest glass card */
+.artist-chrome{display:flex;align-items:center;justify-content:space-between;
+  padding-top:6px}
+.artist-chrome-pill{display:flex;align-items:center;gap:2px;height:44px;
+  padding:0 8px;border-radius:999px;color:#fff;
+  background:rgba(255,255,255,.16);
+  -webkit-backdrop-filter:blur(18px) saturate(180%);
+  backdrop-filter:blur(18px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.28);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32)}
+.artist-chrome-pill button{width:40px;height:40px;display:grid;place-items:center;
+  border-radius:50%;color:#fff}
+.artist-chrome-pill button:active{transform:scale(.92)}
+.artist-chrome-sep{width:.5px;height:20px;background:rgba(255,255,255,.35)}
+.artist-bg{filter:blur(10px) saturate(135%) brightness(.78)}
+.artist-hero{padding-top:16dvh}
+.artist-side.starred{color:#FFD60A}
+.artist-latest{display:flex;align-items:center;gap:14px;width:100%;
+  text-align:start;margin-top:26px;padding:14px;border-radius:20px;color:#fff;
+  background:rgba(255,255,255,.12);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);
+  backdrop-filter:blur(24px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.22);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 16px 38px rgba(0,0,0,.30);
+  transition:transform .15s var(--ease)}
+.artist-latest:active{transform:scale(.985)}
+.artist-latest-art{width:64px;height:64px;border-radius:10px;object-fit:cover;
+  flex-shrink:0}
+.artist-latest-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.artist-latest-kicker{font-size:11.5px;font-weight:700;letter-spacing:.06em;
+  text-transform:uppercase;color:rgba(255,255,255,.66)}
+.artist-latest-title{font-size:16px;font-weight:650;line-height:21px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.artist-latest-sub{font-size:13.5px;color:rgba(255,255,255,.7);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artist-latest-plus{flex-shrink:0;width:40px;height:40px;display:grid;
+  place-items:center;color:rgba(255,255,255,.9)}
+@media (prefers-reduced-transparency:reduce){
+  .lyric-size,.artist-chrome-pill,.artist-latest{
+    background:rgba(28,28,30,.92);backdrop-filter:none;-webkit-backdrop-filter:none}
+}
+.lyric-line{color:#fff}
+.lyric-line.active{color:#fff;opacity:1}

@@ -57,7 +57,7 @@ export const T = {
     wizOpen: 'Open TuneMyMusic', wizNext: 'Next', wizBack: 'Back', wizDone: 'Done',
     wizPastePh: 'Paste TuneMyMusic share link', wizImport: 'Import into MJ',
     wizSuccess: 'Your playlist is in MJ Music', wizViewLibrary: 'View in Library',
-    wizStepOf: 'Step',
+    wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', sing: 'Sing', artistInfo: 'Artist info',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -116,7 +116,7 @@ export const T = {
     wizOpen: 'افتح TuneMyMusic', wizNext: 'التالي', wizBack: 'رجوع', wizDone: 'تم',
     wizPastePh: 'الصق رابط مشاركة TuneMyMusic', wizImport: 'استورد إلى MJ',
     wizSuccess: 'قائمتك صارت في MJ Music', wizViewLibrary: 'اعرضها في المكتبة',
-    wizStepOf: 'خطوة',
+    wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', sing: 'غنِّ', artistInfo: 'معلومات الفنان',
   },
 } as const;
 export type Strings = { [K in keyof typeof T.en]: string };

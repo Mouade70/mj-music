@@ -76,12 +76,15 @@ test('lyrics parser sanity (synced + plain)', () => {
   assert.equal(parseLyrics(null), null);
 });
 
-test('word-by-word: estimated timings fill the line span in order', () => {
+test('word-by-word: estimated timings balanced, capped sung span', () => {
   const lines = parseLyrics('[00:10.00] Only love never hesitates\n[00:14.00] next line here');
   const w = lines[0].words;
   assert.equal(w.length, 4);
   assert.equal(w[0].start, 10);
-  assert.equal(w[3].end, 14);
+  assert.ok(w[3].end < 14 && w[3].end > 12); // gap holds last word, no slow stretch
+  const rep = parseLyrics('[00:10.00] love love love love\n[00:14.00] next')[0].words;
+  const durs = rep.map((x) => x.end - x.start);
+  assert.ok(Math.max(...durs) - Math.min(...durs) < 1e-9); // same word, same duration
   assert.ok(w.every((x) => x.exact === false));
   for (let i = 1; i < w.length; i++) assert.ok(w[i].start >= w[i - 1].end - 1e-9);
 });

@@ -258,14 +258,18 @@ const WORD_TAG = /<(\d+):(\d+(?:\.\d+)?)>/g;
 export function estimateWords(text: string, start: number, end: number): LyricWord[] {
   const tokens = text.split(/\s+/).filter(Boolean);
   if (!tokens.length || end <= start) return [];
-  const weights = tokens.map((w) => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length) + 1);
+  // Balanced weights: sqrt keeps repeated words ("love love love") even —
+  // linear length made short words flash and long words crawl.
+  const weights = tokens.map((w) => 2 + Math.sqrt(Math.max(1, w.replace(/[^\p{L}\p{N}]/gu, '').length)));
   const total = weights.reduce((a, b) => a + b, 0);
-  const span = end - start;
+  // Cap the sung span (~0.62s/word max) so instrumental gaps hold the
+  // last word instead of stretching every word unnaturally slow.
+  const span = Math.min(end - start, Math.max(0.8, tokens.length * 0.62));
   let t = start;
   return tokens.map((w, i) => {
     const dur = (weights[i] / total) * span;
     const word: LyricWord = {
-      text: w, start: t, end: i === tokens.length - 1 ? end : t + dur,
+      text: w, start: t, end: i === tokens.length - 1 ? start + span : t + dur,
       exact: false, background: /^\(.*\)$/.test(w) || undefined,
     };
     t += dur;
@@ -287,7 +291,10 @@ function finishLines(lines: LyricLine[]): LyricLine[] {
     } else if (line.words?.length) {
       // Exact word starts: each word ends where the next begins.
       line.words.forEach((w, j) => {
-        w.end = line.words![j + 1]?.start ?? Math.max(line.end!, w.start + 0.3);
+        const nextStart = line.words![j + 1]?.start;
+        // Duplicate/zero-length exact tags caused divide-by-tiny glitches.
+        w.end = Math.max(w.start + 0.12,
+          nextStart != null && nextStart > w.start ? nextStart : Math.max(line.end!, w.start + 0.3));
       });
     }
   });
