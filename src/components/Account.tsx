@@ -113,8 +113,6 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         <button type="button" className="btn account-google" disabled={busy}
           onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
           {t.google}</button>
-        <button type="button" className="account-link" onClick={() => { saveSupabaseConfig(null); void refresh(); }}>
-          {t.removeCfg}</button>
       </>}
       {cfg && session && me && <>
         <div className="account-head">

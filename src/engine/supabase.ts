@@ -27,6 +27,13 @@ interface Session { accessToken: string; refreshToken: string; expiresAt: number
 const CFG_KEY = 'mj-supabase-config';
 const SESSION_KEY = 'mj-supabase-session';
 
+// MJ Music's own Supabase project (public publishable key — safe in client,
+// RLS protects every table; service_role is never shipped).
+export const DEFAULT_SUPABASE_CONFIG: SupabaseConfig = {
+  url: 'https://eahgoyorawuynpzlblhu.supabase.co',
+  anonKey: 'sb_publishable_rFO3PycJHQmKkZ_f7e9HeA_EeR-z14-',
+};
+
 export function loadSupabaseConfig(): SupabaseConfig | null {
   const envUrl = (import.meta as { env?: Record<string, string> }).env?.VITE_SUPABASE_URL;
   const envKey = (import.meta as { env?: Record<string, string> }).env?.VITE_SUPABASE_ANON_KEY;
@@ -34,8 +41,8 @@ export function loadSupabaseConfig(): SupabaseConfig | null {
   try {
     const raw = JSON.parse(localStorage.getItem(CFG_KEY) || 'null');
     if (raw?.url && raw?.anonKey) return { url: String(raw.url).replace(/\/$/, ''), anonKey: String(raw.anonKey) };
-  } catch { /* unconfigured */ }
-  return null;
+  } catch { /* fall through to default */ }
+  return DEFAULT_SUPABASE_CONFIG;
 }
 export function saveSupabaseConfig(cfg: SupabaseConfig | null) {
   if (cfg) localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
