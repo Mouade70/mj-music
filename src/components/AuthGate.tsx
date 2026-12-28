@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LogoMark } from './Logo';
 import { LANGUAGES, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, guessCountry, type Profile } from '../engine/profile';
 import {
-  isValidEmail, normalizeOtp, pullLibrary, sendEmailOtp, signIn,
-  signInWithGoogle, signUp, verifyEmailOtp,
+  currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
+  pullLibrary, sendEmailOtp, signIn, signInWithGoogle, signUp, verifyEmailOtp,
 } from '../engine/supabase';
 
 type Mode = 'signin' | 'signup' | 'confirm';
@@ -37,6 +37,23 @@ export function AuthGate({ t, lang, setLang, onDone }: {
     await pullLibrary().catch(() => false);
     onDone({ name, country });
   };
+  // OAuth return (or an existing session): never show the login form again.
+  const finished = useRef(false);
+  useEffect(() => {
+    const complete = async () => {
+      if (finished.current || !currentSession()) return;
+      finished.current = true;
+      const me = await fetchMyProfile().catch(() => null);
+      await pullLibrary().catch(() => false);
+      const emailName = (currentSession()?.email || '').split('@')[0];
+      onDone({ name: me?.name || emailName, country: me?.country || guessCountry() });
+    };
+    void complete();
+    const on = () => { void complete(); const err = lastAuthError(); if (err) setMsg(err); };
+    window.addEventListener('mj-account', on);
+    return () => window.removeEventListener('mj-account', on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setMsg('');
     try { await fn(); } catch (e) { setMsg(e instanceof Error ? e.message : 'error'); }
@@ -135,7 +152,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 
             <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
             <button className="auth-google" type="button" disabled={busy}
-              onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
+              onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
               <GoogleG /><span>{t.continueGoogle}</span>
             </button>
           </form>

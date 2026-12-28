@@ -99,8 +99,15 @@ export function AccountPanel({ lang, name, country, onProfile }: {
             {t.signUp}</button>
         </div>
         <button type="button" className="btn account-google" disabled={busy}
-          onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
+          onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
           {t.google}</button>
+      </>}
+      {session && !me && <>
+        <p className="account-note">{session.email || t.account}</p>
+        <div className="account-actions">
+          <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>{t.syncNow}</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => { await signOut(); return ''; })}>{t.signOut}</button>
+        </div>
       </>}
       {session && me && <>
         <div className="account-head">

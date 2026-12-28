@@ -25,7 +25,7 @@ import { TuneMyMusicWizard } from './components/Wizard';
 import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
-import { captureOAuthRedirect, fetchAppConfig } from './engine/supabase';
+import { captureOAuthRedirect, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -67,11 +67,22 @@ export default function App() {
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
   const [announcement, setAnnouncement] = useState('');
-  useEffect(() => {
-    captureOAuthRedirect();
-    void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
-  }, []);
   const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
+  useEffect(() => {
+    void (async () => {
+      await captureOAuthRedirect().catch(() => 'error');
+      // Signed in (e.g. just back from Google) but no local profile yet:
+      // create it from the account so the login gate closes.
+      if (currentSession() && !loadProfile()) {
+        const me = await fetchMyProfile().catch(() => null);
+        const emailName = (currentSession()?.email || '').split('@')[0];
+        setProfile({ name: me?.name || emailName, country: me?.country || 'dz' });
+        await pullLibrary().catch(() => false);
+      }
+    })();
+    void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const t = T[lang];
   const current = useCurrent();
   const error = usePlayer((s) => s.error);

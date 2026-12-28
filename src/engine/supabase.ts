@@ -15,6 +15,7 @@
 
 import { db } from '../db';
 import { buildTaste } from './recommend';
+import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
 
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
@@ -117,32 +118,77 @@ export async function signIn(email: string, password: string) {
   saveSession(sessionFrom(data));
   return 'signed-in' as const;
 }
-export function signInWithGoogle() {
+const VERIFIER_KEY = 'mj-oauth-verifier';
+const AUTH_ERROR_KEY = 'mj-auth-error';
+export const lastAuthError = () => { try { return sessionStorage.getItem(AUTH_ERROR_KEY) || ''; } catch { return ''; } };
+
+function base64Url(bytes: Uint8Array): string {
+  let bin = '';
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Google sign-in via PKCE: Supabase returns ?code=…, exchanged with the
+ *  verifier kept on this device. Falls back to implicit hash flow only if
+ *  WebCrypto is unavailable. */
+export async function signInWithGoogle(): Promise<void> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
+  try { sessionStorage.removeItem(AUTH_ERROR_KEY); } catch { /* ignore */ }
   const redirect = `${location.origin}${location.pathname}`;
-  location.href = `${cfg.url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirect)}`;
-}
-/** Pick up OAuth tokens from the redirect hash (#access_token=…). */
-export function captureOAuthRedirect(): boolean {
-  if (!location.hash.includes('access_token=')) return false;
-  const p = new URLSearchParams(location.hash.slice(1));
-  const accessToken = p.get('access_token') || '';
-  if (!accessToken) return false;
-  // Decode the JWT payload for sub/email (display only; RLS verifies server-side).
-  let userId = '', email = '';
+  const params = new URLSearchParams({ provider: 'google', redirect_to: redirect });
   try {
-    const payload = JSON.parse(atob(accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    userId = payload.sub || ''; email = payload.email || '';
-  } catch { /* server will reject a bad token anyway */ }
-  saveSession({
-    accessToken,
-    refreshToken: p.get('refresh_token') || '',
-    expiresAt: Date.now() + Number(p.get('expires_in') || 3600) * 1000,
-    userId, email,
-  });
-  history.replaceState(null, '', location.pathname + location.search);
-  return true;
+    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    localStorage.setItem(VERIFIER_KEY, verifier);
+    params.set('code_challenge', base64Url(new Uint8Array(digest)));
+    params.set('code_challenge_method', 's256');
+  } catch { /* implicit fallback: tokens arrive in the hash */ }
+  location.href = `${cfg.url}/auth/v1/authorize?${params.toString()}`;
+}
+
+export type OAuthResult = 'signed-in' | 'error' | 'none';
+
+/** Handle the OAuth return: PKCE ?code= exchange, implicit #access_token,
+ *  or an error. Saves the session and strips auth params from the URL. */
+export async function captureOAuthRedirect(): Promise<OAuthResult> {
+  const cb = parseOAuthCallback(location.href);
+  if (!cb) return 'none';
+  const clean = () => history.replaceState(null, '', cleanCallbackUrl(location.href));
+  if (cb.kind === 'error') {
+    try { sessionStorage.setItem(AUTH_ERROR_KEY, cb.error); } catch { /* ignore */ }
+    clean();
+    window.dispatchEvent(new CustomEvent('mj-account'));
+    return 'error';
+  }
+  try {
+    if (cb.kind === 'code') {
+      const verifier = localStorage.getItem(VERIFIER_KEY) || '';
+      if (!verifier) throw new Error('missing-verifier');
+      const data = await authFetch('/token?grant_type=pkce', {
+        auth_code: cb.code, code_verifier: verifier,
+      });
+      if (!data.access_token) throw new Error('exchange-failed');
+      saveSession(sessionFrom(data));
+    } else {
+      const payload = decodeJwtPayload(cb.accessToken);
+      saveSession({
+        accessToken: cb.accessToken,
+        refreshToken: cb.refreshToken,
+        expiresAt: cb.expiresAt ?? Date.now() + cb.expiresIn * 1000,
+        userId: String(payload.sub || ''),
+        email: String(payload.email || ''),
+      });
+    }
+    localStorage.removeItem(VERIFIER_KEY);
+    clean();
+    return 'signed-in';
+  } catch (e) {
+    try { sessionStorage.setItem(AUTH_ERROR_KEY, e instanceof Error ? e.message : 'oauth-failed'); } catch { /* ignore */ }
+    clean();
+    window.dispatchEvent(new CustomEvent('mj-account'));
+    return 'error';
+  }
 }
 export async function signOut() {
   const cfg = loadSupabaseConfig(); const s = loadSession();
@@ -193,8 +239,22 @@ const toProfile = (r: ProfileRow): AccountProfile => ({
 });
 
 export async function fetchMyProfile(): Promise<AccountProfile | null> {
-  const s = loadSession();
+  let s = loadSession();
   if (!s) return null;
+  if (!s.userId || !s.email) {
+    const cfg = loadSupabaseConfig();
+    if (cfg) {
+      const res = await fetch(`${cfg.url}/auth/v1/user`, {
+        headers: { apikey: cfg.anonKey, Authorization: `Bearer ${s.accessToken}` },
+      }).catch(() => null);
+      if (res?.ok) {
+        const u = await res.json().catch(() => ({})) as Record<string, unknown>;
+        s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email) };
+        if (s.userId) saveSession(s);
+      }
+    }
+    if (!s.userId) return null;
+  }
   const rows = await rest<ProfileRow[]>(`/profiles?id=eq.${s.userId}&select=*`);
   return rows[0] ? toProfile(rows[0]) : null;
 }
