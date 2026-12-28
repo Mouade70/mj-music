@@ -5,7 +5,7 @@ import { T, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
-import { fetchLyrics, type LyricLine } from './engine/lyrics';
+import { fetchLyrics, lyricIndexAt, type LyricLine } from './engine/lyrics';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
@@ -986,6 +986,9 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
   });
+  const [syncOffset, setSyncOffset] = useState(() => {
+    const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
+  });
   const [backupMsg, setBackupMsg] = useState('');
   const exportBackup = async () => {
     const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
@@ -1036,6 +1039,13 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
             localStorage.setItem('mj-lyrics-size', String(v));
             window.dispatchEvent(new CustomEvent('mj-lyrics-size', { detail: v })); }} />
         <span className="dim">{Math.round(lyricScale * 100)}%</span></span></Row>
+      <Row label={t.lyricsSync}><span className="lyrics-size-setting">
+        <input type="range" min={-2} max={2} step={0.1} value={syncOffset}
+          aria-label={t.lyricsSync}
+          onChange={(e) => { const v = Number(e.target.value); setSyncOffset(v);
+            localStorage.setItem('mj-lyrics-offset', String(v));
+            window.dispatchEvent(new CustomEvent('mj-lyrics-offset', { detail: v })); }} />
+        <span className="dim">{syncOffset > 0 ? '+' : ''}{syncOffset.toFixed(1)}s</span></span></Row>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
       {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
         {[60, 230, 910, 3600, 14000].map((f, i) => (
@@ -1105,22 +1115,30 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
   lines: LyricLine[] | null | undefined; t: Strings; seek: (s: number) => void; scale: number;
 }) {
   const [active, setActive] = useState(-1);
+  const [syncOffset, setSyncOffset] = useState(() => {
+    const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
+  });
+  useEffect(() => {
+    const on = (e: Event) => setSyncOffset((e as CustomEvent<number>).detail);
+    window.addEventListener('mj-lyrics-offset', on);
+    return () => window.removeEventListener('mj-lyrics-offset', on);
+  }, []);
   const boxRef = useRef<HTMLDivElement>(null);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const activeRef = useRef(-1);
   useEffect(() => { activeRef.current = -1; setActive(-1); }, [lines]);
   useEffect(() => {
     if (!lines?.length) return;
-    let raf = 0; let last = 0;
-    const tick = (ts: number) => {
+    let raf = 0;
+    const tick = () => {
       raf = requestAnimationFrame(tick);
-      if (ts - last < 33) return; // ~30fps is plenty for a word sweep
-      last = ts;
-      const pos = audio.currentTime;
-      let lo = 0, hi = lines.length - 1, idx = -1;
-      while (lo <= hi) { const mid = (lo + hi) >> 1;
-        if (lines[mid].time >= 0 && pos >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
-      if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); return; }
+      // Every frame, DOM-only: the old 30fps throttle + early return on
+      // line change added 50-90ms of visible lag behind the voice.
+      // Lead-in + user offset live in lyricIndexAt; word sweep uses the
+      // same shifted clock so words and lines never disagree.
+      const pos = audio.currentTime + 0.15 + syncOffset;
+      const idx = lyricIndexAt(lines, audio.currentTime, syncOffset);
+      if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); }
       const words = idx >= 0 ? lines[idx].words : undefined;
       if (words?.length) words.forEach((w, j) => {
         const el = wordRefs.current[j]; if (!el) return;
@@ -1132,7 +1150,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [lines]);
+  }, [lines, syncOffset]);
   useEffect(() => {
     if (active < 0) return;
     boxRef.current?.querySelector('.lyric-line.active')

@@ -61,7 +61,7 @@ export const T = {
     topResult: 'Top Result', all: 'All', recentSearches: 'Recent Searches', trending: 'Trending Searches',
     clearAll: 'Clear All', didYouMean: 'Did you mean', topIn: 'Top in', goodMorning: 'Good morning',
     goodAfternoon: 'Good afternoon', goodEvening: 'Good evening', profile: 'Profile',
-    wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', artistInfo: 'Artist info',
+    wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', lyricsSync: 'Lyrics sync (+ earlier)', volume: 'Volume', artistInfo: 'Artist info',
     copied: 'Copied', mute: 'Mute', unmute: 'Unmute',
   },
   ar: {
@@ -125,7 +125,7 @@ export const T = {
     topResult: 'أفضل نتيجة', all: 'الكل', recentSearches: 'عمليات بحث أخيرة', trending: 'بحث رائج',
     clearAll: 'مسح الكل', didYouMean: 'هل تقصد', topIn: 'الأشهر في', goodMorning: 'صباح الخير',
     goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير', profile: 'الملف',
-    wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', artistInfo: 'معلومات الفنان',
+    wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', lyricsSync: 'مزامنة الكلمات (+ أبكر)', volume: 'الصوت', artistInfo: 'معلومات الفنان',
     copied: 'تم النسخ', mute: 'كتم الصوت', unmute: 'إلغاء الكتم',
   },
 } as const;

@@ -110,6 +110,21 @@ function toResult(
   if (!row || row.instrumental) return null;
   const synced = parseLyrics(row.syncedLyrics);
   const lines = synced ?? parseLyrics(row.plainLyrics);
+  // Auto-calibration: when the stream's duration differs from the LRCLIB
+  // recording by 1-8s (trimmed intro/outro, slightly different master),
+  // timestamps drift proportionally — late lines lag seconds behind.
+  // Scaling by the duration ratio removes most of that drift.
+  if (lines && duration > 0 && row.duration) {
+    const delta = Math.abs(row.duration - duration);
+    const ratio = duration / row.duration;
+    if (delta >= 1 && delta <= 8 && ratio >= 0.96 && ratio <= 1.04) {
+      for (const l of lines) {
+        if (l.time >= 0) l.time *= ratio;
+        if (l.end) l.end *= ratio;
+        l.words?.forEach((w) => { w.start *= ratio; w.end *= ratio; });
+      }
+    }
+  }
   if (!lines?.length) return null;
   return {
     lines,
@@ -310,7 +325,10 @@ function finishLines(lines: LyricLine[]): LyricLine[] {
 export function parseLyrics(raw?: string | null): LyricLine[] | null {
   if (!raw?.trim()) return null;
   const lines: LyricLine[] = [];
+  let offsetMs = 0;
   for (const rawLine of raw.split('\n')) {
+    const off = rawLine.trim().match(/^\[offset:\s*([+-]?\d+)\]/i);
+    if (off) { offsetMs = Number(off[1]); continue; }
     let line = rawLine.trimEnd();
     let vocal: LyricLine['vocal'] = 'lead';
     const bg = line.match(/^\s*\[bg:\s*(.*?)\]\s*$/i);
@@ -351,8 +369,25 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
   }
   if (!lines.some((l) => l.text)) return null;
   if (lines.some((l) => l.time >= 0)) {
+    // [offset:+500] = show lyrics 500ms earlier (LRC convention); the old
+    // parser silently dropped it, leaving those songs permanently late.
+    if (offsetMs) for (const l of lines) {
+      if (l.time >= 0) l.time = Math.max(0, l.time - offsetMs / 1000);
+      l.words?.forEach((w) => { w.start = Math.max(0, w.start - offsetMs / 1000); });
+    }
     const done = finishLines(lines.filter((l) => l.time >= 0));
     return done.filter((l, i, arr) => i === 0 || l.time !== arr[i - 1].time || l.text !== arr[i - 1].text);
   }
   return lines;
+}
+
+/** Active line index at a playback position, with a perceptual lead-in
+ *  (Apple Music highlights ~150ms early so the eye lands with the voice)
+ *  plus the user's manual sync offset (positive = lyrics earlier). */
+export function lyricIndexAt(lines: LyricLine[], pos: number, userOffset = 0): number {
+  const p = pos + 0.15 + userOffset;
+  let lo = 0, hi = lines.length - 1, idx = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1;
+    if (lines[mid].time >= 0 && p >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
+  return idx;
 }
