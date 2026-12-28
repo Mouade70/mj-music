@@ -59,3 +59,12 @@ See `package.json`. Notable: React (MIT), Dexie (Apache-2.0), Zustand
 streams, artwork and lyrics come from third-party services (JioSaavn
 API instances, Audius, iTunes/Deezer catalogues, LRCLIB, TuneMyMusic) —
 see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
+
+## Vivi Music — feature patterns (clean-room)
+
+- Source studied: https://github.com/vivizzz007/vivi-music (GPL-3.0),
+  README feature list only. No Vivi code, icons, or assets were copied;
+  the following ideas were reimplemented from scratch for MJ Music
+  (itself GPL-3.0-only): switchable player layouts (Apple / Expressive),
+  animated canvas backdrop, dynamic accent colour from artwork,
+  simple + advanced (custom-band) equalizer, and library backup/restore.

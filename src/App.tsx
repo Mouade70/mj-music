@@ -46,6 +46,50 @@ const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includ
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
 const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
 
+/* Player layout (Vivi-style switchable layouts, clean-room): Apple = the
+   measured Apple Music player; Expressive = glass transport pill with a
+   filled accent play disc and larger-radius artwork. */
+export type PlayerLayout = 'apple' | 'expressive';
+const getLayout = (): PlayerLayout =>
+  localStorage.getItem('mj-player-layout') === 'expressive' ? 'expressive' : 'apple';
+const setLayoutPref = (v: PlayerLayout) => {
+  localStorage.setItem('mj-player-layout', v);
+  window.dispatchEvent(new CustomEvent('mj-layout', { detail: v }));
+};
+
+/* Dynamic accent from artwork (Vivi dynamic theming, clean-room): average
+   the cover, keep it vivid, and shift purple hues to the red family —
+   Mouade's no-purple rule wins over the artwork. */
+function accentFromCover(src?: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!src) return resolve(null);
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 24;
+        const g = c.getContext('2d'); if (!g) return resolve(null);
+        g.drawImage(img, 0, 0, 24, 24);
+        const d = g.getImageData(0, 0, 24, 24).data;
+        let r = 0, gg = 0, b = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const mx = Math.max(d[i], d[i+1], d[i+2]), mn = Math.min(d[i], d[i+1], d[i+2]);
+          if (mx - mn < 28 || mx < 40) continue; // skip greys/blacks
+          r += d[i]; gg += d[i+1]; b += d[i+2]; n++;
+        }
+        if (!n) return resolve(null);
+        r /= n; gg /= n; b /= n;
+        const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), df = mx - mn || 1;
+        let h = mx === r ? ((gg - b) / df) % 6 : mx === gg ? (b - r) / df + 2 : (r - gg) / df + 4;
+        h = (h * 60 + 360) % 360;
+        if (h >= 248 && h <= 318) h = 342; // purple -> red family
+        resolve(`hsl(${Math.round(h)} 86% 62%)`);
+      } catch { resolve(null); }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'listen' });
   const [stack, setStack] = useState<Route[]>([]);
@@ -830,6 +874,27 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const { t } = ctx;
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
+  const eqCustom = usePlayer((s) => s.eqCustom); const setEqBand = usePlayer((s) => s.setEqBand);
+  const [layout, setLayout] = useState<PlayerLayout>(getLayout());
+  const [backupMsg, setBackupMsg] = useState('');
+  const exportBackup = async () => {
+    const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
+      playlists: await db.playlists.toArray(), favorites: await db.favorites.toArray(),
+      history: await db.history.toArray() };
+    downloadText('mj-music-backup.json', JSON.stringify(data));
+  };
+  const importBackup = async (f: File) => {
+    try {
+      const data = JSON.parse(await f.text());
+      if (data?.app !== 'mj-music' || data?.kind !== 'backup') throw new Error('bad');
+      await db.transaction('rw', db.playlists, db.favorites, db.history, async () => {
+        for (const p of data.playlists || []) await db.playlists.put({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: p.tracks || [] });
+        for (const x of data.favorites || []) await db.favorites.put(x);
+        for (const x of data.history || []) await db.history.put(x);
+      });
+      setBackupMsg(t.backupDone);
+    } catch { setBackupMsg(t.backupBad); }
+  };
   const [size, setSize] = useState(0);
   useEffect(() => { void downloadsSize().then(setSize).catch(() => {}); }, []);
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -843,9 +908,28 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
-      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night']]} onChange={setEq} /></Row>
+      <Row label={t.playerLayout}><Seg value={layout} options={[['apple', t.layoutApple], ['expressive', t.layoutExpressive]]}
+        onChange={(v) => { setLayout(v as PlayerLayout); setLayoutPref(v as PlayerLayout); }} /></Row>
+      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
+      {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
+        {[60, 230, 910, 3600, 14000].map((f, i) => (
+          <label key={f} className="eq-band">
+            <span>{eqCustom[i] > 0 ? '+' : ''}{eqCustom[i]}</span>
+            <input type="range" min={-12} max={12} step={1} value={eqCustom[i]}
+              aria-label={`${f} Hz`} onChange={(e) => setEqBand(i, Number(e.target.value))} />
+            <span>{f >= 1000 ? `${f / 1000}k` : f}</span>
+          </label>))}
+      </div>}
       <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
     </div>
+    <h2 className="settings-heading">{t.backup}</h2>
+    <div className="settings-group"><div className="backup-row">
+      <button type="button" className="btn" onClick={() => void exportBackup()}>
+        <Icon name="backup" size={18} />{t.backupExport}</button>
+      <label className="btn file-btn">{t.backupImport}
+        <input type="file" accept=".json" hidden
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBackup(f); }} /></label>
+    </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
     <h2 className="settings-heading">{t.legal}</h2>
     <div className="settings-group">
       <button type="button" className="settings-row settings-link"
@@ -888,13 +972,25 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
 
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
   const current = useCurrent();
-  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo, karaoke, vocalLevel, setKaraoke, setVocalLevel } = usePlayer();
+  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo } = usePlayer();
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
-  const [singOpen, setSingOpen] = useState(false);
+  const [layout, setLayoutState] = useState<PlayerLayout>(getLayout());
+  const [npAccent, setNpAccent] = useState<string | null>(null);
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setLayoutState((e as CustomEvent<PlayerLayout>).detail);
+    window.addEventListener('mj-layout', on);
+    return () => window.removeEventListener('mj-layout', on);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    void accentFromCover(current?.cover).then((c) => { if (alive) setNpAccent(c); });
+    return () => { alive = false; };
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Smooth clock for word-by-word sweep (timeupdate alone is ~4Hz).
   const [nowPos, setNowPos] = useState(position);
   useEffect(() => {
@@ -943,14 +1039,25 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     const data = { title: `${current.title} — ${current.artist}`, text: `${current.title} · ${current.artist}`, url: location.href };
     try { if (navigator.share) await navigator.share(data); else await navigator.clipboard.writeText(`${data.text} ${data.url}`); } catch { /* dismissed */ }
   };
-  return <div className={`np ${playing ? 'playing' : ''}`}>
+  return <div className={`np ${playing ? 'playing' : ''} ${layout === 'expressive' ? 'np-expressive' : ''}`}
+    style={npAccent ? ({ '--np-accent': npAccent } as React.CSSProperties) : undefined}
+    onTouchStart={(e) => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
+    onTouchEnd={(e) => {
+      if (!touch.current || view !== 'art') return;
+      const dx = e.changedTouches[0].clientX - touch.current.x;
+      const dy = e.changedTouches[0].clientY - touch.current.y;
+      touch.current = null;
+      if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.4) close();
+      else if (dx < -64 && Math.abs(dx) > Math.abs(dy) * 1.4) next();
+      else if (dx > 64 && Math.abs(dx) > Math.abs(dy) * 1.4) prev();
+    }}>
     <div className="np-bg" style={{ backgroundImage: current.cover ? `url(${current.cover})` : undefined }} />
     <div className="np-inner">
       <div className="np-top">
         <button className="icon-btn" onClick={close} aria-label={t.close}><Icon name="chevD" size={26} /></button>
         <button className="icon-btn" onClick={() => openMenu(current)} aria-label={t.more}><Icon name="dots" size={24} /></button>
       </div>
-      {view === 'art' && <Cover src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
+      {view === 'art' && <Cover key={current.id} src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
       {view === 'lyrics' && <div className="lyrics" ref={lyricRef}>
         {lines === undefined
           ? <p className="lyrics-loading" role="status">
@@ -1022,10 +1129,11 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
           <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
           <span>{t.repeat}</span></button>
-        <button className={`np-action ${karaoke ? 'accent' : ''}`} aria-haspopup="dialog"
-          aria-label={t.karaoke} title={t.karaoke} aria-pressed={karaoke}
-          onClick={() => setSingOpen(true)}>
-          <Icon name="mic" size={20} /><span>{t.sing}</span></button>
+        <button className={`np-action ${layout === 'expressive' ? 'accent' : ''}`}
+          aria-label={`${t.layout}: ${layout === 'expressive' ? t.layoutExpressive : t.layoutApple}`}
+          title={t.layout} aria-pressed={layout === 'expressive'}
+          onClick={() => { const v = layout === 'expressive' ? 'apple' : 'expressive'; setLayoutState(v); setLayoutPref(v); }}>
+          <Icon name="layout" size={20} /><span>{t.layout}</span></button>
         <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
           <Icon name="share" size={20} /><span>{t.share}</span></button>
         <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue} aria-pressed={view === 'queue'}
@@ -1033,29 +1141,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           <Icon name="queue" size={22} /><span>{t.queueShort}</span></button>
       </GlassSurface>
     </div>
-    {singOpen && (
-      <div className="sheet-backdrop" onClick={() => setSingOpen(false)}>
-        <div className="sheet sing-sheet" role="dialog" aria-modal="true" aria-label={t.karaoke}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => { if (e.key === 'Escape') setSingOpen(false); }}>
-          <h3><Icon name="mic" size={22} /> {t.karaoke}</h3>
-          <button type="button" className={`menu-item ${karaoke ? 'accent' : ''}`}
-            aria-pressed={karaoke}
-            onClick={() => { setKaraoke(!karaoke); if (!karaoke) setView('lyrics'); }}>
-            <Icon name={karaoke ? 'check' : 'mic'} size={20} />{t.singAlong}</button>
-          <label className="vocal-slider">
-            <span>{t.vocalLevel}</span>
-            <input type="range" min={0} max={100} step={1}
-              value={Math.round(vocalLevel * 100)} dir="ltr"
-              aria-label={t.vocalLevel}
-              onChange={(e) => { setVocalLevel(Number(e.target.value) / 100); if (!karaoke) setKaraoke(true); }} />
-            <span className="vocal-ends" dir="ltr"><span>{t.off}</span><span>{t.vocals}</span></span>
-          </label>
-          <p className="sing-note">{t.karaokeNote}</p>
-          <button type="button" className="btn" autoFocus
-            onClick={() => setSingOpen(false)}>{t.done}</button>
-        </div>
-      </div>)}
   </div>;
 }
 

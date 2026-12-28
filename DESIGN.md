@@ -226,3 +226,16 @@ Same glass touch as the dock; identity guard still applies.
   separate search circle, glass MiniPlayer capsule above it,
   selected tab = red filled icon + label on a lighter lens,
   content (artwork shelves) scrolling visibly underneath.
+
+## Player layouts + smoothness (2026-12-28)
+
+Karaoke/Sing removed completely at Mouade's order; word-by-word lyrics
+kept. Vivi Music (GPL-3.0) feature patterns reimplemented clean-room —
+no code/assets copied: switchable Apple/Expressive player layouts
+(Expressive = glass transport pill, filled dynamic-accent play disc,
+28-radius artwork), animated canvas backdrop while playing, dynamic
+`--np-accent` extracted from artwork (purple hues shifted to the red
+family), custom 5-band EQ, library backup/restore. Gestures: swipe
+down on Now Playing closes, swipe artwork left/right = next/prev.
+Motion: spring artwork/page/sheet/mini entrances, press scale .96,
+`content-visibility` rows, shelf momentum; reduced-motion respected.

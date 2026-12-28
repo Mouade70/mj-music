@@ -19,8 +19,8 @@ interface PlayerState {
   setQuality: (q: Quality) => void; enqueueNext: (t: Track) => void;
   jumpTo: (i: number) => void; startRadio: (t: Track) => Promise<void>;
   clearError: () => void; eq: string; setEq: (v: string) => void;
-  /** Karaoke (Apple Music Sing style): vocalLevel 1 = full vocals, 0 = centre vocal removed. */
-  karaoke: boolean; vocalLevel: number; setKaraoke: (on: boolean) => void; setVocalLevel: (v: number) => void;
+  /** Advanced EQ (Vivi-style simple + advanced): 5 custom band gains, dB. */
+  eqCustom: number[]; setEqBand: (i: number, db: number) => void;
 }
 export const audio = new Audio();
 audio.preload = 'auto';
@@ -70,7 +70,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   if (!url) { set({ loading: false, playing: false, error: 'unavailable' }); return; }
   // MM003: restore the persisted EQ preset before assigning src, so the
   // graph/crossOrigin are in place for this resource from the first byte.
-  if (get().eq !== 'flat' || get().karaoke || eqCtx) ensureGraph({ srcAboutToChange: true });
+  if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
   if (stale()) return;
   audio.src = url;
   committedToken = req;
@@ -158,7 +158,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (!audio.src || committedTrackId !== track.id) { void loadAndPlay(get, set); return; }
     if (!audio.paused) { set({ playing: true }); return; } // already playing: no-op
     // MM003: first resume with a persisted non-flat preset builds the graph.
-    if (get().eq !== 'flat' || get().karaoke || eqCtx) ensureGraph();
+    if (get().eq !== 'flat' || eqCtx) ensureGraph();
     committedToken = playbackGuard.next(); // re-own media events for this src
     const req = committedToken;
     void audio.play()
@@ -246,13 +246,12 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       if (more.length) { set({ queue: [t, ...more.filter((x) => x.id !== t.id)] }); rebuildOrder(get); }
     } catch { /* keep single track */ }
   },
-  karaoke: false,
-  vocalLevel: Math.min(1, Math.max(0, Number(localStorage.getItem('mj-vocal') ?? 0.35))),
-  setKaraoke: (on) => { set({ karaoke: on }); if (on) ensureGraph(); applyKaraoke(); },
-  setVocalLevel: (v) => {
-    const level = Math.min(1, Math.max(0, v));
-    localStorage.setItem('mj-vocal', String(level));
-    set({ vocalLevel: level }); if (get().karaoke) { ensureGraph(); applyKaraoke(); }
+  eqCustom: (() => { try { const a = JSON.parse(localStorage.getItem('mj-eq-custom') || '[]'); return Array.isArray(a) && a.length === 5 ? a.map((n: number) => Math.min(12, Math.max(-12, Number(n) || 0))) : [0,0,0,0,0]; } catch { return [0,0,0,0,0]; } })(),
+  setEqBand: (i, db) => {
+    const eqCustom = get().eqCustom.map((g, j) => j === i ? Math.min(12, Math.max(-12, db)) : g);
+    localStorage.setItem('mj-eq-custom', JSON.stringify(eqCustom));
+    localStorage.setItem('mj-eq', 'custom');
+    set({ eqCustom, eq: 'custom' }); ensureGraph();
   },
   eq: localStorage.getItem('mj-eq') || 'flat',
   setEq: (v) => { localStorage.setItem('mj-eq', v); set({ eq: v }); applyEq(v); },
@@ -278,15 +277,12 @@ audio.addEventListener('error', () => {
 });
 export const useCurrent = () => usePlayer((s) => s.queue[s.index]);
 
-// WebAudio graph: EQ + Karaoke vocal attenuation (Apple Music Sing style).
-// Karaoke is mid/side centre removal: out = side + vocalLevel * mid, i.e.
-// outL = ((1+v)L + (v-1)R)/2, outR = ((v-1)L + (1+v)R)/2. v=1 is identity,
-// v=0 removes whatever sits dead-centre (usually the lead vocal). It needs
-// a CORS-clean stream (Saavn/Audius/blob downloads are); a non-CORS stream
-// would output silence through MediaElementSource, so the graph is only
-// built when EQ is non-flat or karaoke is on, and the UI says so honestly.
+// WebAudio graph: EQ only (presets + custom bands). It needs a CORS-clean
+// stream (Saavn/Audius/blob downloads are); a non-CORS stream would output
+// silence through MediaElementSource, so the graph is only built when EQ
+// is non-flat. Karaoke/Sing was removed 2026-12-28 at Mouade's order.
+localStorage.removeItem('mj-vocal');
 let eqCtx: AudioContext | null = null; let eqFilters: BiquadFilterNode[] = [];
-let karaokeGains: GainNode[] = []; // [L->L, R->L, L->R, R->R]
 const EQ_PRESETS: Record<string, number[]> = {
   flat: [0,0,0,0,0], bass: [7,4,0,-1,0], vocal: [-2,0,4,3,1], treble: [0,-1,0,4,7], night: [3,2,0,-2,-4],
 };
@@ -314,38 +310,19 @@ function ensureGraph(opts: { srcAboutToChange?: boolean } = {}) {
       eqFilters = freqs.map((f) => { const b = eqCtx!.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = 0.9; return b; });
       let node: AudioNode = src;
       for (const f of eqFilters) { node.connect(f); node = f; }
-      // Karaoke mid/side matrix after EQ.
-      const splitter = eqCtx.createChannelSplitter(2);
-      const merger = eqCtx.createChannelMerger(2);
-      karaokeGains = [0, 1, 2, 3].map(() => eqCtx!.createGain());
-      node.connect(splitter);
-      splitter.connect(karaokeGains[0], 0); karaokeGains[0].connect(merger, 0, 0); // L->L
-      splitter.connect(karaokeGains[1], 1); karaokeGains[1].connect(merger, 0, 0); // R->L
-      splitter.connect(karaokeGains[2], 0); karaokeGains[2].connect(merger, 0, 1); // L->R
-      splitter.connect(karaokeGains[3], 1); karaokeGains[3].connect(merger, 0, 1); // R->R
-      merger.connect(eqCtx.destination);
+      node.connect(eqCtx.destination);
       if (needsReload && wasPlaying) void audio.play().catch(() => {});
     }
     void eqCtx.resume().catch(() => {});
-    applyEqGains(); applyKaraoke();
+    applyEqGains();
   } catch { /* graph unavailable for this stream */ }
 }
 function applyEqGains() {
-  const gains = EQ_PRESETS[usePlayer.getState().eq] || EQ_PRESETS.flat;
+  const st = usePlayer.getState();
+  const gains = st.eq === 'custom' ? st.eqCustom : (EQ_PRESETS[st.eq] || EQ_PRESETS.flat);
   eqFilters.forEach((f, i) => { f.gain.value = gains[i] || 0; });
 }
-function applyKaraoke() {
-  if (!karaokeGains.length) return;
-  const s = usePlayer.getState();
-  const v = s.karaoke ? s.vocalLevel : 1;
-  const t = eqCtx?.currentTime ?? 0;
-  const set = (g: GainNode, val: number) => {
-    try { g.gain.setTargetAtTime(val, t, 0.03); } catch { g.gain.value = val; }
-  };
-  set(karaokeGains[0], (1 + v) / 2); set(karaokeGains[1], (v - 1) / 2);
-  set(karaokeGains[2], (v - 1) / 2); set(karaokeGains[3], (1 + v) / 2);
-}
 function applyEq(name: string) {
-  if (name === 'flat' && !eqCtx && !usePlayer.getState().karaoke) return;
+  if (name === 'flat' && !eqCtx) return;
   ensureGraph();
 }
