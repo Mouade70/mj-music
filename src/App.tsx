@@ -46,49 +46,6 @@ const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includ
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
 const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
 
-/* Player layout (Vivi-style switchable layouts, clean-room): Apple = the
-   measured Apple Music player; Expressive = glass transport pill with a
-   filled accent play disc and larger-radius artwork. */
-export type PlayerLayout = 'apple' | 'expressive';
-const getLayout = (): PlayerLayout =>
-  localStorage.getItem('mj-player-layout') === 'expressive' ? 'expressive' : 'apple';
-const setLayoutPref = (v: PlayerLayout) => {
-  localStorage.setItem('mj-player-layout', v);
-  window.dispatchEvent(new CustomEvent('mj-layout', { detail: v }));
-};
-
-/* Dynamic accent from artwork (Vivi dynamic theming, clean-room): average
-   the cover, keep it vivid, and shift purple hues to the red family —
-   Mouade's no-purple rule wins over the artwork. */
-function accentFromCover(src?: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    if (!src) return resolve(null);
-    const img = new Image(); img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const c = document.createElement('canvas'); c.width = c.height = 24;
-        const g = c.getContext('2d'); if (!g) return resolve(null);
-        g.drawImage(img, 0, 0, 24, 24);
-        const d = g.getImageData(0, 0, 24, 24).data;
-        let r = 0, gg = 0, b = 0, n = 0;
-        for (let i = 0; i < d.length; i += 4) {
-          const mx = Math.max(d[i], d[i+1], d[i+2]), mn = Math.min(d[i], d[i+1], d[i+2]);
-          if (mx - mn < 28 || mx < 40) continue; // skip greys/blacks
-          r += d[i]; gg += d[i+1]; b += d[i+2]; n++;
-        }
-        if (!n) return resolve(null);
-        r /= n; gg /= n; b /= n;
-        const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), df = mx - mn || 1;
-        let h = mx === r ? ((gg - b) / df) % 6 : mx === gg ? (b - r) / df + 2 : (r - gg) / df + 4;
-        h = (h * 60 + 360) % 360;
-        if (h >= 248 && h <= 318) h = 342; // purple -> red family
-        resolve(`hsl(${Math.round(h)} 86% 62%)`);
-      } catch { resolve(null); }
-    };
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
 
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'listen' });
@@ -107,10 +64,11 @@ export default function App() {
   const clearError = usePlayer((s) => s.clearError);
   useEffect(() => { document.documentElement.lang = lang; document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr'; localStorage.setItem('mj-lang', lang); }, [lang]);
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('mj-theme', theme);
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff'); }, [theme]);
+    document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', '#000000')); }, [theme]);
   useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
   // Account connect was removed — erase anything it stored in this browser.
   useEffect(() => {
+    localStorage.removeItem('mj-player-layout');
     for (const k of Object.keys(localStorage)) if (k.startsWith('mj-connect-')) localStorage.removeItem(k);
     for (const k of Object.keys(sessionStorage)) if (k.startsWith('mj-connect-')) sessionStorage.removeItem(k);
   }, []);
@@ -187,7 +145,7 @@ export default function App() {
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
-      <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
+      {!nowOpen && <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
         {current && <MiniPlayer onOpen={() => setNowOpen(true)} />}
         <div className="tabrow">
           <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label="Main">
@@ -225,7 +183,7 @@ export default function App() {
             )}
           </div>
         </div>
-      </div>
+      </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
     </div>
@@ -911,7 +869,9 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
   const eqCustom = usePlayer((s) => s.eqCustom); const setEqBand = usePlayer((s) => s.setEqBand);
-  const [layout, setLayout] = useState<PlayerLayout>(getLayout());
+  const [lyricScale, setLyricScale] = useState(() => {
+    const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
+  });
   const [backupMsg, setBackupMsg] = useState('');
   const exportBackup = async () => {
     const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
@@ -944,8 +904,13 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
-      <Row label={t.playerLayout}><Seg value={layout} options={[['apple', t.layoutApple], ['expressive', t.layoutExpressive]]}
-        onChange={(v) => { setLayout(v as PlayerLayout); setLayoutPref(v as PlayerLayout); }} /></Row>
+      <Row label={t.lyricsSize}><span className="lyrics-size-setting">
+        <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
+          aria-label={t.lyricsSize}
+          onChange={(e) => { const v = Number(e.target.value); setLyricScale(v);
+            localStorage.setItem('mj-lyrics-size', String(v));
+            window.dispatchEvent(new CustomEvent('mj-lyrics-size', { detail: v })); }} />
+        <span className="dim">{Math.round(lyricScale * 100)}%</span></span></Row>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
       {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
         {[60, 230, 910, 3600, 14000].map((f, i) => (
@@ -1076,8 +1041,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
-  const [layout, setLayoutState] = useState<PlayerLayout>(getLayout());
-  const [npAccent, setNpAccent] = useState<string | null>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [volume, setVolume] = useState(() => {
     const v = Number(localStorage.getItem('mj-volume')); return v > 0 && v <= 1 ? v : 1;
@@ -1086,22 +1049,10 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
   });
-  useEffect(() => { localStorage.setItem('mj-lyrics-size', String(lyricScale)); }, [lyricScale]);
   useEffect(() => {
-    const on = (e: Event) => setLayoutState((e as CustomEvent<PlayerLayout>).detail);
-    window.addEventListener('mj-layout', on);
-    return () => window.removeEventListener('mj-layout', on);
-  }, []);
-  useEffect(() => {
-    let alive = true;
-    void accentFromCover(current?.cover).then((c) => { if (alive) setNpAccent(c); });
-    return () => { alive = false; };
-  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const meta = document.querySelector('meta[name=theme-color]');
-    const prev = meta?.getAttribute('content');
-    meta?.setAttribute('content', '#000000');
-    return () => { if (prev) meta?.setAttribute('content', prev); };
+    const on = (e: Event) => setLyricScale((e as CustomEvent<number>).detail);
+    window.addEventListener('mj-lyrics-size', on);
+    return () => window.removeEventListener('mj-lyrics-size', on);
   }, []);
   useEffect(() => {
     if (!current) return;
@@ -1124,8 +1075,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     const data = { title: `${current.title} — ${current.artist}`, text: `${current.title} · ${current.artist}`, url: location.href };
     try { if (navigator.share) await navigator.share(data); else await navigator.clipboard.writeText(`${data.text} ${data.url}`); } catch { /* dismissed */ }
   };
-  return <div className={`np ${playing ? 'playing' : ''} ${layout === 'expressive' ? 'np-expressive' : ''}`}
-    style={npAccent ? ({ '--np-accent': npAccent } as React.CSSProperties) : undefined}
+  return <div className={`np ${playing ? 'playing' : ''}`}
     onTouchStart={(e) => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
     onTouchEnd={(e) => {
       if (!touch.current || view !== 'art') return;
@@ -1153,16 +1103,17 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       {view === 'art' && <Cover key={current.id} src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
       {view === 'lyrics' && <div className="lyrics-wrap">
         <LyricsView lines={lines} t={t} seek={seek} scale={lyricScale} />
-        <div className="lyric-size" dir="ltr">
-          <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
-            aria-label={t.lyricsSize}
-            style={{ '--fill': `${((lyricScale - 0.8) / 0.55) * 100}%` } as React.CSSProperties}
-            onChange={(e) => setLyricScale(Number(e.target.value))} />
-          <span className="lyric-size-icon" aria-hidden="true"><Icon name="textSize" size={20} /></span>
-        </div>
       </div>}
       {view === 'queue' && <div className="queue-list">
-        <h3>{t.queue}</h3>
+        <div className="queue-head"><h3>{t.queue}</h3>
+          <span className="queue-tools">
+            <button className={`np-bottom-btn ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle}
+              aria-pressed={shuffle} onClick={() => setShuffle(!shuffle)}>
+              <Icon name="shuffle" size={20} /></button>
+            <button className={`np-bottom-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat}
+              aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
+              <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span></button>
+          </span></div>
         {queue.map((tr, i) => (
           <div key={tr.id + i} className={`row ${i === index ? 'playing' : ''}`}>
             <button type="button" className="row-hit" onClick={() => jumpTo(i)}
@@ -1191,7 +1142,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
         <div className="scrub-times" dir="ltr">
           <span className="scrub-elapsed">{fmtTime(position)}</span>
-          <span className="np-badge">{view === 'lyrics' ? t.sing : `MJ · ${quality}`}</span>
+          <span className="np-badge">{`MJ · ${quality}`}</span>
           <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
         </div>
       </div>
@@ -1212,14 +1163,8 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <button className={`np-bottom-btn ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics}
           aria-pressed={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
           <Icon name="lyrics" size={24} /></button>
-        <button className={`np-bottom-btn ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle}
-          aria-pressed={shuffle} onClick={() => setShuffle(!shuffle)}>
-          <Icon name="shuffle" size={21} /></button>
         <button className="np-bottom-btn" aria-label={t.share} onClick={() => void share()}>
           <Icon name="airplay" size={24} /></button>
-        <button className={`np-bottom-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat}
-          aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
-          <span className="np-action-icon"><Icon name="repeat" size={21} />{repeat === 'one' && <span className="repeat-one">1</span>}</span></button>
         <button className={`np-bottom-btn ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue}
           aria-pressed={view === 'queue'} onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
           <Icon name="queue" size={24} /></button>

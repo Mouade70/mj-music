@@ -8,6 +8,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: false,
+      manifestFilename: 'manifest-v2.webmanifest',
       manifest: {
         name: 'MJ Music',
         short_name: 'MJ Music',

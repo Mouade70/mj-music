@@ -43,8 +43,7 @@ export const T = {
     cleanOnly: 'Clean only', cleanNote: 'Clean only hides explicit songs and songs whose rating is unknown.',
     explicit: 'Explicit', loadingLyrics: 'Loading lyrics…', skipToContent: 'Skip to content',
     back: 'Back', close: 'Close', more: 'More options', clearSearch: 'Clear search',
-    playSong: 'Play', layout: 'Layout', layoutApple: 'Apple', layoutExpressive: 'Expressive',
-    playerLayout: 'Player Layout', backup: 'Backup', backupExport: 'Export Backup',
+    playSong: 'Play',     backup: 'Backup', backupExport: 'Export Backup',
     backupImport: 'Restore Backup', backupDone: 'Backup restored', backupBad: 'That file is not an MJ Music backup.',
     eqCustom: 'Custom', eqBands: 'Bands (Hz)',
     wizTitle: 'Bring your library with TuneMyMusic',
@@ -57,7 +56,7 @@ export const T = {
     wizOpen: 'Open TuneMyMusic', wizNext: 'Next', wizBack: 'Back', wizDone: 'Done',
     wizPastePh: 'Paste TuneMyMusic share link', wizImport: 'Import into MJ',
     wizSuccess: 'Your playlist is in MJ Music', wizViewLibrary: 'View in Library',
-    wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', sing: 'Sing', artistInfo: 'Artist info',
+    wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', artistInfo: 'Artist info',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -102,8 +101,7 @@ export const T = {
     cleanOnly: 'نظيف فقط', cleanNote: '«نظيف فقط» يخفي الأغاني الصريحة والأغاني مجهولة التصنيف.',
     explicit: 'صريحة', loadingLyrics: 'جارٍ تحميل الكلمات…', skipToContent: 'تخطَّ إلى المحتوى',
     back: 'رجوع', close: 'إغلاق', more: 'خيارات أخرى', clearSearch: 'مسح البحث',
-    playSong: 'تشغيل', layout: 'التخطيط', layoutApple: 'Apple', layoutExpressive: 'تعبيري',
-    playerLayout: 'تخطيط المشغّل', backup: 'نسخ احتياطي', backupExport: 'تصدير النسخة',
+    playSong: 'تشغيل',     backup: 'نسخ احتياطي', backupExport: 'تصدير النسخة',
     backupImport: 'استعادة النسخة', backupDone: 'تمت استعادة النسخة', backupBad: 'هذا الملف ليس نسخة MJ Music.',
     eqCustom: 'مخصص', eqBands: 'النطاقات (Hz)',
     wizTitle: 'اجلب مكتبتك عبر TuneMyMusic',
@@ -116,7 +114,7 @@ export const T = {
     wizOpen: 'افتح TuneMyMusic', wizNext: 'التالي', wizBack: 'رجوع', wizDone: 'تم',
     wizPastePh: 'الصق رابط مشاركة TuneMyMusic', wizImport: 'استورد إلى MJ',
     wizSuccess: 'قائمتك صارت في MJ Music', wizViewLibrary: 'اعرضها في المكتبة',
-    wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', sing: 'غنِّ', artistInfo: 'معلومات الفنان',
+    wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', artistInfo: 'معلومات الفنان',
   },
 } as const;
 export type Strings = { [K in keyof typeof T.en]: string };
