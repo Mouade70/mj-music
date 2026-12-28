@@ -3,11 +3,12 @@
    Apple Music-faithful concepts (large titles, artwork shelves,
    hairline song rows, glass tab bar / mini player, blurred
    Now Playing, big lyrics) at measured Apple Music dimensions
-   (see docs/APPLE_MUSIC_REA.md): pure white #FFFFFF / true black
-   #000000 canvas, Apple Music red #FA2D48 accent, 20pt content
-   margin, 34/41 large title, 20pt semibold section headers,
-   56pt track rows with 44pt artwork, 160pt shelf tiles,
-   49pt tab bar, 64pt mini player, 36pt search field.
+   (see DESIGN.md + docs/APPLE_MUSIC_REA.md + docs/IOS26_REA.md):
+   pure white #FFFFFF / true black #000000 canvas, Apple Music
+   red #FA2D48 accent, 20pt content margin, 34/41 large title,
+   20pt semibold section headers, 56pt track rows with 44pt
+   artwork, 160pt shelf tiles, floating 62pt tab capsule +
+   62 search circle, 48pt mini capsule, 36pt r10 search field.
    MJ identity kept via the red accent family; no purple,
    no emoji, no Apple assets or branding.
    Light is the default. Dark via [data-theme="dark"].
@@ -1852,3 +1853,45 @@ button.lyric-line{display:block;width:100%;text-align:start}
 @media (prefers-reduced-motion:reduce){
   .wizard-service,.skip-link{transition:none}
 }
+
+/* ============================================================
+   DESIGN.md token audit layer (2026-12-28, copy_any_ui)
+   Dry-run vs DESIGN.md; stylesheet-first fixes only:
+   section 22/28/700 -> 20/25/600; in-page search 40 pill ->
+   36 r10; glass .66 -> .58/.55 measured; mini art r7 -> r6;
+   hero 392 -> 380; profile 36 hit area -> 44; sheet radius
+   tokenised at 36. Kept on purpose (documented in DESIGN.md):
+   light label-2 .74 for AA, dark accent-bright #FF5C73 over
+   artwork, plain 72 NP play glyph (iOS 26, no disc).
+   ============================================================ */
+:root{
+  --glass-bg:rgba(255,255,255,.58);
+  --radius-sheet:36px;
+  --radius-control:10px;
+  --radius-pill:999px;
+  --dock-inset:21px;
+  --dock-h:62px;
+  --row-h:56px;
+}
+[data-theme="dark"]{--glass-bg:rgba(28,28,30,.55)}
+.section-head :is(h1,h2,h3),.shelf-head :is(h1,h2,h3){
+  font-size:20px;line-height:25px;font-weight:600;letter-spacing:-.01em}
+.searchbox,.search-box{height:36px;border-radius:var(--radius-control);
+  padding:0 12px}
+.mini-art{border-radius:6px}
+.hero{height:380px}
+.profile-btn{position:relative}
+.profile-btn::after{content:"";position:absolute;inset:-4px;border-radius:50%}
+.sheet{border-radius:var(--radius-sheet) var(--radius-sheet) 0 0}
+@media (min-width:900px){
+  .hero{height:420px}
+  .sheet{border-radius:var(--radius-sheet)}
+}
+/* NP toolbar: 6 labeled actions at 390 — keep labels whole */
+.np-action{font-size:10px;gap:2px;padding-inline:1px}
+.np-actions{padding:6px 2px}
+/* Latin track text keeps natural bidi order inside RTL rows/hero */
+.row-title,.row-sub,.card-title,.card-sub,.hero-title,.hero-sub,
+.mini-title,.mini-sub{unicode-bidi:plaintext}
+.np-action{font-size:9.5px;letter-spacing:0}
+.np-action:last-child{flex:1.35}
