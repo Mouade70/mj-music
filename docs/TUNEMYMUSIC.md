@@ -48,3 +48,14 @@ the choice in MJ (`mj-tmm-last`) and opens the share page; Arabic step
 guidance explains login → My library → add there, honestly states MJ sees
 nothing back, and a "تم، رجعت" button imports the playlist into the MJ
 library locally as `<name> · <destination>` (deduped by name).
+
+## Official method audit (2026-12-28)
+Read developers/api + /mcp in full and tools/list live. Official method:
+REST share-music (Premium key) or MCP create_playlist_link (free noauth)
+→ share page → user chooses destination service on TuneMyMusic's page.
+No destination parameter, no callback in either surface.
+Fixes applied to match schema precisely: MCP initialize handshake +
+notifications/initialized before tools/call; conversation_ref stored and
+passed back; description field sent; ISRC now included for liked_songs too.
+Verified live: REST 401 without key; MCP call returned share/8piLb8yv1R
+with conversation_ref; share page 200.
