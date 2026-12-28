@@ -1736,7 +1736,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 
 /* ============================================================
    Professional upgrade: legal, wizard, brand tiles, search
-   states, a11y (skip link / focus / semantic rows), sleep UI.
+   states, a11y (skip link / focus / semantic rows).
    ============================================================ */
 
 /* skip link */
@@ -1845,9 +1845,6 @@ button.lyric-line{display:block;width:100%;text-align:start}
 .wizard-success .btn{margin-top:10px;padding-inline:22px}
 .tmm-saved{display:flex;align-items:center;gap:6px}
 
-/* sleep timer (MM010) */
-.sleep-remaining{font-size:15px;color:var(--label-2);margin:2px 0 10px;
-  font-variant-numeric:tabular-nums}
 .menu-item.danger{color:var(--accent)}
 
 @media (prefers-reduced-motion:reduce){
@@ -2047,3 +2044,29 @@ button.lyric-line{display:block;width:100%;text-align:start}
 @media (prefers-reduced-motion:reduce){
   .lyric-line{filter:none;transform:none;transition:none}
 }
+
+/* ---------- Word-by-word lyrics + Karaoke (Apple Music Sing) ---------- */
+.lyric-line{font-family:Inter,"IBM Plex Sans Arabic",system-ui,sans-serif;
+  font-weight:700;letter-spacing:-.015em}
+.lyric-line:lang(ar),[dir="rtl"] .lyric-line{
+  font-family:"IBM Plex Sans Arabic",Inter,system-ui,sans-serif;letter-spacing:0}
+.lyric-line.bg-vocal{font-family:"Instrument Serif","IBM Plex Sans Arabic",serif;
+  font-style:italic;font-weight:400}
+.lyric-word{color:rgba(255,255,255,.38);transition:color .18s var(--ease)}
+.lyric-word.sung{color:#fff}
+.lyric-word.singing{
+  background:linear-gradient(90deg,#fff var(--wp,0%),rgba(255,255,255,.38) var(--wp,0%));
+  -webkit-background-clip:text;background-clip:text;
+  -webkit-text-fill-color:transparent;color:transparent}
+[dir="rtl"] .lyric-word.singing{
+  background:linear-gradient(270deg,#fff var(--wp,0%),rgba(255,255,255,.38) var(--wp,0%));
+  -webkit-background-clip:text;background-clip:text}
+.lyric-word.bg{font-family:"Instrument Serif","IBM Plex Sans Arabic",serif;font-style:italic}
+.sing-sheet h3{display:flex;align-items:center;gap:8px}
+.sing-sheet .menu-item.accent{color:var(--accent)}
+.vocal-slider{display:block;margin:14px 2px 4px}
+.vocal-slider>span:first-child{font-size:15px;font-weight:600}
+.vocal-slider input[type="range"]{width:100%;margin:12px 0 4px;accent-color:var(--accent);height:32px}
+.vocal-ends{display:flex;justify-content:space-between;font-size:12px;color:var(--label-2)}
+.sing-note{font-size:13px;line-height:1.5;color:var(--label-2);margin:10px 2px 14px}
+@media (prefers-reduced-motion:reduce){.lyric-word{transition:none}}

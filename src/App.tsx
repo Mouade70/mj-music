@@ -16,7 +16,7 @@ import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './e
 import { searchAll } from './engine/search';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
-import { usePlayer, useCurrent } from './store';
+import { usePlayer, useCurrent, audio } from './store';
 import { BrandIcon, type ServiceId } from './brands';
 import { Spinner, LottieView } from './components/anim';
 import { TuneMyMusicWizard } from './components/Wizard';
@@ -41,22 +41,6 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
 };
 type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
 
-/** Live sleep-timer countdown (MM010): ticks every second while armed. */
-function useSleepRemaining(): number | null {
-  const sleepAt = usePlayer((s) => s.sleepAt);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!sleepAt) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [sleepAt]);
-  return sleepAt ? Math.max(0, sleepAt - now) : null;
-}
-const fmtRemaining = (ms: number) => {
-  const sec = Math.ceil(ms / 1000);
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-};
 
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
@@ -122,10 +106,10 @@ export default function App() {
   const activeTab = Math.max(0, tabs.findIndex((x) => x.name ===
     (searching ? prevTab.current.name : route.name)));
   return (
-    <div className="app">
+    <div className="app notranslate" translate="no">
       <a className="skip-link" href="#main-content">{t.skipToContent}</a>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
+        <div className="brand notranslate" translate="no"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
         <button type="button" className="searchbox side-search" onClick={openSearch} aria-label={t.search}>
           <Icon name="search" size={16} /><span>{t.search}</span>
         </button>
@@ -846,7 +830,6 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const { t } = ctx;
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
-  const sleepAt = usePlayer((s) => s.sleepAt); const setSleep = usePlayer((s) => s.setSleep);
   const [size, setSize] = useState(0);
   useEffect(() => { void downloadsSize().then(setSize).catch(() => {}); }, []);
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -854,7 +837,6 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const Seg = ({ value, options, onChange }: { value: string; options: [string, string][]; onChange: (v: string) => void }) => (
     <span className="segmented">{options.map(([v, l]) => (
       <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
-  const sleepRemaining = useSleepRemaining();
   return <div className="page">
     <h1 className="large-title">{t.settings}</h1>
     <div className="settings-group">
@@ -862,12 +844,6 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night']]} onChange={setEq} /></Row>
-      <Row label={sleepRemaining !== null
-          ? `${t.sleepTimer} · ${fmtRemaining(sleepRemaining)} ${t.sleepRemaining}`
-          : t.sleepTimer}>
-        <Seg value={sleepAt ? 'on' : 'off'}
-          options={[['off', t.off], ['15', '15'], ['30', '30'], ['45', '45'], ['60', '60'], ['90', '90']]}
-          onChange={(v) => setSleep(v === 'off' ? null : Number(v))} /></Row>
       <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
     </div>
     <h2 className="settings-heading">{t.legal}</h2>
@@ -912,14 +888,22 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
 
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
   const current = useCurrent();
-  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo, sleepAt, setSleep } = usePlayer();
+  const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo, karaoke, vocalLevel, setKaraoke, setVocalLevel } = usePlayer();
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
-  const [sleepOpen, setSleepOpen] = useState(false);
-  const sleepRemaining = useSleepRemaining();
+  const [singOpen, setSingOpen] = useState(false);
+  // Smooth clock for word-by-word sweep (timeupdate alone is ~4Hz).
+  const [nowPos, setNowPos] = useState(position);
+  useEffect(() => {
+    if (view !== 'lyrics') { setNowPos(position); return; }
+    let raf = 0;
+    const tick = () => { setNowPos(audio.currentTime); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [view, position]);
   const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const meta = document.querySelector('meta[name=theme-color]');
@@ -942,9 +926,9 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const activeLine = useMemo(() => {
     if (!lines) return -1;
     let idx = -1;
-    lines.forEach((l, i) => { if (l.time >= 0 && position >= l.time) idx = i; });
+    lines.forEach((l, i) => { if (l.time >= 0 && nowPos >= l.time) idx = i; });
     return idx;
-  }, [lines, position]);
+  }, [lines, nowPos]);
   useEffect(() => {
     if (view !== 'lyrics') return;
     lyricRef.current?.querySelector('.lyric-line.active')
@@ -972,10 +956,21 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           ? <p className="lyrics-loading" role="status">
               <Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p>
           : lines && lines.length ? lines.map((l, i) => (
-            <button type="button" key={i}
-              className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${i === activeLine ? 'active' : ''} ${activeLine >= 0 && i < activeLine ? 'past' : ''} ${activeLine >= 0 ? `dist-${Math.min(3, Math.abs(i - activeLine))}` : ''}`}
+            <button type="button" key={i} dir="auto"
+              className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === activeLine ? 'active' : ''} ${activeLine >= 0 && i < activeLine ? 'past' : ''} ${activeLine >= 0 ? `dist-${Math.min(3, Math.abs(i - activeLine))}` : ''}`}
               aria-current={i === activeLine ? 'true' : undefined}
-              onClick={() => l.time >= 0 && seek(l.time)}>{l.text || '♪'}</button>
+              onClick={() => l.time >= 0 && seek(l.time)}>
+              {i === activeLine && l.words?.length
+                ? l.words.map((w, j) => {
+                    const wp = Math.min(1, Math.max(0,
+                      (nowPos - w.start) / Math.max(0.05, w.end - w.start)));
+                    return <span key={j}
+                      className={`lyric-word ${w.background ? 'bg' : ''} ${nowPos >= w.end ? 'sung' : nowPos >= w.start ? 'singing' : ''}`}
+                      style={{ '--wp': `${wp * 100}%` } as React.CSSProperties}>
+                      {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>;
+                  })
+                : (l.text || '♪')}
+            </button>
           )) : <p className="lyric-line active">{t.noLyrics}</p>}
       </div>}
       {view === 'queue' && <div className="queue-list">
@@ -1027,12 +1022,10 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
           <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
           <span>{t.repeat}</span></button>
-        <button className={`np-action ${sleepAt ? 'accent' : ''}`} aria-haspopup="dialog"
-          aria-label={sleepRemaining !== null
-            ? `${t.sleepTimer}: ${fmtRemaining(sleepRemaining)} ${t.sleepRemaining}` : t.sleepTimer}
-          title={t.sleepTimer} onClick={() => setSleepOpen(true)}>
-          <Icon name="clock" size={20} />
-          <span dir="ltr">{sleepRemaining !== null ? fmtRemaining(sleepRemaining) : t.sleepShort}</span></button>
+        <button className={`np-action ${karaoke ? 'accent' : ''}`} aria-haspopup="dialog"
+          aria-label={t.karaoke} title={t.karaoke} aria-pressed={karaoke}
+          onClick={() => setSingOpen(true)}>
+          <Icon name="mic" size={20} /><span>{t.sing}</span></button>
         <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
           <Icon name="share" size={20} /><span>{t.share}</span></button>
         <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue} aria-pressed={view === 'queue'}
@@ -1040,25 +1033,27 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           <Icon name="queue" size={22} /><span>{t.queueShort}</span></button>
       </GlassSurface>
     </div>
-    {sleepOpen && (
-      <div className="sheet-backdrop" onClick={() => setSleepOpen(false)}>
-        <div className="sheet" role="dialog" aria-modal="true" aria-label={t.sleepTimer}
+    {singOpen && (
+      <div className="sheet-backdrop" onClick={() => setSingOpen(false)}>
+        <div className="sheet sing-sheet" role="dialog" aria-modal="true" aria-label={t.karaoke}
           onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => { if (e.key === 'Escape') setSleepOpen(false); }}>
-          <h3>{t.sleepTimer}</h3>
-          {sleepRemaining !== null && (
-            <p className="sleep-remaining" role="status">
-              {fmtRemaining(sleepRemaining)} {t.sleepRemaining}</p>)}
-          {[15, 30, 45, 60, 90].map((m) => (
-            <button key={m} type="button" className="menu-item"
-              onClick={() => { setSleep(m); setSleepOpen(false); }}>
-              <Icon name="clock" size={20} />{m} {t.minutes}</button>))}
-          {sleepAt && (
-            <button type="button" className="menu-item danger"
-              onClick={() => { setSleep(null); setSleepOpen(false); }}>
-              <Icon name="x" size={20} />{t.sleepOff}</button>)}
+          onKeyDown={(e) => { if (e.key === 'Escape') setSingOpen(false); }}>
+          <h3><Icon name="mic" size={22} /> {t.karaoke}</h3>
+          <button type="button" className={`menu-item ${karaoke ? 'accent' : ''}`}
+            aria-pressed={karaoke}
+            onClick={() => { setKaraoke(!karaoke); if (!karaoke) setView('lyrics'); }}>
+            <Icon name={karaoke ? 'check' : 'mic'} size={20} />{t.singAlong}</button>
+          <label className="vocal-slider">
+            <span>{t.vocalLevel}</span>
+            <input type="range" min={0} max={100} step={1}
+              value={Math.round(vocalLevel * 100)} dir="ltr"
+              aria-label={t.vocalLevel}
+              onChange={(e) => { setVocalLevel(Number(e.target.value) / 100); if (!karaoke) setKaraoke(true); }} />
+            <span className="vocal-ends" dir="ltr"><span>{t.off}</span><span>{t.vocals}</span></span>
+          </label>
+          <p className="sing-note">{t.karaokeNote}</p>
           <button type="button" className="btn" autoFocus
-            onClick={() => setSleepOpen(false)}>{t.cancel}</button>
+            onClick={() => setSingOpen(false)}>{t.done}</button>
         </div>
       </div>)}
   </div>;

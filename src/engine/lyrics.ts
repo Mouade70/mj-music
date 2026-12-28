@@ -21,9 +21,23 @@
 import { cleanArtist, cleanTitle, coreTitle, norm, primaryArtist, stringSimilarity } from './text';
 import { LruCache } from './cache';
 
+export interface LyricWord {
+  text: string;
+  start: number; // seconds
+  end: number;   // seconds
+  /** True when the timing came from Enhanced LRC tags, false when estimated. */
+  exact: boolean;
+  /** Background/ad-lib vocal (parenthesised or [bg:] in the source). */
+  background?: boolean;
+}
+
 export interface LyricLine {
   time: number; // seconds, -1 = unsynced plain line
+  end?: number; // seconds, when known/estimated
   text: string;
+  words?: LyricWord[];
+  /** lead = main vocal, background = ad-lib/backing, duet = second voice. */
+  vocal?: 'lead' | 'background' | 'duet';
 }
 
 export interface LyricsResult {
@@ -233,35 +247,105 @@ export async function fetchLyrics(
   return result?.lines ?? null;
 }
 
+const WORD_TAG = /<(\d+):(\d+(?:\.\d+)?)>/g;
+
+/**
+ * Estimate word timings inside one synced line: the line's span is split
+ * proportionally to word length (longer words are sung longer), with a
+ * small lead-in so the first word does not start exactly on the line tag.
+ * Honest estimation — `exact:false` marks every estimated word.
+ */
+export function estimateWords(text: string, start: number, end: number): LyricWord[] {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  if (!tokens.length || end <= start) return [];
+  const weights = tokens.map((w) => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length) + 1);
+  const total = weights.reduce((a, b) => a + b, 0);
+  const span = end - start;
+  let t = start;
+  return tokens.map((w, i) => {
+    const dur = (weights[i] / total) * span;
+    const word: LyricWord = {
+      text: w, start: t, end: i === tokens.length - 1 ? end : t + dur,
+      exact: false, background: /^\(.*\)$/.test(w) || undefined,
+    };
+    t += dur;
+    return word;
+  });
+}
+
+/** Attach end times + word timings to synced lines (exact tags win). */
+function finishLines(lines: LyricLine[]): LyricLine[] {
+  const synced = lines.filter((l) => l.time >= 0).sort((a, b) => a.time - b.time);
+  synced.forEach((line, i) => {
+    const next = synced[i + 1]?.time;
+    // A line rarely sings past ~6s; cap the span so a long instrumental
+    // gap does not stretch the last words across it.
+    line.end = next != null ? Math.min(next, line.time + 6) : line.time + 4;
+    if (line.end <= line.time) line.end = line.time + 0.5;
+    if (!line.words?.length && line.text) {
+      line.words = estimateWords(line.text, line.time, line.end);
+    } else if (line.words?.length) {
+      // Exact word starts: each word ends where the next begins.
+      line.words.forEach((w, j) => {
+        w.end = line.words![j + 1]?.start ?? Math.max(line.end!, w.start + 0.3);
+      });
+    }
+  });
+  return synced;
+}
+
 /**
  * Parse LRC (synced) or plain lyrics. Handles multi-timestamp lines,
- * metadata tags, word-sync tags, and timestamps embedded in plain text.
- * Returns null for empty/instrumental placeholders.
+ * metadata tags, Enhanced LRC word-sync tags "<00:01.00>word" (kept as
+ * exact word timings), [bg:] background-vocal lines, and timestamps
+ * embedded in plain text. Returns null for empty/instrumental placeholders.
  */
 export function parseLyrics(raw?: string | null): LyricLine[] | null {
   if (!raw?.trim()) return null;
   const lines: LyricLine[] = [];
   for (const rawLine of raw.split('\n')) {
-    const line = rawLine.replace(/<\d+:\d+(?:\.\d+)?>/g, '').trimEnd(); // word-sync tags
+    let line = rawLine.trimEnd();
+    let vocal: LyricLine['vocal'] = 'lead';
+    const bg = line.match(/^\s*\[bg:\s*(.*?)\]\s*$/i);
+    if (bg) { vocal = 'background'; line = bg[1]; }
     const stamps = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
     if (stamps.length) {
-      const text = line.replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g, '').trim();
+      const body = line.replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g, '').trim();
+      // Enhanced LRC: <mm:ss.xx>word segments carry exact word starts.
+      const wordTags = [...body.matchAll(WORD_TAG)];
+      let words: LyricWord[] | undefined;
+      let text = body;
+      if (wordTags.length >= 2) {
+        words = [];
+        wordTags.forEach((m, i) => {
+          const segStart = (m.index ?? 0) + m[0].length;
+          const segEnd = wordTags[i + 1]?.index ?? body.length;
+          const seg = body.slice(segStart, segEnd).trim();
+          const start = Number(m[1]) * 60 + Number(m[2]);
+          for (const w of seg.split(/\s+/).filter(Boolean)) {
+            words!.push({ text: w, start, end: start, exact: true,
+              background: /^\(.*\)$/.test(w) || undefined });
+          }
+        });
+        text = words.map((w) => w.text).join(' ');
+        if (!words.length) words = undefined;
+      } else {
+        text = body.replace(WORD_TAG, '').trim();
+      }
+      if (/^\(.*\)$/.test(text)) vocal = 'background';
       for (const m of stamps) {
-        lines.push({ time: Number(m[1]) * 60 + Number(m[2]), text });
+        lines.push({ time: Number(m[1]) * 60 + Number(m[2]), text, words, vocal });
       }
     } else if (/^\[(ar|ti|al|by|offset|length|re|ve):/i.test(line.trim())) {
       continue; // LRC metadata, not a lyric
     } else if (line.trim()) {
-      lines.push({ time: -1, text: line.trim() });
+      lines.push({ time: -1, text: line.replace(WORD_TAG, '').trim(), vocal });
     }
   }
   if (!lines.some((l) => l.text)) return null;
-  // Synced lines in time order; unsynced keep document order.
   if (lines.some((l) => l.time >= 0)) {
-    return lines
-      .filter((l) => l.time >= 0)
-      .sort((a, b) => a.time - b.time)
-      .filter((l, i, arr) => i === 0 || l.time !== arr[i - 1].time || l.text !== arr[i - 1].text);
+    const done = finishLines(lines.filter((l) => l.time >= 0));
+    return done.filter((l, i, arr) => i === 0 || l.time !== arr[i - 1].time || l.text !== arr[i - 1].text);
   }
   return lines;
 }

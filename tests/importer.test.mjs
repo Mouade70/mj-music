@@ -75,3 +75,28 @@ test('lyrics parser sanity (synced + plain)', () => {
   assert.equal(parseLyrics(''), null);
   assert.equal(parseLyrics(null), null);
 });
+
+test('word-by-word: estimated timings fill the line span in order', () => {
+  const lines = parseLyrics('[00:10.00] Only love never hesitates\n[00:14.00] next line here');
+  const w = lines[0].words;
+  assert.equal(w.length, 4);
+  assert.equal(w[0].start, 10);
+  assert.equal(w[3].end, 14);
+  assert.ok(w.every((x) => x.exact === false));
+  for (let i = 1; i < w.length; i++) assert.ok(w[i].start >= w[i - 1].end - 1e-9);
+});
+
+test('word-by-word: Enhanced LRC tags are exact timings', () => {
+  const lines = parseLyrics('[00:10.00] <00:10.00>Only <00:10.60>love <00:11.20>never\n[00:14.00] next');
+  const w = lines[0].words;
+  assert.deepEqual(w.map((x) => x.text), ['Only', 'love', 'never']);
+  assert.deepEqual(w.map((x) => x.start), [10, 10.6, 11.2]);
+  assert.ok(w.every((x) => x.exact === true));
+  assert.equal(w[0].end, 10.6);
+});
+
+test('background vocal lines are marked', () => {
+  const lines = parseLyrics('[00:10.00] (ooh ooh)\n[00:14.00] lead line');
+  assert.equal(lines[0].vocal, 'background');
+  assert.equal(lines[1].vocal, 'lead');
+});

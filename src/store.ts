@@ -18,7 +18,9 @@ interface PlayerState {
   seek: (s: number) => void; setShuffle: (v: boolean) => void; cycleRepeat: () => void;
   setQuality: (q: Quality) => void; enqueueNext: (t: Track) => void;
   jumpTo: (i: number) => void; startRadio: (t: Track) => Promise<void>;
-  clearError: () => void; sleepAt: number | null; setSleep: (min: number | null) => void; eq: string; setEq: (v: string) => void;
+  clearError: () => void; eq: string; setEq: (v: string) => void;
+  /** Karaoke (Apple Music Sing style): vocalLevel 1 = full vocals, 0 = centre vocal removed. */
+  karaoke: boolean; vocalLevel: number; setKaraoke: (on: boolean) => void; setVocalLevel: (v: number) => void;
 }
 export const audio = new Audio();
 audio.preload = 'auto';
@@ -68,7 +70,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   if (!url) { set({ loading: false, playing: false, error: 'unavailable' }); return; }
   // MM003: restore the persisted EQ preset before assigning src, so the
   // graph/crossOrigin are in place for this resource from the first byte.
-  if (get().eq !== 'flat' || eqCtx) applyEq(get().eq, { srcAboutToChange: true });
+  if (get().eq !== 'flat' || get().karaoke || eqCtx) ensureGraph({ srcAboutToChange: true });
   if (stale()) return;
   audio.src = url;
   committedToken = req;
@@ -156,7 +158,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (!audio.src || committedTrackId !== track.id) { void loadAndPlay(get, set); return; }
     if (!audio.paused) { set({ playing: true }); return; } // already playing: no-op
     // MM003: first resume with a persisted non-flat preset builds the graph.
-    if (get().eq !== 'flat' || eqCtx) applyEq(get().eq);
+    if (get().eq !== 'flat' || get().karaoke || eqCtx) ensureGraph();
     committedToken = playbackGuard.next(); // re-own media events for this src
     const req = committedToken;
     void audio.play()
@@ -169,7 +171,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   pause: () => {
     // Invalidate any in-flight load so it cannot start playing after the
-    // user (or MediaSession/sleep timer) asked for silence.
+    // user (or MediaSession) asked for silence.
     playbackGuard.invalidate();
     audio.pause();
     set({ playing: false, loading: false });
@@ -244,8 +246,14 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       if (more.length) { set({ queue: [t, ...more.filter((x) => x.id !== t.id)] }); rebuildOrder(get); }
     } catch { /* keep single track */ }
   },
-  sleepAt: null,
-  setSleep: (min) => { set({ sleepAt: min ? Date.now() + min * 60000 : null }); },
+  karaoke: false,
+  vocalLevel: Math.min(1, Math.max(0, Number(localStorage.getItem('mj-vocal') ?? 0.35))),
+  setKaraoke: (on) => { set({ karaoke: on }); if (on) ensureGraph(); applyKaraoke(); },
+  setVocalLevel: (v) => {
+    const level = Math.min(1, Math.max(0, v));
+    localStorage.setItem('mj-vocal', String(level));
+    set({ vocalLevel: level }); if (get().karaoke) { ensureGraph(); applyKaraoke(); }
+  },
   eq: localStorage.getItem('mj-eq') || 'flat',
   setEq: (v) => { localStorage.setItem('mj-eq', v); set({ eq: v }); applyEq(v); },
   clearError: () => set({ error: null }),
@@ -270,31 +278,24 @@ audio.addEventListener('error', () => {
 });
 export const useCurrent = () => usePlayer((s) => s.queue[s.index]);
 
-// Equalizer via WebAudio (best-effort; needs CORS-clean stream)
+// WebAudio graph: EQ + Karaoke vocal attenuation (Apple Music Sing style).
+// Karaoke is mid/side centre removal: out = side + vocalLevel * mid, i.e.
+// outL = ((1+v)L + (v-1)R)/2, outR = ((v-1)L + (1+v)R)/2. v=1 is identity,
+// v=0 removes whatever sits dead-centre (usually the lead vocal). It needs
+// a CORS-clean stream (Saavn/Audius/blob downloads are); a non-CORS stream
+// would output silence through MediaElementSource, so the graph is only
+// built when EQ is non-flat or karaoke is on, and the UI says so honestly.
 let eqCtx: AudioContext | null = null; let eqFilters: BiquadFilterNode[] = [];
+let karaokeGains: GainNode[] = []; // [L->L, R->L, L->R, R->R]
 const EQ_PRESETS: Record<string, number[]> = {
   flat: [0,0,0,0,0], bass: [7,4,0,-1,0], vocal: [-2,0,4,3,1], treble: [0,-1,0,4,7], night: [3,2,0,-2,-4],
 };
-/**
- * Apply an EQ preset, building the WebAudio graph on first use.
- *
- * MM003: a persisted non-flat preset is restored by loadAndPlay/play (this
- * used to only run from setEq, so the preset silently did nothing after a
- * reload until the user re-picked it). The graph is only built for a
- * non-flat preset: routing through WebAudio requires a CORS-clean resource
- * (a non-CORS cross-origin stream outputs silence through
- * MediaElementSource), so flat playback keeps the plain element path.
- * When the graph is built after a src is already loaded without
- * crossOrigin, the resource is reloaded with crossOrigin set, preserving
- * position and play state; when `srcAboutToChange` is set the caller is
- * about to assign a fresh src, so only crossOrigin is prepared.
- */
-function applyEq(name: string, opts: { srcAboutToChange?: boolean } = {}) {
+function ensureGraph(opts: { srcAboutToChange?: boolean } = {}) {
   try {
     if (!eqCtx) {
-      if (name === 'flat') return; // nothing to do; keep the plain path
       const needsReload =
-        !opts.srcAboutToChange && !!audio.src && audio.crossOrigin !== 'anonymous';
+        !opts.srcAboutToChange && !!audio.src && !audio.src.startsWith('blob:') &&
+        audio.crossOrigin !== 'anonymous';
       const at = audio.currentTime;
       const wasPlaying = !audio.paused && !audio.ended;
       audio.crossOrigin = 'anonymous';
@@ -302,11 +303,9 @@ function applyEq(name: string, opts: { srcAboutToChange?: boolean } = {}) {
         const src = audio.src;
         audio.src = src; // refetch as a CORS resource
         if (at > 0) {
-          audio.addEventListener(
-            'loadedmetadata',
-            () => { try { audio.currentTime = at; } catch { /* seek best-effort */ } },
-            { once: true },
-          );
+          audio.addEventListener('loadedmetadata',
+            () => { try { audio.currentTime = at; } catch { /* best-effort */ } },
+            { once: true });
         }
       }
       eqCtx = new AudioContext();
@@ -315,18 +314,38 @@ function applyEq(name: string, opts: { srcAboutToChange?: boolean } = {}) {
       eqFilters = freqs.map((f) => { const b = eqCtx!.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = 0.9; return b; });
       let node: AudioNode = src;
       for (const f of eqFilters) { node.connect(f); node = f; }
-      node.connect(eqCtx.destination);
+      // Karaoke mid/side matrix after EQ.
+      const splitter = eqCtx.createChannelSplitter(2);
+      const merger = eqCtx.createChannelMerger(2);
+      karaokeGains = [0, 1, 2, 3].map(() => eqCtx!.createGain());
+      node.connect(splitter);
+      splitter.connect(karaokeGains[0], 0); karaokeGains[0].connect(merger, 0, 0); // L->L
+      splitter.connect(karaokeGains[1], 1); karaokeGains[1].connect(merger, 0, 0); // R->L
+      splitter.connect(karaokeGains[2], 0); karaokeGains[2].connect(merger, 0, 1); // L->R
+      splitter.connect(karaokeGains[3], 1); karaokeGains[3].connect(merger, 0, 1); // R->R
+      merger.connect(eqCtx.destination);
       if (needsReload && wasPlaying) void audio.play().catch(() => {});
     }
     void eqCtx.resume().catch(() => {});
-    const gains = EQ_PRESETS[name] || EQ_PRESETS.flat;
-    eqFilters.forEach((f, i) => { f.gain.value = gains[i] || 0; });
-  } catch { /* EQ unavailable for this stream */ }
+    applyEqGains(); applyKaraoke();
+  } catch { /* graph unavailable for this stream */ }
 }
-setInterval(() => {
-  const at = usePlayer.getState().sleepAt;
-  if (at && Date.now() >= at) {
-    usePlayer.getState().pause(); // also cancels any in-flight load
-    usePlayer.setState({ sleepAt: null });
-  }
-}, 5000);
+function applyEqGains() {
+  const gains = EQ_PRESETS[usePlayer.getState().eq] || EQ_PRESETS.flat;
+  eqFilters.forEach((f, i) => { f.gain.value = gains[i] || 0; });
+}
+function applyKaraoke() {
+  if (!karaokeGains.length) return;
+  const s = usePlayer.getState();
+  const v = s.karaoke ? s.vocalLevel : 1;
+  const t = eqCtx?.currentTime ?? 0;
+  const set = (g: GainNode, val: number) => {
+    try { g.gain.setTargetAtTime(val, t, 0.03); } catch { g.gain.value = val; }
+  };
+  set(karaokeGains[0], (1 + v) / 2); set(karaokeGains[1], (v - 1) / 2);
+  set(karaokeGains[2], (v - 1) / 2); set(karaokeGains[3], (1 + v) / 2);
+}
+function applyEq(name: string) {
+  if (name === 'flat' && !eqCtx && !usePlayer.getState().karaoke) return;
+  ensureGraph();
+}
