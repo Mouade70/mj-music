@@ -1157,8 +1157,11 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [scrubbing, setScrubbing] = useState(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [volume, setVolume] = useState(() => {
-    const v = Number(localStorage.getItem('mj-volume')); return v > 0 && v <= 1 ? v : 1;
+    const raw = localStorage.getItem('mj-volume');
+    const v = Number(raw); return raw !== null && v >= 0 && v <= 1 ? v : 1;
   });
+  const prevVolume = useRef(1);
+  const [copied, setCopied] = useState(false);
   useEffect(() => { audio.volume = volume; localStorage.setItem('mj-volume', String(volume)); }, [volume]);
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
@@ -1187,7 +1190,14 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   };
   const share = async () => {
     const data = { title: `${current.title} — ${current.artist}`, text: `${current.title} · ${current.artist}`, url: location.href };
-    try { if (navigator.share) await navigator.share(data); else await navigator.clipboard.writeText(`${data.text} ${data.url}`); } catch { /* dismissed */ }
+    try {
+      if (navigator.share) await navigator.share(data);
+      else { await navigator.clipboard.writeText(`${data.text} ${data.url}`); setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    } catch { /* dismissed */ }
+  };
+  const toggleMute = () => {
+    if (volume > 0) { prevVolume.current = volume; setVolume(0); }
+    else setVolume(prevVolume.current > 0 ? prevVolume.current : 1);
   };
   return <div className={`np ${playing ? 'playing' : ''}`}
     onTouchStart={(e) => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
@@ -1219,15 +1229,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <LyricsView lines={lines} t={t} seek={seek} scale={lyricScale} />
       </div>}
       {view === 'queue' && <div className="queue-list">
-        <div className="queue-head"><h3>{t.queue}</h3>
-          <span className="queue-tools">
-            <button className={`np-bottom-btn ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle}
-              aria-pressed={shuffle} onClick={() => setShuffle(!shuffle)}>
-              <Icon name="shuffle" size={20} /></button>
-            <button className={`np-bottom-btn ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat}
-              aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
-              <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span></button>
-          </span></div>
+        <div className="queue-head"><h3>{t.queue}</h3></div>
         {queue.map((tr, i) => (
           <div key={tr.id + i} className={`row ${i === index ? 'playing' : ''}`}>
             <button type="button" className="row-hit" onClick={() => jumpTo(i)}
@@ -1266,22 +1268,33 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
         <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
       </div>
-      <div className="np-volume" dir="ltr">
-        <Icon name="volume" size={15} />
-        <input type="range" min={0} max={1} step={0.01} value={volume} aria-label={t.volume}
-          style={{ '--pct': `${volume * 100}%` } as React.CSSProperties}
-          onChange={(e) => setVolume(Number(e.target.value))} />
-        <Icon name="volume" size={19} />
-      </div>
-      <div className="np-bottom">
-        <button className={`np-bottom-btn ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics}
-          aria-pressed={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
-          <Icon name="lyrics" size={24} /></button>
-        <button className="np-bottom-btn" aria-label={t.share} onClick={() => void share()}>
-          <Icon name="airplay" size={24} /></button>
-        <button className={`np-bottom-btn ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue}
-          aria-pressed={view === 'queue'} onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
-          <Icon name="queue" size={24} /></button>
+      <div className="np-dock">
+        <div className="np-volume" dir="ltr">
+          <button className="np-mute" onClick={toggleMute}
+            aria-label={volume > 0 ? t.mute : t.unmute} aria-pressed={volume === 0}>
+            <Icon name="volume" size={17} /></button>
+          <input type="range" min={0} max={1} step={0.01} value={volume} aria-label={t.volume}
+            style={{ '--pct': `${volume * 100}%` } as React.CSSProperties}
+            onChange={(e) => setVolume(Number(e.target.value))} />
+          <span className="np-volume-pct">{Math.round(volume * 100)}%</span>
+        </div>
+        <div className="np-bottom">
+          <button className={`np-bottom-btn ${view === 'lyrics' ? 'accent' : ''}`}
+            aria-pressed={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
+            <Icon name="lyrics" size={22} /><span>{t.lyrics}</span></button>
+          <button className={`np-bottom-btn ${shuffle ? 'accent' : ''}`}
+            aria-pressed={shuffle} onClick={() => setShuffle(!shuffle)}>
+            <Icon name="shuffle" size={22} /><span>{t.shuffle}</span></button>
+          <button className={`np-bottom-btn ${copied ? 'accent' : ''}`} onClick={() => void share()}>
+            <Icon name="share" size={22} /><span>{copied ? t.copied : t.share}</span></button>
+          <button className={`np-bottom-btn ${repeat !== 'off' ? 'accent' : ''}`}
+            aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
+            <span className="np-action-icon"><Icon name="repeat" size={22} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
+            <span>{t.repeat}</span></button>
+          <button className={`np-bottom-btn ${view === 'queue' ? 'accent' : ''}`}
+            aria-pressed={view === 'queue'} onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
+            <Icon name="queue" size={22} /><span>{t.queueShort}</span></button>
+        </div>
       </div>
     </div>
   </div>;
