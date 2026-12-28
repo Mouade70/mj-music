@@ -221,7 +221,29 @@ export async function globalChartTracks(limit = 20): Promise<Track[]> {
 
 const COUNTRY_CODES: Record<string, string> = {
   Algeria: 'dz', France: 'fr', USA: 'us', UK: 'gb', India: 'in', Egypt: 'eg', Morocco: 'ma',
+  Tunisia: 'tn', 'Saudi Arabia': 'sa', UAE: 'ae', Qatar: 'qa', Kuwait: 'kw', Jordan: 'jo',
+  Lebanon: 'lb', Iraq: 'iq', Palestine: 'ps', Libya: 'ly', Belgium: 'be', Switzerland: 'ch',
+  Spain: 'es', Italy: 'it', Germany: 'de', Canada: 'ca', Türkiye: 'tr', 'South Korea': 'kr',
+  Japan: 'jp', Brazil: 'br', Mexico: 'mx', Nigeria: 'ng', 'South Africa': 'za', Australia: 'au',
 };
+// Storefronts whose iTunes chart is empty (DZ/MA/TN verified): seed from
+// local-catalogue searches instead of silently showing France.
+const LOCAL_QUERIES: Record<string, string[]> = {
+  dz: ['Cheb Khaled', 'Soolking', 'Rai Algerien hits', 'Cheb Mami', 'Lounis Ait Menguellet'],
+  ma: ['Saad Lamjarred', 'Moroccan hits', 'Douzi', 'Hatim Ammor'],
+  tn: ['Balti', 'Tunisian hits', 'Saber Rebai', 'Latifa'],
+  ly: ['Libyan hits', 'Arabic hits'],
+  ps: ['Mohammed Assaf', 'Palestinian hits'],
+};
+async function localCountryTracks(cc: string, limit: number): Promise<Track[]> {
+  const queries = LOCAL_QUERIES[cc]; if (!queries) return [];
+  const lists = await Promise.all(queries.map((q) => searchSongs(q, 8).catch(() => [] as Track[])));
+  const seen = new Set<string>(); const out: Track[] = [];
+  // Round-robin so one artist does not fill the whole chart.
+  for (let i = 0; out.length < limit && lists.some((l) => l[i]); i++)
+    for (const l of lists) { const tr = l[i]; if (tr && !seen.has(tr.id)) { seen.add(tr.id); out.push(tr); if (out.length >= limit) break; } }
+  return out;
+}
 
 /**
  * Browse chart for a country chip. Storefronts with no published chart
@@ -230,15 +252,18 @@ const COUNTRY_CODES: Record<string, string> = {
  * India is only ever shown when the user explicitly picks it.
  */
 export async function countryChartTracks(country: string, limit = 20): Promise<Track[]> {
-  if (country === 'Global') return globalChartTracks(limit);
-  const cc = COUNTRY_CODES[country];
+  if (!country || country === 'Global' || country === 'global') return globalChartTracks(limit);
+  const cc = COUNTRY_CODES[country] || (/^[a-z]{2}$/.test(country) ? country : undefined);
   if (!cc) return globalChartTracks(limit);
-  let entries = await fetchItunesTopSongs(cc, Math.max(limit, 20)).catch(() => [] as ChartEntry[]);
-  if (entries.length < 5 && cc !== 'fr') {
-    entries = await fetchItunesTopSongs('fr', Math.max(limit, 20)).catch(() => entries);
+  const entries = await fetchItunesTopSongs(cc, Math.max(limit, 20)).catch(() => [] as ChartEntry[]);
+  if (entries.length >= 5) {
+    const tracks = await matchChartEntries(entries, limit);
+    if (tracks.length >= 4) return enrichArtwork(tracks);
   }
-  if (!entries.length) return globalChartTracks(limit);
-  const tracks = await matchChartEntries(entries, limit);
-  if (tracks.length < 4) return globalChartTracks(limit);
-  return enrichArtwork(tracks);
+  const local = await localCountryTracks(cc, limit);
+  if (local.length >= 4) return enrichArtwork(local);
+  // Last resort: blend local seeds with the global chart, local first.
+  const global = await globalChartTracks(limit).catch(() => [] as Track[]);
+  const merged = dedupe([...local, ...global]).slice(0, limit);
+  return merged.length ? enrichArtwork(merged) : global;
 }

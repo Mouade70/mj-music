@@ -4,16 +4,17 @@ import { GlassSurface } from './Glass';
 import { T, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
-import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, mapSong, mapAlbum, mapArtist } from './engine/saavn';
+import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist } from './engine/saavn';
 import { fetchLyrics, type LyricLine } from './engine/lyrics';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
 import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymusic';
-import { globalChartTracks, countryChartTracks } from './engine/global';
+import { countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
-import { searchAll } from './engine/search';
+import { searchAll, searchSuggestions } from './engine/search';
+import { COUNTRIES, countryName, guessCountry, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
@@ -39,7 +40,7 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   }, deps);
   return { data, err };
 };
-type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
+type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void; profile: Profile | null; setProfile: (p: Profile) => void };
 
 
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
@@ -58,6 +59,8 @@ export default function App() {
   const prevTab = useRef<Route>({ name: 'listen' });
   const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
+  const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
   const t = T[lang];
   const current = useCurrent();
   const error = usePlayer((s) => s.error);
@@ -97,7 +100,7 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [searching]);
   const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
-  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack };
+  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack, profile, setProfile };
   const tabs = [
     { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(lang) },
     { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(lang) },
@@ -185,6 +188,7 @@ export default function App() {
         </div>
       </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
+      {!profile && <Onboarding t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
     </div>
   );
@@ -195,7 +199,7 @@ function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
   return <header className="page-head">
     <h1 className="large-title">{title}</h1>
     <button className="profile-btn" aria-label={ctx.t.settings}
-      onClick={() => ctx.go({ name: 'settings' })}>MJ</button>
+      onClick={() => ctx.go({ name: 'settings' })}>{(ctx.profile?.name || 'MJ').slice(0, 2).toUpperCase()}</button>
   </header>;
 }
 function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
@@ -267,15 +271,55 @@ function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
 // Home chart = real global chart (iTunes US/FR + Deezer world) matched to
 // full streams; see engine/global.ts. No hardcoded/Bollywood defaults.
 
+
+/* ---------- First-run onboarding ---------- */
+function Onboarding({ t, lang, setLang, onDone }: { t: Strings; lang: Lang; setLang: (l: Lang) => void; onDone: (p: Profile) => void }) {
+  const [name, setName] = useState('');
+  const [country, setCountry] = useState(() => guessCountry());
+  const [filter, setFilter] = useState('');
+  const list = COUNTRIES.filter((c) => !filter ||
+    c.en.toLowerCase().includes(filter.toLowerCase()) || c.ar.includes(filter));
+  return <div className="onboard" role="dialog" aria-modal="true" aria-label={t.welcome}>
+    <div className="onboard-card">
+      <div className="onboard-mark" aria-hidden="true">MJ</div>
+      <h1>{t.welcome}</h1>
+      <p className="onboard-sub">{t.welcomeSub}</p>
+      <div className="segmented onboard-lang">
+        <button aria-pressed={lang === 'ar'} className={lang === 'ar' ? 'active' : ''} onClick={() => setLang('ar')}>العربية</button>
+        <button aria-pressed={lang === 'en'} className={lang === 'en' ? 'active' : ''} onClick={() => setLang('en')}>English</button>
+      </div>
+      <label className="onboard-label">{t.yourName}
+        <input className="onboard-input" value={name} maxLength={40} autoComplete="name"
+          placeholder={lang === 'ar' ? 'مثال: معاذ' : 'e.g. Mouade'}
+          onChange={(e) => setName(e.target.value)} /></label>
+      <label className="onboard-label">{t.country}
+        <input className="onboard-input" value={filter} placeholder={t.search}
+          onChange={(e) => setFilter(e.target.value)} aria-label={t.search} /></label>
+      <div className="onboard-countries" role="listbox" aria-label={t.country}>
+        {list.map((c) => (
+          <button key={c.code} role="option" aria-selected={country === c.code}
+            className={`onboard-country ${country === c.code ? 'active' : ''}`}
+            onClick={() => setCountry(c.code)}>
+            <span>{lang === 'ar' ? c.ar : c.en}</span>
+            {country === c.code && <Icon name="check" size={18} />}
+          </button>))}
+      </div>
+      <button className="btn btn-primary onboard-go" onClick={() => onDone({ name, country })}>{t.getStarted}</button>
+      <button className="onboard-skip" onClick={() => onDone({ name: '', country })}>{t.skip}</button>
+    </div>
+  </div>;
+}
+
 /* ---------- Listen Now ---------- */
 function ListenNow(ctx: Ctx) {
   const { t } = ctx;
-  const chart = useLive(() => globalChartTracks(20).catch(async () => {
+  const country = ctx.profile?.country || 'global';
+  const chart = useLive(() => countryChartTracks(country, 20).catch(async () => {
     const f = await (await fetch('/data/fallback.json')).json();
     const rows = ((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
     // Offline snapshot is Hindi-heavy; keep it last-resort and deprioritised.
     return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
-  }), []);
+  }), [country]);
   const made = useLive(() => madeForYou(), []);
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
   const albums = useLive(() => searchAlbums('greatest hits', 14).catch(async () =>
@@ -284,8 +328,11 @@ function ListenNow(ctx: Ctx) {
     ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist)), []);
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? t.goodMorning : hour < 18 ? t.goodAfternoon : t.goodEvening;
   return <div className="page">
     <PageHeader ctx={ctx} title={homeLabel(ctx.lang)} />
+    {ctx.profile?.name && <p className="greeting">{greet}, {ctx.profile.name}</p>}
     <Section title={t.topPicks} t={t}>
       {!hero && <div className="shelf"><div className="pick-card skeleton" aria-hidden="true" /></div>}
       {hero && <div className="shelf pick-shelf">{(chart.data || []).slice(0, 6).map((tr) => (
@@ -303,7 +350,7 @@ function ListenNow(ctx: Ctx) {
     ))}
     {recent.data && recent.data.length > 0 && (
       <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>)}
-    <Section title={t.topCharts} t={t}
+    <Section title={`${t.topIn} ${countryName(country, ctx.lang)}`} t={t}
       onSeeAll={chart.data ? () => ctx.go({ name: 'shelf', title: t.topCharts, tracks: chart.data! }) : undefined}>
       {chart.data?.length
         ? <Rows tracks={chart.data.slice(0, 8)} ctx={ctx} numbered />
@@ -316,10 +363,10 @@ function ListenNow(ctx: Ctx) {
 /* ---------- Browse ---------- */
 const GENRES = ['Pop', 'Rock', 'Hip-Hop', 'R&B', 'Electronic', 'Arabic', 'Jazz', 'Classical', 'Latin', 'K-Pop', 'Indie', 'Bollywood'];
 const MOODS = ['Chill', 'Workout', 'Focus', 'Party', 'Romance', 'Sleep', 'Drive', 'Acoustic'];
-const COUNTRIES = ['Global', 'Algeria', 'France', 'USA', 'UK', 'India', 'Egypt', 'Morocco'];
+const BROWSE_COUNTRIES = ['global', 'dz', 'fr', 'us', 'gb', 'in', 'eg', 'ma', 'sa', 'tr', 'kr'];
 function Browse(ctx: Ctx) {
   const { t } = ctx;
-  const [country, setCountry] = useState('Global');
+  const [country, setCountry] = useState(ctx.profile?.country || 'global');
   const chart = useLive(() => countryChartTracks(country, 20), [country]);
   const albums = useLive(() => searchAlbums('new album 2026', 14), []);
   return <div className="page">
@@ -332,8 +379,8 @@ function Browse(ctx: Ctx) {
       {MOODS.map((m) => <button key={m} className="chip" onClick={() => ctx.go({ name: 'search', q: `${m} playlist` })}>{m}</button>)}
     </div></Section>
     <Section title={t.topCharts} t={t}>
-      <div className="chip-row">{COUNTRIES.map((c) => (
-        <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{c}</button>))}</div>
+      <div className="chip-row">{BROWSE_COUNTRIES.map((c) => (
+        <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{countryName(c, ctx.lang)}</button>))}</div>
       <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
     </Section>
   </div>;
@@ -373,14 +420,31 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
   useEffect(() => { if (deb) logEvent('search', undefined, deb); }, [deb]);
   const [genre,setGenre]=useState(''); const [explicit,setExplicit]=useState<ExplicitFilter>('all'); const [sort,setSort]=useState<SortKey>('relevance');
   const [retryKey,setRetryKey]=useState(0);
-  const res = useLive(async () => { if (!deb) return null; const r=await searchAll(deb); return {...r, official: await enrichArtwork(r.official)}; }, [deb, retryKey]);
+  const [cat,setCat]=useState<'all'|'songs'|'artists'|'albums'|'playlists'>('all');
+  const [recent,setRecent]=useState<string[]>(() => loadRecentSearches());
+  // Instant suggestions while typing (Spotify instant search), light fetch.
+  const [sugg,setSugg]=useState<string[]>([]);
+  useEffect(() => {
+    const v=q.trim(); if (v.length<2 || v===deb) { setSugg([]); return; }
+    let on=true; const id=setTimeout(() => { void searchSuggestions(v).then((x)=>{ if(on) setSugg(x); }).catch(()=>{}); }, 180);
+    return () => { on=false; clearTimeout(id); };
+  }, [q, deb]);
+  const res = useLive(async () => {
+    if (!deb) return null;
+    const hist = await db.history.orderBy('at').reverse().limit(30).toArray().catch(() => []);
+    const boostArtists = [...new Set(hist.map((h) => h.track.artist))];
+    const r=await searchAll(deb, { boostArtists });
+    return {...r, official: await enrichArtwork(r.official)};
+  }, [deb, retryKey]);
+  useEffect(() => { if (deb && res.data) setRecent(pushRecentSearch(deb)); }, [deb, res.data]);
+  const playTop = usePlayer((s) => s.playTrack);
   const failedSources = res.data
     ? (Object.entries(res.data.sources) as [string, string][]).filter(([, v]) => v === 'failed').map(([k]) => k)
     : [];
   const sourceName = (k: string) => ({ saavn: 'JioSaavn', audius: 'Audius', itunes: 'iTunes', deezer: 'Deezer' } as Record<string, string>)[k] || k;
   const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
-  const browseQ = useLive(() => globalChartTracks(10).catch(() => [] as Track[]), []);
+  const browseQ = useLive(() => countryChartTracks(ctx.profile?.country || 'global', 10).catch(() => [] as Track[]), [ctx.profile?.country]);
   return <div className="page">
     <PageHeader ctx={ctx} title={t.search} />
     {/* desktop only — on iPhone the morphing glass field in the dock is the input */}
@@ -389,12 +453,43 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label={t.clearSearch}><Icon name="x" size={16} /></button>}
     </div>
     {!deb && <>
+      {recent.length > 0 && <Section title={t.recentSearches} t={t}>
+        <div className="chip-row">
+          {recent.map((r) => <button key={r} className="chip" onClick={() => setQ(r)}>{r}</button>)}
+          <button className="chip" onClick={() => setRecent(clearRecentSearches())}>{t.clearAll}</button>
+        </div></Section>}
+      {(browseQ.data?.length ?? 0) > 0 && <Section title={t.trending} t={t}>
+        <div className="chip-row">{(browseQ.data || []).slice(0, 8).map((tr) => (
+          <button key={tr.id} className="chip" onClick={() => setQ(`${tr.title} ${tr.artist}`)}>{tr.title}</button>))}</div>
+      </Section>}
       <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
         <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{g}</button>))}</div>
-      <Section title={t.topCharts} t={t}><Rows tracks={browseQ.data || []} ctx={ctx} numbered /></Section>
+      <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}><Rows tracks={browseQ.data || []} ctx={ctx} numbered /></Section>
     </>}
+    {sugg.length > 0 && <div className="sugg-list" role="listbox" aria-label={t.search}>
+      {sugg.map((x) => <button key={x} className="sugg-row" onClick={() => { setQ(x.split(' — ')[0]); setSugg([]); }}>
+        <Icon name="search" size={16} /><span>{x}</span></button>)}
+    </div>}
     {deb && res.data && <>
-      {res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
+      <div className="chip-row cat-row" role="tablist" aria-label={t.search}>
+        {([['all',t.all],['songs',t.songs],['artists',t.artists],['albums',t.albums],['playlists',t.playlists]] as const).map(([v,l]) => (
+          <button key={v} role="tab" aria-selected={cat===v} className={'chip'+(cat===v?' active':'')} onClick={() => setCat(v)}>{l}</button>))}
+      </div>
+      {cat==='all' && res.data.topResult && <Section title={t.topResult} t={t}>
+        {res.data.topResult.kind==='artist' ? (
+          <button className="top-result" onClick={() => ctx.go({ name: 'artist', id: (res.data!.topResult as {artist:{id:string}}).artist.id })}>
+            <Cover src={res.data.topResult.artist.cover} alt="" className="top-art round" />
+            <span className="top-main"><span className="top-name">{res.data.topResult.artist.name}</span>
+            <span className="top-kind">{t.artists}</span></span>
+          </button>) : (
+          <button className="top-result" onClick={() => playTop(res.data!.topResult!.kind==='song' ? res.data!.topResult!.track : res.data!.official[0], res.data!.tracks)}>
+            <Cover src={res.data.topResult.track.cover} alt="" className="top-art" />
+            <span className="top-main"><span className="top-name">{res.data.topResult.track.title}</span>
+            <span className="top-kind">{t.songs} · {res.data.topResult.track.artist}</span></span>
+            <span className="top-play"><Icon name="play" size={20} /></span>
+          </button>)}
+      </Section>}
+      {(cat==='all'||cat==='artists') && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {facets && <div className="chip-row">
       <button aria-pressed={!genre} className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>All</button>
       {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} aria-pressed={genre===g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{g} {n}</button>)}
@@ -408,10 +503,18 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
           {t.partialResults} {failedSources.map(sourceName).join(', ')}
           <button type="button" className="partial-retry" onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
         </p>)}
-    {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{res.data.correctedQuery}</p>}
-    {filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
-      {res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
-      {res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
+    {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{t.didYouMean}: <button className="link-btn" onClick={() => setQ(res.data!.correctedQuery!)}>{res.data.correctedQuery}</button></p>}
+    {(cat==='all'||cat==='songs') && filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
+      {(cat==='all'||cat==='albums') && res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
+      {(cat==='all'||cat==='songs') && res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
+      {(cat==='all'||cat==='playlists') && res.data.playlists.length > 0 && <Section title={t.playlists} t={t}>
+        <div className="shelf">{res.data.playlists.map((pl) => (
+          <button key={pl.id} className="card" onClick={() => void getPlaylistTracks(pl.id)
+            .then((tracks) => tracks.length && ctx.go({ name: 'shelf', title: pl.name, tracks })).catch(() => {})}>
+            <Cover src={pl.cover} alt={pl.name} className="card-art" />
+            <span className="card-title">{pl.name}</span>
+            <span className="card-sub">{pl.songCount ? `${pl.songCount} ${t.tracks}` : t.playlists}</span>
+          </button>))}</div></Section>}
       {!res.data.official.length && !res.data.more.length && !res.data.albums.length && (
         failedSources.length >= 4 ? (
           <div className="empty-state" role="alert">
@@ -900,6 +1003,17 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
   return <div className="page">
     <h1 className="large-title">{t.settings}</h1>
+    <h2 className="settings-heading">{t.profile}</h2>
+    <div className="settings-group">
+      <Row label={t.yourName}><input className="settings-input" value={ctx.profile?.name || ''}
+        maxLength={40} aria-label={t.yourName}
+        onChange={(e) => ctx.setProfile({ name: e.target.value, country: ctx.profile?.country || 'global' })} /></Row>
+      <Row label={t.country}><select className="settings-select" value={ctx.profile?.country || 'global'}
+        aria-label={t.country}
+        onChange={(e) => ctx.setProfile({ name: ctx.profile?.name || '', country: e.target.value })}>
+        {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{ctx.lang === 'ar' ? c.ar : c.en}</option>)}
+      </select></Row>
+    </div>
     <div className="settings-group">
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>

@@ -16,7 +16,7 @@
 // allSettled semantics: one source down degrades, never breaks, search.
 
 import { normalizeExplicitState, type Album, type Artist, type ExplicitState, type Track } from '../types';
-import { searchAlbums, searchArtists, searchSongs, dedupe } from './saavn';
+import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, type PlaylistHit } from './saavn';
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, type RankedTrack } from './rank';
 import type { EnrichedTrack } from './filters';
@@ -54,6 +54,9 @@ export interface SearchResult {
   more: RankedTrack[];
   albums: Album[];
   artists: Artist[];
+  playlists: PlaylistHit[];
+  /** Spotify-style mixed top result: best artist or best song. */
+  topResult: { kind: 'artist'; artist: Artist } | { kind: 'song'; track: RankedTrack } | null;
   /** Autocomplete / "did you mean" strings for the UI. */
   suggestions: string[];
   /** Spelling correction when the query looks typo'd, e.g. beliver→Believer. */
@@ -291,8 +294,34 @@ function buildSuggestions(
   return { suggestions: out.slice(0, 8), correctedQuery };
 }
 
+/** Famous first: reference-catalogue presence + name match order artists. */
+export function sortArtistsByFame(artists: Artist[], query: string, refs: RefTrack[] = []): Artist[] {
+  const refCount = new Map<string, number>();
+  for (const r of refs) refCount.set(norm(primaryArtist(r.artist)), (refCount.get(norm(primaryArtist(r.artist))) || 0) + 1);
+  const variants = queryVariants(query);
+  return [...artists].sort((a, b) => {
+    const score = (x: Artist) =>
+      Math.max(...variants.map((v) => stringSimilarity(x.name, v)), 0) * 50 +
+      (refCount.get(norm(primaryArtist(x.name))) || 0) * 12 + (x.cover ? 2 : 0);
+    return score(b) - score(a);
+  });
+}
+/** Spotify mixed Top Result: exact/famous artist beats a song, else best song. */
+export function pickTopResult(query: string, tracks: RankedTrack[], artists: Artist[]):
+  SearchResult['topResult'] {
+  const variants = queryVariants(query);
+  const bestArtist = artists[0];
+  const artistSim = bestArtist ? Math.max(...variants.map((v) => stringSimilarity(bestArtist.name, v)), 0) : 0;
+  const bestTrack = tracks[0];
+  if (bestArtist && artistSim >= 0.82 && (!bestTrack || artistSim * 100 >= bestTrack.score - 15))
+    return { kind: 'artist', artist: bestArtist };
+  if (bestTrack) return { kind: 'song', track: bestTrack };
+  return bestArtist ? { kind: 'artist', artist: bestArtist } : null;
+}
 export interface SearchOptions {
   limit?: number;
+  /** Artists from the user's listening history (personalisation boost). */
+  boostArtists?: string[];
   /** Also fetch albums/artists shelves (default true). */
   shelves?: boolean;
   /** Resolve top reference rows missing from playable results via Saavn. */
@@ -316,6 +345,8 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     more: [],
     albums: [],
     artists: [],
+    playlists: [],
+    topResult: null,
     suggestions: [],
     refs: [],
     sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty' },
@@ -334,8 +365,9 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     searchDeezerRefs(latin || q, 15),
     opts.shelves === false ? Promise.resolve([] as Album[]) : searchAlbums(latin || q, 12),
     opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 10),
+    opts.shelves === false ? Promise.resolve([] as PlaylistHit[]) : searchPlaylists(latin || q, 12),
   ]);
-  const [saavnR, audiusR, itunesR, deezerR, albumsR, artistsR] = settled;
+  const [saavnR, audiusR, itunesR, deezerR, albumsR, artistsR, playlistsR] = settled;
   const value = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
     r.status === 'fulfilled' ? r.value : fallback;
 
@@ -343,7 +375,9 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const audius = value(audiusR, [] as EnrichedTrack[]);
   const refs = [...value(itunesR, [] as RefTrack[]), ...value(deezerR, [] as RefTrack[])];
   const albums = value(albumsR, [] as Album[]);
-  const artists = value(artistsR, [] as Artist[]);
+  const artists = sortArtistsByFame(value(artistsR, [] as Artist[]), q, refs);
+  const playlists = value(playlistsR, [] as PlaylistHit[])
+    .sort((a, b) => (b.songCount || 0) - (a.songCount || 0));
 
   let playable: EnrichedTrack[] = dedupeAcrossSources([...saavn, ...audius]);
   playable = verifyAgainstRefs(playable, refs);
@@ -382,6 +416,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     q,
     verifiedArtists,
     pre.correctedQuery ? [pre.correctedQuery] : [],
+    opts.boostArtists || [],
   ).slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, artists, tracks);
@@ -395,6 +430,8 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     more,
     albums,
     artists,
+    playlists,
+    topResult: pickTopResult(q, tracks, artists),
     suggestions,
     correctedQuery,
     refs,

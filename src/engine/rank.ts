@@ -87,7 +87,11 @@ function scoreTrack(
   t: Track & TrackMeta,
   queries: string[],
   verifiedArtists: Set<string>,
+  boostArtists: Set<string> = new Set(),
 ): { score: number; official: boolean } {
+  // Spotify REA: personal listening history is a ranking input — artists
+  // the user actually plays get a bounded boost, never enough to bury an
+  // exact official match by someone else.
   const relevance = Math.max(...queries.map((q) => relevanceFor(t, q)), 0);
   let score = relevance;
 
@@ -116,6 +120,7 @@ function scoreTrack(
   else if (verifiedArtists.size && relevance >= 30) score -= 10; // same title, wrong artist
 
   // --- Variant penalty (skipped for variants the query explicitly asks for) ---
+  if (boostArtists.has(artist)) score += 10;
   const variants = unrequestedVariants(t.title, queries[0] || '');
   score -= Math.min(70, variants.length * 35);
 
@@ -148,11 +153,13 @@ export function rankTracks(
   query: string,
   verifiedArtists: Iterable<string> = [],
   extraQueries: string[] = [],
+  boostArtists: Iterable<string> = [],
 ): RankedTrack[] {
   const queries = [...queryVariants(query), ...extraQueries.filter(Boolean)];
   const artists = new Set([...verifiedArtists].map((a) => primaryArtist(a)));
+  const boost = new Set([...boostArtists].map((a) => primaryArtist(a)));
   return tracks
-    .map((t, i) => ({ ...t, ...scoreTrack(t, queries, artists), _i: i }))
+    .map((t, i) => ({ ...t, ...scoreTrack(t, queries, artists, boost), _i: i }))
     .sort((a, b) => b.score - a.score || (b.playCount ?? 0) - (a.playCount ?? 0) || a._i - b._i)
     .map(({ _i, ...t }) => t);
 }

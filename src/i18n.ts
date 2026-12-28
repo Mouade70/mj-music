@@ -56,6 +56,11 @@ export const T = {
     wizOpen: 'Open TuneMyMusic', wizNext: 'Next', wizBack: 'Back', wizDone: 'Done',
     wizPastePh: 'Paste TuneMyMusic share link', wizImport: 'Import into MJ',
     wizSuccess: 'Your playlist is in MJ Music', wizViewLibrary: 'View in Library',
+    welcome: 'Welcome to MJ Music', welcomeSub: 'Your name and country shape your charts. Stored only on this device.',
+    yourName: 'Your name', country: 'Country', getStarted: 'Get Started', skip: 'Skip',
+    topResult: 'Top Result', all: 'All', recentSearches: 'Recent Searches', trending: 'Trending Searches',
+    clearAll: 'Clear All', didYouMean: 'Did you mean', topIn: 'Top in', goodMorning: 'Good morning',
+    goodAfternoon: 'Good afternoon', goodEvening: 'Good evening', profile: 'Profile',
     wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', volume: 'Volume', artistInfo: 'Artist info',
   },
   ar: {
@@ -114,6 +119,11 @@ export const T = {
     wizOpen: 'افتح TuneMyMusic', wizNext: 'التالي', wizBack: 'رجوع', wizDone: 'تم',
     wizPastePh: 'الصق رابط مشاركة TuneMyMusic', wizImport: 'استورد إلى MJ',
     wizSuccess: 'قائمتك صارت في MJ Music', wizViewLibrary: 'اعرضها في المكتبة',
+    welcome: 'مرحباً بك في MJ Music', welcomeSub: 'اسمك وبلدك يشكّلان قوائمك. يُحفظان على هذا الجهاز فقط.',
+    yourName: 'اسمك', country: 'البلد', getStarted: 'ابدأ', skip: 'تخطي',
+    topResult: 'أفضل نتيجة', all: 'الكل', recentSearches: 'عمليات بحث أخيرة', trending: 'بحث رائج',
+    clearAll: 'مسح الكل', didYouMean: 'هل تقصد', topIn: 'الأشهر في', goodMorning: 'صباح الخير',
+    goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير', profile: 'الملف',
     wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', volume: 'الصوت', artistInfo: 'معلومات الفنان',
   },
 } as const;

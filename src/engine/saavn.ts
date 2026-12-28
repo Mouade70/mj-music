@@ -176,3 +176,15 @@ export function streamFor(track: Track, quality: string): string | undefined {
   const s = track.streams || {};
   return s[quality] || s['160kbps'] || s['320kbps'] || s['96kbps'] || Object.values(s)[0];
 }
+
+export interface PlaylistHit { id: string; name: string; cover: string; songCount?: number; language?: string }
+export async function searchPlaylists(query: string, limit = 12): Promise<PlaylistHit[]> {
+  const data = await api<any>(`/api/search/playlists?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);
+  return (data.results || []).filter((r: any) => r.id && r.name).map((r: any): PlaylistHit => ({
+    id: String(r.id), name: decode(r.name), cover: img(r.image), songCount: r.songCount, language: r.language,
+  }));
+}
+export async function getPlaylistTracks(id: string): Promise<Track[]> {
+  const d = await api<any>(`/api/playlists?id=${encodeURIComponent(id)}&limit=50`);
+  return dedupe((d.songs || []).map(mapSong).filter(Boolean) as Track[]);
+}
