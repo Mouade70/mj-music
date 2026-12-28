@@ -1995,3 +1995,55 @@ button.lyric-line{display:block;width:100%;text-align:start}
 }
 .pick-card{flex-basis:min(85vw,420px)}
 .pick-card.skeleton{flex-basis:min(85vw,420px)}
+
+/* ============================================================
+   Now Playing polish (2026-12-28, Mouade phone screenshots)
+   Long titles wrap to 2 lines (no "(feat...."), short toolbar
+   labels never truncate, artwork tint desaturated so purple
+   covers stop flooding the screen, lyrics get real distance
+   hierarchy (active bright+scaled, neighbours dim/blurred),
+   lyrics top void removed. Red bottom bar was manifest
+   theme_color #FA2D48 -> #000000 in vite.config.ts.
+   ============================================================ */
+.np{padding-inline:20px}
+.np-bg{filter:blur(72px) saturate(78%) brightness(.48) contrast(.96)}
+.np::after{background:linear-gradient(180deg,rgba(0,0,0,.42),rgba(0,0,0,.26) 36%,
+  rgba(0,0,0,.58) 70%,rgba(0,0,0,.86))}
+.np-art{width:min(100%,350px,44dvh);margin-top:auto}
+.np-meta{align-items:flex-start;margin-top:20px;min-height:54px}
+.np-title{color:#fff;font-size:19px;line-height:24px;font-weight:650;
+  white-space:normal;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;overflow:hidden}
+.np-artist{font-size:15.5px;line-height:21px;color:rgba(255,255,255,.72);
+  white-space:normal;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;overflow:hidden}
+.np-meta .icon-btn{width:40px;height:40px;margin-top:2px;color:rgba(255,255,255,.82);
+  background:rgba(255,255,255,.10);border:.5px solid rgba(255,255,255,.16);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.np-meta .icon-btn.accent{color:var(--accent-bright)}
+.np .scrub{margin-top:12px}
+.np .controls{margin-top:4px}
+.np-actions{margin-top:10px;padding:5px 3px}
+.np-action{flex:1 1 0;font-size:10px;font-weight:560;min-height:50px}
+.np-action:last-child{flex:1 1 0}
+.np-action span{overflow:visible;text-overflow:clip}
+.np-action.accent{background:rgba(255,255,255,.13)}
+/* lyrics: no top void, distance hierarchy */
+.lyrics{padding:18px 2px 16dvh;margin-top:6px;
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 6%,#000 90%,transparent);
+  mask-image:linear-gradient(180deg,transparent,#000 6%,#000 90%,transparent)}
+.lyric-line{padding-block:9px;padding-inline-end:14px;opacity:.40;filter:blur(1.6px);
+  transform:scale(.985);transform-origin:left center;
+  transition:opacity .45s var(--ease),filter .45s var(--ease),
+    transform .45s var(--ease),color .45s var(--ease)}
+[dir="rtl"] .lyric-line{transform-origin:right center}
+.lyric-line.dist-1{opacity:.68;filter:blur(.7px)}
+.lyric-line.dist-2{opacity:.50;filter:blur(1.2px)}
+.lyric-line.dist-3{opacity:.36;filter:blur(1.8px)}
+.lyric-line.past{color:rgba(255,255,255,.92)}
+.lyric-line.active{opacity:1;filter:none;transform:scale(1.02);
+  color:#fff;font-size:26px;line-height:1.3}
+.lyric-line.plain{opacity:.88;filter:none;transform:none;font-size:23px}
+@media (prefers-reduced-motion:reduce){
+  .lyric-line{filter:none;transform:none;transition:none}
+}

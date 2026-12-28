@@ -12,8 +12,8 @@ export default defineConfig({
         name: 'MJ Music',
         short_name: 'MJ Music',
         description: 'MJ Music',
-        theme_color: '#FA2D48',
-        background_color: '#121110',
+        theme_color: '#000000',
+        background_color: '#000000',
         display: 'standalone',
         orientation: 'portrait',
         icons: [

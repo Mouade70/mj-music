@@ -922,6 +922,12 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const sleepRemaining = useSleepRemaining();
   const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const meta = document.querySelector('meta[name=theme-color]');
+    const prev = meta?.getAttribute('content');
+    meta?.setAttribute('content', '#000000');
+    return () => { if (prev) meta?.setAttribute('content', prev); };
+  }, []);
+  useEffect(() => {
     if (!current) return;
     // Stale guard: ignore the result if the track changed while fetching.
     let alive = true;
@@ -940,9 +946,10 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     return idx;
   }, [lines, position]);
   useEffect(() => {
+    if (view !== 'lyrics') return;
     lyricRef.current?.querySelector('.lyric-line.active')
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [activeLine]);
+  }, [activeLine, view]);
   if (!current) return null;
   const toggleFav = async () => {
     if (fav) { await db.favorites.delete(current.id); setFav(false); }
@@ -966,7 +973,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
               <Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p>
           : lines && lines.length ? lines.map((l, i) => (
             <button type="button" key={i}
-              className={`lyric-line ${i === activeLine ? 'active' : ''} ${i < activeLine ? 'past' : ''}`}
+              className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${i === activeLine ? 'active' : ''} ${activeLine >= 0 && i < activeLine ? 'past' : ''} ${activeLine >= 0 ? `dist-${Math.min(3, Math.abs(i - activeLine))}` : ''}`}
               aria-current={i === activeLine ? 'true' : undefined}
               onClick={() => l.time >= 0 && seek(l.time)}>{l.text || '♪'}</button>
           )) : <p className="lyric-line active">{t.noLyrics}</p>}
@@ -1025,12 +1032,12 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
             ? `${t.sleepTimer}: ${fmtRemaining(sleepRemaining)} ${t.sleepRemaining}` : t.sleepTimer}
           title={t.sleepTimer} onClick={() => setSleepOpen(true)}>
           <Icon name="clock" size={20} />
-          <span dir="ltr">{sleepRemaining !== null ? fmtRemaining(sleepRemaining) : t.sleepTimer}</span></button>
+          <span dir="ltr">{sleepRemaining !== null ? fmtRemaining(sleepRemaining) : t.sleepShort}</span></button>
         <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
           <Icon name="share" size={20} /><span>{t.share}</span></button>
         <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue} aria-pressed={view === 'queue'}
           onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
-          <Icon name="queue" size={22} /><span>{t.queue}</span></button>
+          <Icon name="queue" size={22} /><span>{t.queueShort}</span></button>
       </GlassSurface>
     </div>
     {sleepOpen && (
