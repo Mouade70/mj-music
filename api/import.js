@@ -86,7 +86,19 @@ export async function importSpotify(kind, id) {
   const html = await fetchText(`https://open.spotify.com/embed/${kind}/${id}`);
   const nextData = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
   if (!nextData) throw new Error('Spotify page did not contain playlist data.');
-  const entity = findEntity(JSON.parse(nextData));
+  const parsed = JSON.parse(nextData);
+  // Private playlists 404 on the public embed page (verified 2026-12-28
+  // with a real user playlist): say so plainly instead of a generic error.
+  if (parsed?.props?.pageProps?.status === 404) {
+    const err = new Error(
+      'This Spotify playlist is private, so no app can read it from the link. ' +
+      'In Spotify open the playlist, tap … and choose "Make public", then paste the link again — ' +
+      'or transfer it with your Spotify login at tunemymusic.com and import the share link here.',
+    );
+    err.status = 422;
+    throw err;
+  }
+  const entity = findEntity(parsed);
   if (!entity) throw new Error('Spotify page did not contain playlist data.');
   if (Array.isArray(entity.trackList) && entity.trackList.length) {
     const album = kind === 'album' ? clean(entity.name || entity.title) : undefined;
