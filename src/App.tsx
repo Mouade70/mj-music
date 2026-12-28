@@ -442,7 +442,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     ? (Object.entries(res.data.sources) as [string, string][]).filter(([, v]) => v === 'failed').map(([k]) => k)
     : [];
   const sourceName = (k: string) => ({ saavn: 'JioSaavn', audius: 'Audius', itunes: 'iTunes', deezer: 'Deezer' } as Record<string, string>)[k] || k;
-  const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never) : null;
+  const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never, deb) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
   const browseQ = useLive(() => countryChartTracks(ctx.profile?.country || 'global', 10).catch(() => [] as Track[]), [ctx.profile?.country]);
   return <div className="page">

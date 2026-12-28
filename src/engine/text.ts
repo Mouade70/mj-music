@@ -227,37 +227,127 @@ const KNOWN_ARTISTS: Record<string, string> = {
 
 const CHAR_MAP: Record<string, string> = {
   'ا': 'a', 'أ': 'a', 'إ': 'i', 'آ': 'a', 'ب': 'b', 'ت': 't',
-  'ث': 'th', 'ج': 'j', 'ح': 'h', 'خ': 'kh', 'د': 'd', 'ذ': 'z',
+  'ث': 'th', 'ج': 'j', 'ح': 'h', 'خ': 'kh', 'د': 'd', 'ذ': 'th',
   'ر': 'r', 'ز': 'z', 'س': 's', 'ش': 'sh', 'ص': 's', 'ض': 'd',
-  'ط': 't', 'ظ': 'z', 'ع': 'a', 'غ': 'gh', 'ف': 'f', 'ق': 'q',
+  'ط': 't', 'ظ': 'z', 'ع': 'a', 'غ': 'gh', 'ف': 'f', 'ق': 'g',
   'ك': 'k', 'ل': 'l', 'م': 'm', 'ن': 'n', 'ه': 'h', 'ة': 'a',
-  'و': 'o', 'ي': 'y', 'ى': 'a', 'ؤ': 'o', 'ئ': 'y', 'ء': '',
+  'و': 'o', 'ي': 'i', 'ى': 'a', 'ؤ': 'o', 'ئ': 'y', 'ء': '',
   'ّ': '', 'ً': '', 'ٌ': '', 'ٍ': '', 'َ': 'a', 'ُ': 'o',
-  'ِ': 'e', 'ْ': '',
+  'ِ': 'e', 'ْ': '', 'پ': 'p', 'ڤ': 'v', 'گ': 'g', 'چ': 'ch',
 };
+
+/** English loanwords / names as Arabic speakers actually spell them.
+ * Arabic has no p/v, ق is pronounced g in dialect (كينق = king), and
+ * long vowels are written out (طراب = trap, not "trab"). */
+const LOANWORDS: Record<string, string> = {
+  'طراب': 'trap', 'تراب': 'trap', 'كينق': 'king', 'كينغ': 'king',
+  'كوين': 'queen', 'راب': 'rap', 'رابر': 'rapper', 'هيب': 'hip',
+  'هوب': 'hop', 'بوب': 'pop', 'روك': 'rock', 'جاز': 'jazz',
+  'بلوز': 'blues', 'ميوزك': 'music', 'ميوزيك': 'music', 'سونق': 'song',
+  'لاف': 'love', 'لوف': 'love', 'هارت': 'heart', 'نايت': 'night',
+  'لايت': 'light', 'دارك': 'dark', 'ستار': 'star', 'مون': 'moon',
+  'سان': 'sun', 'فاير': 'fire', 'برينس': 'prince', 'بيبي': 'baby',
+  'قيرل': 'girl', 'غيرل': 'girl', 'بوي': 'boy', 'مان': 'man',
+  'لايف': 'life', 'دريم': 'dream', 'سكاي': 'sky', 'رين': 'rain',
+  'سنو': 'snow', 'هابي': 'happy', 'ساد': 'sad', 'باد': 'bad',
+  'قود': 'good', 'بيق': 'big', 'بيغ': 'big', 'سمول': 'small',
+  'هوت': 'hot', 'كولد': 'cold', 'فاست': 'fast', 'سلو': 'slow',
+  'نيو': 'new', 'اولد': 'old', 'يونق': 'young', 'فري': 'free',
+  'وايلد': 'wild', 'قولد': 'gold', 'غولد': 'gold', 'بلاك': 'black',
+  'وايت': 'white', 'ريد': 'red', 'بلو': 'blue', 'قرين': 'green',
+  'بينك': 'pink', 'بيربل': 'purple', 'دايموند': 'diamond',
+  'ايمينيم': 'eminem', 'امينيم': 'eminem', 'دريك': 'drake',
+  'ريانا': 'rihanna', 'بيونسي': 'beyonce', 'اديل': 'adele',
+  'جاستن': 'justin', 'بيبر': 'bieber', 'تايلور': 'taylor',
+  'سويفت': 'swift', 'اريانا': 'ariana', 'قراندي': 'grande',
+  'غراندي': 'grande', 'برونو': 'bruno', 'مارس': 'mars',
+  'شاكيرا': 'shakira', 'سولكينق': 'soolking', 'سولكينغ': 'soolking',
+  'بيلي': 'billie', 'ايليش': 'eilish', 'سيلينا': 'selena',
+  'قوميز': 'gomez', 'غوميز': 'gomez', 'شون': 'shawn',
+  'مينديز': 'mendes', 'هاري': 'harry', 'ستايلز': 'styles',
+  'ذا': 'the', 'ويكند': 'weeknd', 'بوست': 'post', 'مالون': 'malone',
+  'كاني': 'kanye', 'ويست': 'west', 'جاي': 'jay', 'زي': 'z',
+  'سنوب': 'snoop', 'دوق': 'dogg', 'تو': 'to', 'باك': 'pac',
+  'فيفتي': 'fifty', 'سنت': 'cent', 'ليل': 'lil', 'بيقغي': 'biggie',
+  'ناس': 'nas', 'كندريك': 'kendrick', 'لامار': 'lamar',
+  'ترافيس': 'travis', 'سكوت': 'scott', 'فيوتشر': 'future',
+  'ميقوس': 'migos', 'اوفست': 'offset', 'كاردي': 'cardi',
+  'نيكي': 'nicki', 'ميناج': 'minaj', 'دوجا': 'doja', 'كات': 'cat',
+  'دوا': 'dua', 'ليبا': 'lipa', 'كالفن': 'calvin', 'هاريس': 'harris',
+  'ديفيد': 'david', 'قيتا': 'guetta', 'غيتا': 'guetta',
+  'مارشميلو': 'marshmello', 'الان': 'alan', 'ووكر': 'walker',
+  'كولدبلاي': 'coldplay', 'ايماجين': 'imagine', 'دراقونز': 'dragons',
+  'دراغونز': 'dragons', 'بيليفر': 'believer', 'شيب': 'shape',
+  'اوف': 'of', 'يو': 'you', 'بيرفكت': 'perfect', 'هالو': 'hello',
+  'سوري': 'sorry', 'ثانك': 'thank', 'بليز': 'please',
+  'فوريفر': 'forever', 'توقيذر': 'together', 'الون': 'alone',
+  'فريند': 'friend', 'فاميلي': 'family', 'هوم': 'home',
+  'سيتي': 'city', 'وورلد': 'world', 'تايم': 'time',
+  'داي': 'day', 'وير': 'where', 'وات': 'what', 'واي': 'why',
+  'هاو': 'how', 'قيم': 'game', 'بلاي': 'play', 'دانس': 'dance',
+  'سينق': 'sing', 'سينغ': 'sing', 'ليت': 'let', 'قو': 'go',
+  'كام': 'come', 'باك2': 'back', 'رن': 'run', 'فلاي': 'fly',
+  'هاي': 'high', 'لو': 'low', 'كريزي': 'crazy', 'انقيل': 'angel',
+  'ديفل': 'devil', 'هيرو': 'hero', 'ليجند': 'legend',
+  'تشامبيون': 'champion', 'وينر': 'winner', 'لوزر': 'loser',
+  'ماستر': 'master', 'بوس': 'boss', 'شيف': 'chief',
+  'دون': 'don', 'قانق': 'gang', 'غانغ': 'gang', 'ستريت': 'street',
+  'هاوس': 'house', 'كلوب': 'club', 'بارتي': 'party',
+  'سموك': 'smoke', 'درينك': 'drink', 'موني': 'money',
+  'كاش': 'cash', 'ريتش': 'rich', 'فيموس': 'famous',
+};
+
+/** Phonetic transliteration of one Arabic word. */
+function transliterateWord(word: string): string {
+  const w = norm(word);
+  if (LOANWORDS[w]) return LOANWORDS[w];
+  if (!hasArabic(word)) return word;
+  const chars = [...word];
+  let out = '';
+  chars.forEach((ch, i) => {
+    if (ch === 'و') out += i === 0 ? 'w' : 'o';
+    else if (ch === 'ي') out += i === 0 ? 'y' : 'i';
+    else if (ch === 'ع') out += i === 0 ? 'a' : '';
+    else if (ch === 'ه' && i === chars.length - 1 && chars.length > 2) out += 'a';
+    else out += CHAR_MAP[ch] ?? ch;
+  });
+  // Collapse doubled long vowels from written-out vowels (aa->a in "trab"
+  // contexts is handled by dictionary; keep ee/oo which English uses).
+  return out.replace(/aa+/g, 'a').replace(/ii+/g, 'i');
+}
 
 /**
  * Transliterate Arabic text to Latin catalogue spelling. Known artists use
- * their real catalogue name; everything else gets a readable char mapping
- * (good enough as an extra search variant — the original is always kept).
+ * their real catalogue name; loanwords use their real English spelling;
+ * everything else gets phonetic mapping (ق=g, ي=i, و=o — كينق -> king).
  */
 export function transliterateArabic(s: string): string {
   const trimmed = (s || '').trim();
   if (!hasArabic(trimmed)) return trimmed;
   const known = KNOWN_ARTISTS[trimmed] || KNOWN_ARTISTS[norm(trimmed)];
   if (known) return known;
-  // Known artist embedded in a longer query: replace that span.
   for (const [ar, latin] of Object.entries(KNOWN_ARTISTS)) {
     if (ar.length >= 4 && trimmed.includes(ar)) {
       return transliterateArabic(trimmed.replace(ar, ` ${latin} `)).replace(/\s+/g, ' ').trim();
     }
   }
-  return trimmed
-    .split('')
-    .map((ch) => CHAR_MAP[ch] ?? ch)
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return trimmed.split(/\s+/).map(transliterateWord).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Alternative spellings: final ب is often English p (طراب/trap written
+ * without dictionary), ق can be q, ج can be g. */
+function spellingAlternatives(latin: string): string[] {
+  const out = new Set<string>();
+  const words = latin.split(' ');
+  const swap = (fn: (w: string) => string) => {
+    const v = words.map(fn).join(' ');
+    if (v !== latin) out.add(v);
+  };
+  swap((w) => (w.endsWith('b') ? `${w.slice(0, -1)}p` : w));
+  swap((w) => w.replace(/g/g, 'q'));
+  swap((w) => w.replace(/^j/, 'g'));
+  swap((w) => w.replace(/i/g, 'y'));
+  return [...out];
 }
 
 /**
@@ -272,7 +362,9 @@ export function queryVariants(query: string): string[] {
   const out = [q];
   if (hasArabic(q)) {
     const latin = transliterateArabic(q);
-    if (latin && norm(latin) !== norm(q)) out.push(latin);
+    if (latin && norm(latin) !== norm(q)) {
+      out.push(latin, ...spellingAlternatives(latin));
+    }
   }
   return [...new Set(out)];
 }

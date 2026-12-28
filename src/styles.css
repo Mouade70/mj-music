@@ -2297,3 +2297,8 @@ html{background:#000000}
 .top-play{margin-inline-start:auto;width:48px;height:48px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex-shrink:0}
 .link-btn{color:var(--accent);font-weight:700}
 .settings-input,.settings-select{height:38px;border-radius:10px;border:1px solid var(--separator);background:var(--bg);color:var(--label);padding:0 10px;font-size:15px;max-width:190px}
+
+/* Artist shelf: normal circles (~104px), not half-screen */
+.shelf .card.artist-card{flex:0 0 112px}
+.shelf .card.artist-card .cover{width:104px;height:104px;margin-inline:auto}
+@media (min-width:1024px){.shelf .card.artist-card{flex-basis:124px}.shelf .card.artist-card .cover{width:112px;height:112px}}

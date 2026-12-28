@@ -221,7 +221,7 @@ const facetList = (counts: Map<string, number>): Facet[] =>
     .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
 
 /** Counts for filter chips; only values actually present are returned. */
-export function facetCounts(tracks: EnrichedTrack[]): TrackFacets {
+export function facetCounts(tracks: EnrichedTrack[], query = ''): TrackFacets {
   const genres = new Map<string, number>();
   const moods = new Map<string, number>();
   const languages = new Map<string, number>();
@@ -250,8 +250,16 @@ export function facetCounts(tracks: EnrichedTrack[]): TrackFacets {
       max = max === undefined ? y : Math.max(max, y);
     }
   }
+  const genreFacets = facetList(genres);
+  // Bollywood must not dominate facets for unrelated searches: unless the
+  // query asks for it, it goes last and needs a real share to appear.
+  const wantsBollywood = /bollywood|hindi|punjabi|هندي|بوليوود/i.test(query);
+  const orderedGenres = wantsBollywood
+    ? genreFacets
+    : [...genreFacets.filter((g) => g.value !== 'Bollywood'),
+       ...genreFacets.filter((g) => g.value === 'Bollywood' && g.count >= 3 && g.count >= tracks.length * 0.25)];
   return {
-    genres: facetList(genres),
+    genres: orderedGenres,
     moods: facetList(moods),
     languages: facetList(languages),
     explicit: { clean, explicit, unknown },

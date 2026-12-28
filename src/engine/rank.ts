@@ -56,7 +56,7 @@ function unrequestedVariants(title: string, query: string): string[] {
   return VARIANTS.filter((v) => v.re.test(title) && !v.re.test(query)).map((v) => v.label);
 }
 
-function relevanceFor(t: Track, query: string): number {
+export function relevanceFor(t: Track, query: string): number {
   const q = norm(query);
   if (!q) return 0;
   const qTokens = tokens(q);
@@ -81,6 +81,13 @@ function relevanceFor(t: Track, query: string): number {
   relevance += fuzzyCoverage(qTokens, titleTokens) * 22;
   relevance += fuzzyCoverage(qTokens, artistTokens) * 18;
   return relevance;
+}
+
+/** Query-token coverage of title+artist across all variants, 0..1.
+ * Irrelevant catalogue junk ("Drub" for طراب كينق/trap king) scores ~0. */
+export function queryCoverage(t: Track, queries: string[]): number {
+  const hay = [...tokens(t.title), ...tokens(t.artist), ...tokens(t.album || '')];
+  return Math.max(...queries.map((q) => fuzzyCoverage(tokens(q), hay)), 0);
 }
 
 function scoreTrack(

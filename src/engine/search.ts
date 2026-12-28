@@ -18,7 +18,7 @@
 import { normalizeExplicitState, type Album, type Artist, type ExplicitState, type Track } from '../types';
 import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, type PlaylistHit } from './saavn';
 import { searchAudius } from './audius';
-import { rankTracks, splitOfficial, type RankedTrack } from './rank';
+import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
 import type { EnrichedTrack } from './filters';
 import {
   coreTitle,
@@ -338,6 +338,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const limit = opts.limit ?? 30;
   const variants = queryVariants(q);
   const latin = variants[1]; // transliteration when query is Arabic
+  const latinVariants = variants.slice(1, 4);
   const empty: SearchResult = {
     query: q,
     tracks: [],
@@ -357,8 +358,8 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     // Saavn catalogue is Latin-spelled for Arabic artists: query both forms.
     Promise.all([
       searchSongs(q, limit),
-      latin ? searchSongs(latin, limit).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
-    ]).then(([a, b]) => dedupe([...a, ...b])),
+      ...latinVariants.map((v) => searchSongs(v, limit).catch(() => [] as Track[])),
+    ]).then((lists) => dedupe(lists.flat())),
     searchAudius(latin || q, 10),
     // iTunes understands Arabic natively; Deezer prefers Latin.
     searchItunesRefs(q, 15),
@@ -374,9 +375,15 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const saavn = value(saavnR, [] as Track[]);
   const audius = value(audiusR, [] as EnrichedTrack[]);
   const refs = [...value(itunesR, [] as RefTrack[]), ...value(deezerR, [] as RefTrack[])];
-  const albums = value(albumsR, [] as Album[]);
-  const artists = sortArtistsByFame(value(artistsR, [] as Artist[]), q, refs);
+  const albums = value(albumsR, [] as Album[]).filter((a) =>
+    Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.4);
+  const artists = sortArtistsByFame(
+    value(artistsR, [] as Artist[]).filter((a) =>
+      Math.max(...variants.map((v) => stringSimilarity(a.name, v)), 0) >= 0.8 ||
+      refs.some((r) => norm(primaryArtist(r.artist)) === norm(primaryArtist(a.name)))),
+    q, refs);
   const playlists = value(playlistsR, [] as PlaylistHit[])
+    .filter((pl) => Math.max(...variants.map((v) => stringSimilarity(pl.name, v)), 0) >= 0.4)
     .sort((a, b) => (b.songCount || 0) - (a.songCount || 0));
 
   let playable: EnrichedTrack[] = dedupeAcrossSources([...saavn, ...audius]);
@@ -411,13 +418,18 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // Rank against the typo correction too, so "beliver" ranks the real
   // "Believer" as an exact match instead of an obscure exact-typo title.
   const pre = buildSuggestions(q, refs, artists, []);
+  const rankQueries = [...variants, ...(pre.correctedQuery ? [pre.correctedQuery] : [])];
   const tracks = rankTracks(
     playable,
     q,
     verifiedArtists,
     pre.correctedQuery ? [pre.correctedQuery] : [],
     opts.boostArtists || [],
-  ).slice(0, limit + 10);
+  )
+    // Relevance threshold: drop catalogue junk that matches no query token
+    // (verified reference matches always stay — they are the real song).
+    .filter((t) => t.verified || queryCoverage(t, rankQueries) >= 0.5)
+    .slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, artists, tracks);
 
