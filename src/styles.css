@@ -2302,3 +2302,49 @@ html{background:#000000}
 .shelf .card.artist-card{flex:0 0 112px}
 .shelf .card.artist-card .cover{width:104px;height:104px;margin-inline:auto}
 @media (min-width:1024px){.shelf .card.artist-card{flex-basis:124px}.shelf .card.artist-card .cover{width:112px;height:112px}}
+
+/* ============================================================
+   NP bottom dock (2026-12-28, Mouade screenshot: bottom area
+   ugly/nonfunctional/unclear). One glass dock: volume row
+   (mute button + slider + %) over 5 labeled actions —
+   Lyrics / Shuffle / Share / Repeat / Queue — clear SVG +
+   text label, accent pill + dot when active. Every button
+   works; shuffle/repeat moved here from the queue header.
+   ============================================================ */
+.np{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+.np-art{width:min(100%,332px,37dvh)}
+.np-dock{margin-top:14px;padding:10px 14px 8px;border-radius:26px;
+  background:rgba(255,255,255,.10);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);
+  backdrop-filter:blur(24px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.20);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.26),0 18px 40px rgba(0,0,0,.35)}
+.np-dock .np-volume{margin-top:0;gap:8px}
+.np-mute{width:36px;height:36px;flex-shrink:0;display:grid;place-items:center;
+  border-radius:50%;color:rgba(255,255,255,.85);
+  transition:background .18s var(--ease),transform .15s var(--ease)}
+.np-mute:hover{background:rgba(255,255,255,.12);color:#fff}
+.np-mute:active{transform:scale(.9)}
+.np-mute[aria-pressed="true"]{color:rgba(255,255,255,.45)}
+.np-volume-pct{min-width:38px;text-align:end;font-size:12px;font-weight:600;
+  color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}
+.np-dock .np-bottom{display:grid;grid-template-columns:repeat(5,1fr);
+  gap:2px;padding:8px 0 0;margin-top:6px;
+  border-top:.5px solid rgba(255,255,255,.14)}
+.np-dock .np-bottom-btn{width:auto;height:56px;border-radius:16px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:3px;color:rgba(255,255,255,.78);font-size:11px;font-weight:600;
+  line-height:1;white-space:nowrap;
+  transition:background .18s var(--ease),color .18s var(--ease),transform .15s var(--ease)}
+.np-dock .np-bottom-btn:hover{background:rgba(255,255,255,.10);color:#fff}
+.np-dock .np-bottom-btn:active{transform:scale(.94)}
+.np-dock .np-bottom-btn.accent{color:#fff;background:rgba(250,45,72,.24)}
+.np-dock .np-bottom-btn.accent::after{bottom:5px;background:var(--accent-bright)}
+.np-action-icon{position:relative;display:grid;place-items:center}
+.repeat-one{position:absolute;top:-5px;inset-inline-end:-9px;min-width:14px;
+  height:14px;padding:0 3px;border-radius:999px;background:var(--accent);
+  color:#fff;font-size:9px;font-weight:800;display:grid;place-items:center}
+@media (prefers-reduced-transparency:reduce){
+  .np-dock{background:rgba(28,28,30,.94);backdrop-filter:none;
+    -webkit-backdrop-filter:none}
+}
