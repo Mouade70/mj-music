@@ -4,7 +4,7 @@ import { GlassSurface } from './Glass';
 import { T, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
-import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist } from './engine/saavn';
+import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
 import { fetchLyrics, type LyricLine } from './engine/lyrics';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
@@ -46,6 +46,8 @@ type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
 const newLabel = (lang: Lang) => (lang === 'ar' ? 'جديد' : 'New');
+const SHELF_AR: Record<string, string> = { 'Trending now': 'رائج الآن', 'Popular right now': 'الأكثر شعبية الآن', 'Chart toppers': 'متصدرو القوائم', 'Daily Mix': 'مزيج يومي', 'More like your favorites': 'يشبه مفضلاتك' };
+const shelfTitle = (title: string, lang: Lang) => (lang === 'ar' ? SHELF_AR[title] || title : title);
 
 
 export default function App() {
@@ -295,7 +297,7 @@ function Onboarding({ t, lang, setLang, onDone }: { t: Strings; lang: Lang; setL
       <label className="onboard-label">{t.country}
         <input className="onboard-input" value={filter} placeholder={t.search}
           onChange={(e) => setFilter(e.target.value)} aria-label={t.search} /></label>
-      <div className="onboard-countries" role="listbox" aria-label={t.country}>
+      <div className="onboard-countries" role="listbox" aria-label={t.country} ref={(el) => { el?.querySelector('.onboard-country.active')?.scrollIntoView({ block: 'center' }); }}>
         {list.map((c) => (
           <button key={c.code} role="option" aria-selected={country === c.code}
             className={`onboard-country ${country === c.code ? 'active' : ''}`}
@@ -316,16 +318,25 @@ function ListenNow(ctx: Ctx) {
   const country = ctx.profile?.country || 'global';
   const chart = useLive(() => countryChartTracks(country, 20).catch(async () => {
     const f = await (await fetch('/data/fallback.json')).json();
-    const rows = ((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
+    const rows = dedupe((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
     // Offline snapshot is Hindi-heavy; keep it last-resort and deprioritised.
     return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
   }), [country]);
   const made = useLive(() => madeForYou(), []);
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
-  const albums = useLive(() => searchAlbums('greatest hits', 14).catch(async () =>
+  const albums = useLive(() => searchAlbums('new album 2026', 14).catch(async () =>
     ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), []);
-  const artists = useLive(() => searchArtists('Imagine Dragons', 12).catch(async () =>
-    ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist)), []);
+  const artists = useLive(async () => {
+    const junk = /publishing|universal|\bobo\b|\binc\.?\b|records|entertainment/i;
+    const fromChart = [...new Map((chart.data || []).map((tr) => [tr.artist.split(',')[0].trim().toLowerCase(), tr])).values()]
+      .filter((tr) => !junk.test(tr.artist))
+      .map((tr) => ({ id: tr.artistId || tr.artist, name: tr.artist.split(',')[0], cover: tr.cover }));
+    if (fromChart.length >= 4) return fromChart.slice(0, 12);
+    const found = await searchArtists(chart.data?.[0]?.artist || 'Imagine Dragons', 12).catch(async () =>
+      ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist));
+    const seen = new Set<string>();
+    return found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; });
+  }, [chart.data]);
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
   const hour = new Date().getHours();
@@ -344,7 +355,7 @@ function ListenNow(ctx: Ctx) {
         </button>))}</div>}
     </Section>
     {(made.data || []).map((shelf) => shelf.tracks.length > 0 && (
-      <Section key={shelf.title} title={shelf.seed ? `${t.because} ${shelf.seed}` : shelf.title} t={t}
+      <Section key={shelf.title} title={shelf.seed ? `${t.because} ${shelf.seed}` : shelfTitle(shelf.title, ctx.lang)} t={t}
         onSeeAll={() => ctx.go({ name: 'shelf', title: shelf.title, tracks: shelf.tracks })}>
         <Shelf tracks={shelf.tracks} ctx={ctx} /></Section>
     ))}

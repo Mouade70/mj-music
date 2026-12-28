@@ -16,7 +16,7 @@
 // allSettled semantics: one source down degrades, never breaks, search.
 
 import { normalizeExplicitState, type Album, type Artist, type ExplicitState, type Track } from '../types';
-import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, type PlaylistHit } from './saavn';
+import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, mapSong, type PlaylistHit } from './saavn';
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
 import type { EnrichedTrack } from './filters';
@@ -414,6 +414,15 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     }
   }
 
+  // Offline / all-instances-down: search the bundled catalogue instead of
+  // showing a dead "Search failed" (glitch hunt 2026-12-28).
+  if (!playable.length && typeof fetch !== 'undefined') {
+    try {
+      const f = await (await fetch('/data/fallback.json')).json();
+      const rows = dedupe(((f.chart || []).map(mapSong).filter(Boolean) as Track[]));
+      playable = rows.filter((t) => queryCoverage(t, variants) >= 0.34) as EnrichedTrack[];
+    } catch { /* keep empty */ }
+  }
   const verifiedArtists = refs.map((r) => r.artist);
   // Rank against the typo correction too, so "beliver" ranks the real
   // "Believer" as an exact match instead of an obscure exact-typo title.
@@ -428,7 +437,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   )
     // Relevance threshold: drop catalogue junk that matches no query token
     // (verified reference matches always stay — they are the real song).
-    .filter((t) => t.verified || queryCoverage(t, rankQueries) >= 0.5)
+    .filter((t) => queryCoverage(t, rankQueries) >= 0.5 || (t.verified && queryCoverage(t, rankQueries) >= 0.34))
     .slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, artists, tracks);
