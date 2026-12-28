@@ -1895,3 +1895,103 @@ button.lyric-line{display:block;width:100%;text-align:start}
 .mini-title,.mini-sub{unicode-bidi:plaintext}
 .np-action{font-size:9.5px;letter-spacing:0}
 .np-action:last-child{flex:1.35}
+
+/* ============================================================
+   Reference patterns (Mouade screenshots, iOS 27 beta glass)
+   Top Picks 85% cards, artist glass-over-artwork, Library pin
+   card, Replay/stats heroes. Same glass touch as the dock.
+   ============================================================ */
+/* Top Picks: large card ~85% width, text over artwork bottom-start */
+.pick-shelf{gap:14px}
+.pick-card{position:relative;flex:0 0 85%;max-width:420px;height:380px;
+  max-height:54dvh;border-radius:16px;overflow:hidden;text-align:start;
+  color:#fff;background:linear-gradient(150deg,#3A3A3C,#1C1C1E 55%,#5C1220);
+  border:.5px solid var(--separator);box-shadow:var(--shadow-art-lg);
+  scroll-snap-align:start;transition:transform .2s var(--ease)}
+.pick-card:active{transform:scale(.985)}
+.pick-card.skeleton{flex-basis:85%}
+.pick-art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pick-card::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,transparent 46%,rgba(0,0,0,.30) 68%,rgba(0,0,0,.74))}
+.pick-meta{position:absolute;z-index:1;inset-inline:0;bottom:0;padding:18px;
+  display:flex;flex-direction:column;gap:2px;text-shadow:0 1px 12px rgba(0,0,0,.35)}
+.pick-kicker{font-size:15px;font-weight:500;color:rgba(255,255,255,.78)}
+.pick-title{font-size:19px;line-height:24px;font-weight:700;letter-spacing:-.01em;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pick-sub{font-size:16px;color:rgba(255,255,255,.88);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+
+/* Artist: glass over full-bleed artwork (iOS 27) */
+.artist-page{position:relative;color:#fff;isolation:isolate}
+.artist-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+  z-index:-2;filter:blur(28px) saturate(160%) brightness(.62);transform:scale(1.15)}
+.artist-page::before{content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(180deg,rgba(0,0,0,.18),rgba(0,0,0,.42) 46%,rgba(0,0,0,.78))}
+.artist-hero{padding:64px 0 8px;text-align:center}
+.artist-chip{display:inline-block;padding:5px 12px;border-radius:999px;
+  font-size:12.5px;font-weight:600;color:#fff;background:rgba(255,255,255,.18);
+  -webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.28)}
+.artist-name{font-size:30px;line-height:36px;font-weight:700;letter-spacing:-.02em;
+  margin-top:10px;text-shadow:0 2px 18px rgba(0,0,0,.4)}
+.artist-controls{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:18px}
+.artist-play{width:58px;height:58px;border-radius:50%;display:grid;place-items:center;
+  background:#fff;color:#000;box-shadow:0 14px 34px rgba(0,0,0,.4);
+  transition:transform .15s var(--ease)}
+.artist-play:active{transform:scale(.93)}
+.artist-side{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  color:#fff;background:rgba(255,255,255,.16);
+  -webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
+.artist-side:active{transform:scale(.92)}
+.artist-page .section-head :is(h1,h2,h3){color:#fff}
+.artist-page .rows,.artist-page .shelf{border-radius:20px}
+.artist-page .rows{padding:6px 14px;background:rgba(255,255,255,.10);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);
+  border:.5px solid rgba(255,255,255,.20);box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
+.artist-page .row{color:#fff}
+.artist-page .row-sub,.artist-page .row-end,.artist-page .row-num{color:rgba(255,255,255,.66)}
+.artist-page .row::after{background:rgba(255,255,255,.18)}
+.artist-page .card-title{color:#fff}
+.artist-page .card-sub{color:rgba(255,255,255,.66)}
+
+/* Library pin card + red-icon rows */
+.pin-card{display:flex;align-items:center;gap:16px;width:100%;text-align:start;
+  padding:20px;margin:4px 0 14px;border-radius:24px;background:var(--surface-2);
+  color:var(--label);transition:transform .15s var(--ease)}
+[data-theme="dark"] .pin-card{background:#1C1C1E}
+.pin-card:active{transform:scale(.985)}
+.pin-icon{flex-shrink:0;color:var(--label);display:grid;place-items:center}
+.pin-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.pin-title{font-size:20px;line-height:25px;font-weight:700;letter-spacing:-.01em}
+.pin-sub{font-size:15px;line-height:20px;color:var(--label-2)}
+.nav-row{min-height:60px}
+
+/* Replay / stats heroes */
+.replay-hero{position:relative;overflow:hidden;border-radius:24px;
+  padding:34px 22px 26px;margin:6px 0 4px;text-align:center;color:#fff;
+  background:linear-gradient(160deg,#FA2D48,#C81E3A 52%,#5C1220);
+  box-shadow:var(--shadow-art-lg)}
+.replay-year{display:block;font-size:96px;line-height:1;font-weight:800;
+  letter-spacing:-.04em;color:rgba(255,255,255,.34)}
+.replay-title{display:block;font-size:24px;font-weight:700;margin-top:8px}
+.replay-sub{display:block;font-size:16px;color:rgba(255,255,255,.85);margin-top:4px}
+.stat-card{position:relative;flex:0 0 62%;max-width:300px;aspect-ratio:3/4;
+  border-radius:16px;overflow:hidden;color:#fff;background:var(--fill-2);
+  scroll-snap-align:start;box-shadow:var(--shadow-art)}
+.stat-art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.stat-card::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(0,0,0,.16),transparent 40%,rgba(0,0,0,.66))}
+.stat-rank{position:absolute;z-index:1;top:12px;inset-inline-start:16px;
+  font-size:36px;font-weight:800;text-shadow:0 2px 14px rgba(0,0,0,.45)}
+.stat-meta{position:absolute;z-index:1;inset-inline:0;bottom:0;padding:16px;
+  display:flex;flex-direction:column;align-items:center;gap:1px;text-align:center}
+.stat-name{font-size:16px;font-weight:600;max-width:100%;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.stat-sub{font-size:13px;color:rgba(255,255,255,.78)}
+@media (min-width:900px){
+  .pick-card{flex-basis:420px}
+  .stat-card{flex-basis:260px}
+}
+.pick-card{flex-basis:min(85vw,420px)}
+.pick-card.skeleton{flex-basis:min(85vw,420px)}

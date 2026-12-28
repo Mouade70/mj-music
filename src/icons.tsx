@@ -30,6 +30,7 @@ const P: Record<string, React.ReactNode> = {
   lyrics: <><path d="M4 6.5h16M4 11h11M4 15.5h13"/><path d="M17.5 21v-6.2l3.2-1v5.4"/><circle cx="15.6" cy="21" r="1.9" fill="currentColor" stroke="none"/><circle cx="18.8" cy="19.2" r="1.9" fill="currentColor" stroke="none"/></>,
   airplay: <><path d="M12 15.5 17.5 21h-11Z" fill="currentColor" stroke="none"/><path d="M6.8 12.8a7.4 7.4 0 0 1 10.4 0M4.2 9.6a11 11 0 0 1 15.6 0"/></>,
   trash: <><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></>,
+  pin: <><path d="M9 4h6l-1 7 3.5 3.5H6.5L10 11z"/><path d="M12 14.5V21"/></>,
   disc: <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/></>,
   check: <path d="m4.5 12.5 5 5 10-11"/>,
   share: <><path d="M12 3.5v12"/><path d="m7.5 8 4.5-4.5L16.5 8"/><path d="M5 13v7.5h14V13"/></>,

@@ -300,13 +300,16 @@ function ListenNow(ctx: Ctx) {
   const play = usePlayer((s) => s.playTrack);
   return <div className="page">
     <PageHeader ctx={ctx} title={homeLabel(ctx.lang)} />
-    {!hero && <div className="skeleton hero-skel" aria-hidden="true" />}
-    {hero && <button className="hero" onClick={() => play(hero, chart.data || [hero])}>
-      <Cover src={hero.cover} alt={hero.title} className="hero-art" />
-      <span className="hero-meta"><span className="hero-kicker">{t.topCharts}</span>
-        <span className="hero-title">{hero.title}</span><span className="hero-sub">{hero.artist}</span></span>
-      <span className="hero-play" aria-hidden="true"><Icon name="play" size={22} /></span>
-    </button>}
+    <Section title={t.topPicks} t={t}>
+      {!hero && <div className="shelf"><div className="pick-card skeleton" aria-hidden="true" /></div>}
+      {hero && <div className="shelf pick-shelf">{(chart.data || []).slice(0, 6).map((tr) => (
+        <button key={tr.id} className="pick-card" onClick={() => play(tr, chart.data || [tr])}>
+          <Cover src={tr.cover} alt={tr.title} className="pick-art" />
+          <span className="pick-meta"><span className="pick-kicker">{t.topCharts}</span>
+            <span className="pick-title">{tr.title}</span>
+            <span className="pick-sub">{tr.artist}</span></span>
+        </button>))}</div>}
+    </Section>
     {(made.data || []).map((shelf) => shelf.tracks.length > 0 && (
       <Section key={shelf.title} title={shelf.seed ? `${t.because} ${shelf.seed}` : shelf.title} t={t}
         onSeeAll={() => ctx.go({ name: 'shelf', title: shelf.title, tracks: shelf.tracks })}>
@@ -469,6 +472,12 @@ function Library(ctx: Ctx) {
   ];
   return <div className="page">
     <PageHeader ctx={ctx} title={t.library} />
+    <button className="pin-card" onClick={() => ctx.go({ name: 'favorites' })}>
+      <span className="pin-icon"><Icon name="pin" size={30} /></span>
+      <span className="pin-text"><span className="pin-title">{t.pinTitle}</span>
+        <span className="pin-sub">{t.pinSub}</span></span>
+      <Icon name="chevR" size={18} className="rtl-flip dim" />
+    </button>
     <div className="rows nav-rows">{items.map((x) => (
       <button key={x.label} className="row nav-row" onClick={x.go}>
         <span className="row-icon"><Icon name={x.icon} size={20} /></span>
@@ -589,8 +598,29 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
   const tracks = data.data || [];
   const [tmm, setTmm] = useState<string | null>(null);
   const [tmmBusy, setTmmBusy] = useState(false);
+  const topArtists = [...tracks.reduce((m, tr) => {
+    const a = m.get(tr.artist) || { name: tr.artist, cover: tr.cover, count: 0, minutes: 0 };
+    a.count += 1; a.minutes += (tr.duration || 0) / 60; m.set(tr.artist, a); return m;
+  }, new Map<string, { name: string; cover: string; count: number; minutes: number }>()).values()]
+    .sort((a, b) => b.count - a.count).slice(0, 6);
+  const totalMinutes = Math.round(tracks.reduce((n, tr) => n + (tr.duration || 0), 0) / 60);
   return <div className="page">
     <h1 className="large-title">{ctx.kind === 'favorites' ? t.favorites : t.history}</h1>
+    {ctx.kind === 'history' && tracks.length > 0 && <>
+      <div className="replay-hero">
+        <span className="replay-year">{new Date().getFullYear()}</span>
+        <span className="replay-title">{t.replay} {new Date().getFullYear()}</span>
+        <span className="replay-sub">{t.listened} {totalMinutes.toLocaleString()} {t.minutes} · {tracks.length} {t.tracks}</span>
+      </div>
+      <Section title={t.topArtists} t={t}><div className="shelf stat-shelf">
+        {topArtists.map((a, i) => <div key={a.name} className="stat-card">
+          <Cover src={a.cover} alt={a.name} className="stat-art" />
+          <span className="stat-rank">{i + 1}</span>
+          <span className="stat-meta"><span className="stat-name">{a.name}</span>
+            <span className="stat-sub">{Math.round(a.minutes)} {t.minutes}</span></span>
+        </div>)}
+      </div></Section>
+    </>}
     {tracks.length > 0 && <div className="play-row">
       <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
       <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
@@ -674,14 +704,15 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const play = usePlayer((s) => s.playTracks);
   if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const { artist, topSongs, topAlbums, singles, similar } = data.data;
-  return <div className="page">
+  return <div className="page artist-page">
+    <Cover src={artist.cover} alt="" className="artist-bg" />
     <div className="artist-hero">
-      <Cover src={artist.cover} alt={artist.name} className="artist-art" />
-      <h1 className="detail-title">{artist.name}</h1>
-      {artist.followers ? <p className="detail-sub">{artist.followers.toLocaleString()} {t.followers}</p> : null}
-      <div className="play-row center">
-        <button className="btn btn-primary" onClick={() => play(topSongs)}><Icon name="play" size={16} />{t.play}</button>
-        <button className="btn" onClick={() => play(topSongs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+      {artist.followers ? <p className="artist-chip">{artist.followers.toLocaleString()} {t.followers}</p> : null}
+      <h1 className="artist-name">{artist.name}</h1>
+      <div className="artist-controls">
+        <button className="artist-side" aria-label={t.shufflePlay} onClick={() => play(topSongs, 0, true)}><Icon name="shuffle" size={20} /></button>
+        <button className="artist-play" aria-label={t.play} onClick={() => play(topSongs)}><Icon name="play" size={26} /></button>
+        <button className="artist-side" aria-label={t.favorites} onClick={() => ctx.go({ name: 'favorites' })}><Icon name="heart" size={20} /></button>
       </div>
     </div>
     <Section title={t.topSongs} t={t}><Rows tracks={topSongs.slice(0, 10)} ctx={ctx} numbered /></Section>

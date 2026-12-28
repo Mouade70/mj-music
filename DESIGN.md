@@ -181,3 +181,48 @@ ease; page-in 400ms fade+10px rise; Now Playing rises 500ms; sheet
 Copy the measurements, not the brand: MJ Music name/icon, red accent
 family as identity, no Apple logos, artwork, or copy. No purple, no
 emoji, no implementation-tech names in product UI.
+
+## Reference patterns (Mouade screenshots, iOS 27 beta glass)
+
+Measured from 10 Apple Music iPhone screenshots supplied 2026-12-28
+(736px-wide captures scaled to 390pt; ratios, not pixels, carried over).
+Same glass touch as the dock; identity guard still applies.
+
+- **Home Top Picks**: large cards ~85% of screen width (332 at 390,
+  next card peeks), height 380 (max 54dvh), radius 16, gap 14,
+  scroll-snap. Text over artwork bottom-start, inset 18: kicker 15
+  medium at 78% white ("Listen Again" / "Made for You"), title 19
+  bold (2-line clamp), artist 16 at 88% white, bottom gradient scrim.
+  Followed by Recently Played shelf (160 tiles, radius 12, gap 16,
+  title/sub below artwork) and the floating dock.
+- **Artist page (iOS 27)**: full-bleed artwork fills the screen,
+  blurred/darkened toward the bottom; content floats on glass over
+  it. Centred: glass chip (12.5 semibold, pill, blur 16) above the
+  artist name 30 bold white; control row = glass side circles 44
+  (info/star) around a white play circle 58 with black glyph.
+  Latest-release / Top Songs sit in glass cards: radius 20, fill
+  white 10%, blur 24 saturate 180%, .5px white-20% edge, inset top
+  highlight; rows inside keep 56/44 metrics, secondary text 66%
+  white, hairlines white 18%. Top chrome: glass back circle and a
+  glass pill (share + more) at the trailing end.
+- **Library**: pin card first — surface fill (`#F2F2F7` light /
+  `#1C1C1E` dark), radius 24, padding 20, pin symbol 30 at the
+  start, title 20 bold, sub 15 secondary (wraps to ~3 lines),
+  chevron at the end. Then red-symbol list rows: symbol 26 in
+  accent, label 20, row 60, hairline inset past the symbol
+  (Playlists / Artists / Albums / Songs / Downloaded). Recently
+  Added shelf of large square tiles below.
+- **Replay hero**: full-bleed colour field, giant year glyph
+  (~96, weight 800, white 34%) over a saturated gradient (MJ uses
+  the red family, never purple), title 24 bold centred, sub 16 at
+  85% white, Play/Shuffle as glass pills 52 tall below. In MJ it
+  heads History with real totals (minutes + song count).
+- **Stats (Top Artists)**: headline 28 with the number bold;
+  portrait cards ~62% width, aspect 3:4, radius 16, rank numeral
+  36 weight-800 top-start over artwork, name 16 semibold centred
+  at the bottom with minutes 13 at 78% white, bottom scrim.
+  Top Songs rows carry plays in the sub line.
+- **Dock/mini confirmed by refs**: floating glass tab pill +
+  separate search circle, glass MiniPlayer capsule above it,
+  selected tab = red filled icon + label on a lighter lens,
+  content (artwork shelves) scrolling visibly underneath.

@@ -3,7 +3,9 @@ export const T = {
   en: {
     listenNow: 'Listen Now', browse: 'Browse', radio: 'Radio', library: 'Library', search: 'Search',
     madeForYou: 'Made for You', dailyMix: 'Daily Mix', because: 'Because you listened to',
-    recently: 'Recently Played', topCharts: 'Top Charts', newReleases: 'New Releases',
+    recently: 'Recently Played', topCharts: 'Top Charts', topPicks: 'Top Picks for You',
+    pinTitle: 'Pin Your Go-To Music', pinSub: 'When you pin music that is added to your library, it will appear here.',
+    replay: 'Replay', topArtists: 'Your Top Artists', listened: 'You listened to', newReleases: 'New Releases',
     popularArtists: 'Popular Artists', albums: 'Albums', artists: 'Artists', songs: 'Songs',
     playlists: 'Playlists', favorites: 'Favorite Songs', downloads: 'Downloads', history: 'History',
     searchPh: 'Artists, Songs, Albums', topSongs: 'Top Songs', discography: 'Albums', singles: 'Singles',
@@ -59,7 +61,9 @@ export const T = {
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
     madeForYou: 'صُنع لك', dailyMix: 'مزيج يومي', because: 'لأنك استمعت إلى',
-    recently: 'استمعت مؤخراً', topCharts: 'الأكثر استماعاً', newReleases: 'إصدارات جديدة',
+    recently: 'استمعت مؤخراً', topCharts: 'الأكثر استماعاً', topPicks: 'اختيارات لك',
+    pinTitle: 'ثبّت موسيقاك المفضلة', pinSub: 'عندما تثبّت موسيقى مضافة إلى مكتبتك، ستظهر هنا.',
+    replay: 'إعادة الاستماع', topArtists: 'أفضل فنانيك', listened: 'استمعت إلى', newReleases: 'إصدارات جديدة',
     popularArtists: 'فنانون رائجون', albums: 'ألبومات', artists: 'فنانون', songs: 'أغاني',
     playlists: 'قوائم التشغيل', favorites: 'الأغاني المفضلة', downloads: 'التنزيلات', history: 'السجل',
     searchPh: 'فنانون، أغاني، ألبومات', topSongs: 'أشهر الأغاني', discography: 'الألبومات', singles: 'أغاني منفردة',
