@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Logo } from './Logo';
+import { LogoMark } from './Logo';
 import { LANGUAGES, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, guessCountry, type Profile } from '../engine/profile';
 import {
@@ -7,9 +7,20 @@ import {
   signInWithGoogle, signUp, verifyEmailOtp,
 } from '../engine/supabase';
 
-type Mode = 'signin' | 'signup' | 'otp' | 'guest';
+type Mode = 'signin' | 'signup' | 'confirm';
 
-/** First screen: sign in / create account (email code or Google), or guest. */
+function GoogleG() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/>
+    </svg>
+  );
+}
+
+/** First screen: Sign In / Create Account. Email code only confirms signup. */
 export function AuthGate({ t, lang, setLang, onDone }: {
   t: Strings; lang: Lang; setLang: (l: Lang) => void; onDone: (p: Profile) => void;
 }) {
@@ -19,7 +30,6 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [codeSent, setCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
 
@@ -32,106 +42,110 @@ export function AuthGate({ t, lang, setLang, onDone }: {
     try { await fn(); } catch (e) { setMsg(e instanceof Error ? e.message : 'error'); }
     setBusy(false);
   };
+  const switchMode = (m: Mode) => { setMode(m); setMsg(''); };
 
   return (
     <div className="onboard auth-gate" role="dialog" aria-modal="true" aria-label={t.signIn}>
-      <div className="onboard-card auth-card">
-        <div className="auth-logo"><Logo size={72} /></div>
-        <h2 className="onboard-title">{t.welcome}</h2>
-        <p className="onboard-sub">{t.welcomeSub}</p>
-
-        <label className="onboard-label">{t.language}
-          <select className="onboard-input" value={lang} aria-label={t.language}
-            onChange={(e) => setLang(e.target.value as Lang)}>
-            {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
-          </select>
-        </label>
-
-        <div className="segmented auth-tabs" role="tablist" aria-label={t.account}>
-          <button role="tab" aria-selected={mode === 'signin'} className={mode === 'signin' ? 'active' : ''}
-            onClick={() => setMode('signin')}>{t.signIn}</button>
-          <button role="tab" aria-selected={mode === 'signup'} className={mode === 'signup' ? 'active' : ''}
-            onClick={() => setMode('signup')}>{t.signUp}</button>
-          <button role="tab" aria-selected={mode === 'otp'} className={mode === 'otp' ? 'active' : ''}
-            onClick={() => setMode('otp')}>{t.verificationCode}</button>
-        </div>
-
-        {(mode === 'signup' || mode === 'guest') && <>
-          <label className="onboard-label">{t.yourName}
-            <input className="onboard-input" value={name} maxLength={40} autoComplete="name"
-              onChange={(e) => setName(e.target.value)} placeholder={t.yourName} />
-          </label>
-          <label className="onboard-label">{t.country}
-            <select className="onboard-input" value={country} aria-label={t.country}
-              onChange={(e) => setCountry(e.target.value)}>
-              {COUNTRIES.map((c) => (
-                <option key={c.code} value={c.code}>{lang === 'ar' ? c.ar : c.en}</option>
-              ))}
+      <div className="auth-card">
+        <div className="auth-top">
+          <label className="auth-lang">
+            <span className="sr-only">{t.language}</span>
+            <select value={lang} aria-label={t.language}
+              onChange={(e) => setLang(e.target.value as Lang)}>
+              {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
             </select>
           </label>
-        </>}
+        </div>
 
-        {mode !== 'guest' && <>
-          <label className="onboard-label">{t.email}
-            <input className="onboard-input" value={email} type="email" autoComplete="email"
-              inputMode="email" onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-          </label>
-          {mode !== 'otp' && (
-            <label className="onboard-label">{t.password}
-              <input className="onboard-input" value={password} type="password"
+        <header className="auth-head">
+          <LogoMark size={64} />
+          <h1 className="auth-brand notranslate" translate="no">MJ Music</h1>
+          <p className="auth-title">
+            {mode === 'confirm' ? t.verificationCode : mode === 'signup' ? t.createAccount : t.welcome}
+          </p>
+          {mode === 'confirm' && <p className="auth-sub">{t.checkEmail}<br /><strong dir="ltr">{email}</strong></p>}
+        </header>
+
+        {mode !== 'confirm' && (
+          <div className="segmented auth-tabs" role="tablist" aria-label={t.account}>
+            <button role="tab" aria-selected={mode === 'signin'} className={mode === 'signin' ? 'active' : ''}
+              onClick={() => switchMode('signin')}>{t.signIn}</button>
+            <button role="tab" aria-selected={mode === 'signup'} className={mode === 'signup' ? 'active' : ''}
+              onClick={() => switchMode('signup')}>{t.signUp}</button>
+          </div>
+        )}
+
+        {mode === 'confirm' ? (
+          <form className="auth-form" onSubmit={(e) => { e.preventDefault();
+            void run(async () => { await verifyEmailOtp(email, code); await finish(); }); }}>
+            <label className="auth-field"><span>{t.verificationCode}</span>
+              <input className="auth-input auth-code" value={code} inputMode="numeric" dir="ltr"
+                autoComplete="one-time-code" maxLength={8} autoFocus placeholder="123456"
+                onChange={(e) => setCode(normalizeOtp(e.target.value))} />
+            </label>
+            <button className="btn btn-primary auth-primary" type="submit" disabled={busy || code.length < 6}>
+              {t.verifyCode}</button>
+            <div className="auth-links">
+              <button type="button" className="auth-link" disabled={busy}
+                onClick={() => void run(async () => { await sendEmailOtp(email, name, country); setMsg(t.checkEmail); })}>
+                {t.resendCode}</button>
+              <button type="button" className="auth-link" onClick={() => switchMode('signup')}>{t.back}</button>
+            </div>
+          </form>
+        ) : (
+          <form className="auth-form" onSubmit={(e) => e.preventDefault()}>
+            {mode === 'signup' && <>
+              <label className="auth-field"><span>{t.yourName}</span>
+                <input className="auth-input" value={name} maxLength={40} autoComplete="name"
+                  onChange={(e) => setName(e.target.value)} placeholder={t.yourName} />
+              </label>
+              <label className="auth-field"><span>{t.country}</span>
+                <select className="auth-input" value={country} aria-label={t.country}
+                  onChange={(e) => setCountry(e.target.value)}>
+                  {COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>{lang === 'ar' ? c.ar : c.en}</option>
+                  ))}
+                </select>
+              </label>
+            </>}
+            <label className="auth-field"><span>{t.email}</span>
+              <input className="auth-input" value={email} type="email" autoComplete="email" dir="ltr"
+                inputMode="email" onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+            </label>
+            <label className="auth-field"><span>{t.password}</span>
+              <input className="auth-input" value={password} type="password" dir="ltr"
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
             </label>
-          )}
-          {mode === 'otp' && codeSent && (
-            <label className="onboard-label">{t.verificationCode}
-              <input className="onboard-input auth-code" value={code} inputMode="numeric"
-                autoComplete="one-time-code" maxLength={8}
-                onChange={(e) => setCode(normalizeOtp(e.target.value))} placeholder="123456" />
-            </label>
-          )}
 
-          {mode === 'signin' && (
-            <button className="btn btn-primary onboard-go" disabled={busy || !isValidEmail(email) || !password}
-              onClick={() => void run(async () => { await signIn(email, password); await finish(); })}>
-              {t.signIn}</button>
-          )}
-          {mode === 'signup' && (
-            <button className="btn btn-primary onboard-go" disabled={busy || !isValidEmail(email) || password.length < 6}
-              onClick={() => void run(async () => {
-                const r = await signUp(email, password, name, country);
-                if (r === 'confirm-email') { setMode('otp'); setCodeSent(true); setMsg(t.checkEmail); }
-                else await finish();
-              })}>{t.createAccount}</button>
-          )}
-          {mode === 'otp' && !codeSent && (
-            <button className="btn btn-primary onboard-go" disabled={busy || !isValidEmail(email)}
-              onClick={() => void run(async () => {
-                await sendEmailOtp(email, name, country); setCodeSent(true); setMsg(t.checkEmail);
-              })}>{t.sendCode}</button>
-          )}
-          {mode === 'otp' && codeSent && <>
-            <button className="btn btn-primary onboard-go" disabled={busy || code.length < 6}
-              onClick={() => void run(async () => { await verifyEmailOtp(email, code); await finish(); })}>
-              {t.verifyCode}</button>
-            <button className="onboard-skip" disabled={busy}
-              onClick={() => void run(async () => { await sendEmailOtp(email, name, country); setMsg(t.checkEmail); })}>
-              {t.resendCode}</button>
-          </>}
+            {mode === 'signin' ? (
+              <button className="btn btn-primary auth-primary" type="submit"
+                disabled={busy || !isValidEmail(email) || !password}
+                onClick={() => void run(async () => { await signIn(email, password); await finish(); })}>
+                {t.signIn}</button>
+            ) : (
+              <button className="btn btn-primary auth-primary" type="submit"
+                disabled={busy || !isValidEmail(email) || password.length < 6}
+                onClick={() => void run(async () => {
+                  const r = await signUp(email, password, name, country);
+                  if (r === 'confirm-email') { setCode(''); switchMode('confirm'); }
+                  else await finish();
+                })}>{t.createAccount}</button>
+            )}
 
-          <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
-          <button className="btn account-google auth-google" disabled={busy}
-            onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
-            {t.continueGoogle}</button>
-        </>}
-
-        {mode === 'guest' ? (
-          <button className="btn btn-primary onboard-go" onClick={() => onDone({ name, country })}>
-            {t.continueGuest}</button>
-        ) : (
-          <button className="onboard-skip" onClick={() => setMode('guest')}>{t.continueGuest}</button>
+            <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
+            <button className="auth-google" type="button" disabled={busy}
+              onClick={() => { try { signInWithGoogle(); } catch (e) { setMsg(String(e)); } }}>
+              <GoogleG /><span>{t.continueGoogle}</span>
+            </button>
+          </form>
         )}
-        {msg && <p className="import-result" role="status">{msg}</p>}
+
+        {msg && <p className="auth-msg" role="status">{msg}</p>}
+        {mode !== 'confirm' && (
+          <button className="auth-guest" onClick={() => onDone({ name: '', country })}>
+            {t.continueGuest}</button>
+        )}
       </div>
     </div>
   );
