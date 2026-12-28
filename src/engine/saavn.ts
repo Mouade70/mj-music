@@ -1,7 +1,8 @@
 // JioSaavn engine via public jiosaavn-api instances (see docs/ENGINE_HUNT_REA.md).
 // Full-length streams are inline in search results (downloadUrl). No previews, ever.
-import type { Track, Album, Artist, ArtistPage, AlbumPage } from '../types';
+import type { Track, Album, Artist, ArtistPage, AlbumPage, ExplicitState } from '../types';
 import { decode } from '../types';
+import { LruCache } from './cache';
 import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
 
@@ -11,11 +12,11 @@ export const INSTANCES = [
   'https://jiosaavnsearch-up.vercel.app',
 ];
 let lastGood = 0;
-const cache = new Map<string, { at: number; data: unknown }>();
+// MM007: bounded (200 entries, 5 min TTL) instead of an ever-growing Map.
+const cache = new LruCache<string, unknown>({ maxEntries: 200, ttlMs: 5 * 60_000 });
 
 async function api<T>(path: string): Promise<T> {
-  const hit = cache.get(path);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.data as T;
+  if (cache.has(path)) return cache.get(path) as T;
   let lastErr: unknown;
   for (let i = 0; i < INSTANCES.length; i++) {
     const base = INSTANCES[(lastGood + i) % INSTANCES.length];
@@ -28,7 +29,7 @@ async function api<T>(path: string): Promise<T> {
       const json = await res.json();
       if (!json?.success || json.data == null) throw new Error('bad payload');
       lastGood = (lastGood + i) % INSTANCES.length;
-      cache.set(path, { at: Date.now(), data: json.data });
+      cache.set(path, json.data);
       return json.data as T;
     } catch (e) { lastErr = e; }
   }
@@ -38,6 +39,16 @@ async function api<T>(path: string): Promise<T> {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const img = (arr: any[] | undefined, pref = 2) =>
   arr?.[pref]?.url || arr?.[arr.length - 1]?.url || arr?.[0]?.url || '';
+
+/**
+ * MM005: only a present boolean is evidence. A missing/null explicitContent
+ * (some instances omit it) is `unknown`, never silently "clean".
+ */
+export function saavnExplicitState(value: unknown): ExplicitState {
+  if (value === true || value === 'true') return 'explicit';
+  if (value === false || value === 'false') return 'clean';
+  return 'unknown';
+}
 
 export function mapSong(r: any): Track | null {
   if (!r?.id || !r?.name) return null;
@@ -54,7 +65,7 @@ export function mapSong(r: any): Track | null {
     albumId: r.album?.id ? String(r.album.id) : undefined,
     cover: img(r.image), duration: Number(r.duration) || 0,
     year: r.year ? String(r.year) : undefined, language: r.language,
-    explicit: !!r.explicitContent, playCount: r.playCount || undefined, streams,
+    explicit: saavnExplicitState(r.explicitContent), playCount: r.playCount || undefined, streams,
   };
 }
 export const mapAlbum = (r: any): Album => ({

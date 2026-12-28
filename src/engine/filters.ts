@@ -6,7 +6,7 @@
 // on plain Track[] too: missing genre/mood is inferred conservatively and
 // labelled as inference, never presented as catalogue fact.
 
-import type { Track } from '../types';
+import { normalizeExplicitState, type Track } from '../types';
 import { hasArabic, norm } from './text';
 
 export interface TrackMeta {
@@ -157,8 +157,10 @@ export function applyFilters<T extends EnrichedTrack>(tracks: T[], f: TrackFilte
     if (genres?.length && !genres.includes(genreOf(t) || '')) return false;
     if (moods?.length && !moods.includes((moodOf(t) || '').toLowerCase())) return false;
     if (languages?.length && !languages.includes(languageOf(t))) return false;
-    if (f.explicit === 'clean' && t.explicit) return false;
-    if (f.explicit === 'explicit' && !t.explicit) return false;
+    // MM005 tri-state: "clean" means confirmed clean only — unknown is
+    // excluded from both the clean and the explicit filter.
+    if (f.explicit === 'clean' && normalizeExplicitState(t.explicit) !== 'clean') return false;
+    if (f.explicit === 'explicit' && normalizeExplicitState(t.explicit) !== 'explicit') return false;
     if (f.sources?.length && !f.sources.includes(t.source)) return false;
     if (f.verifiedOnly && !t.verified) return false;
     if (f.officialOnly && !(t as EnrichedTrack & { official?: boolean }).official && !t.verified)
@@ -208,7 +210,7 @@ export interface TrackFacets {
   genres: Facet[];
   moods: Facet[];
   languages: Facet[];
-  explicit: { clean: number; explicit: number };
+  explicit: { clean: number; explicit: number; unknown: number };
   sources: Facet[];
   years: { min?: number; max?: number };
 }
@@ -226,6 +228,7 @@ export function facetCounts(tracks: EnrichedTrack[]): TrackFacets {
   const sources = new Map<string, number>();
   let clean = 0;
   let explicit = 0;
+  let unknown = 0;
   let min: number | undefined;
   let max: number | undefined;
   const bump = (m: Map<string, number>, v?: string) => {
@@ -237,8 +240,10 @@ export function facetCounts(tracks: EnrichedTrack[]): TrackFacets {
     const lang = languageOf(t);
     if (lang !== 'unknown') bump(languages, lang);
     bump(sources, t.source);
-    if (t.explicit) explicit++;
-    else clean++;
+    const state = normalizeExplicitState(t.explicit);
+    if (state === 'explicit') explicit++;
+    else if (state === 'clean') clean++;
+    else unknown++;
     const y = yearOf(t);
     if (y) {
       min = min === undefined ? y : Math.min(min, y);
@@ -249,7 +254,7 @@ export function facetCounts(tracks: EnrichedTrack[]): TrackFacets {
     genres: facetList(genres),
     moods: facetList(moods),
     languages: facetList(languages),
-    explicit: { clean, explicit },
+    explicit: { clean, explicit, unknown },
     sources: facetList(sources),
     years: { min, max },
   };

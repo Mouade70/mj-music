@@ -44,6 +44,14 @@ function splitDash(field: string): ImportItem | null {
   return toItem(parts.slice(1).join(' - '), parts[0]);
 }
 
+/** Reject empty / non-text input with a clear message instead of crashing. */
+function requireText(text: unknown, source: string): string {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new Error(`This ${source} is empty. Check the file and try again.`);
+  }
+  return text;
+}
+
 function finish(name: string, items: (ImportItem | null)[], source: string): ImportedList {
   const list = items.filter((i): i is ImportItem => !!i);
   if (!list.length) throw new Error(`No songs found in this ${source}. Check the file and try again.`);
@@ -79,6 +87,11 @@ function parseCsvRows(text: string): string[][] {
       if (row.some((v) => v.trim())) rows.push(row);
       row = [];
     } else cell += c;
+  }
+  if (quoted) {
+    // Truncated export: the rest of the file was swallowed into one cell.
+    // Fail clearly rather than importing a single garbled "song".
+    throw new Error('This CSV file looks truncated (a quoted field is never closed). Re-export it and try again.');
   }
   row.push(cell);
   if (row.some((v) => v.trim())) rows.push(row);
@@ -139,7 +152,7 @@ function rowsToItems(rows: string[][], opts: { stripTopic?: boolean } = {}): Imp
  * order; headerless files are read as Title, Artist, Album.
  */
 export function parseCSV(text: string, name = 'Imported playlist'): ImportedList {
-  return finish(name, rowsToItems(parseCsvRows(text)), 'CSV file');
+  return finish(name, rowsToItems(parseCsvRows(requireText(text, 'CSV file'))), 'CSV file');
 }
 
 /**
@@ -149,7 +162,7 @@ export function parseCSV(text: string, name = 'Imported playlist'): ImportedList
  * there is no title/artist in the file to match against.
  */
 export function parseTakeoutCSV(text: string, name = 'YouTube Music import'): ImportedList {
-  const rows = parseCsvRows(text);
+  const rows = parseCsvRows(requireText(text, 'Takeout CSV file'));
   const header = (rows[0] || []).map((h) => h.trim().toLowerCase());
   if (header.includes('video id') && headerIndex(rows[0], TITLE_KEYS) < 0) {
     throw new Error(
@@ -199,9 +212,13 @@ function jsonItems(raw: any): ImportItem[] {
 export function parseJSON(text: string, name = 'Imported playlist'): ImportedList {
   let data: any;
   try {
-    data = JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch {
+    data = JSON.parse(requireText(text, 'JSON file').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    if (e instanceof Error && /is empty/.test(e.message)) throw e;
     throw new Error('This file is not valid JSON.');
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('No songs found in this JSON file. Check the file and try again.');
   }
   if (Array.isArray(data?.playlists) && data.playlists.length) {
     if (data.playlists.length === 1) return parseJSON(JSON.stringify(data.playlists[0]), name);
@@ -220,7 +237,11 @@ function parsePlist(xml: string): any {
   let pos = 0;
   const decodeEntities = (s: string) =>
     s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => {
+        const cp = Number(n);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
       .replace(/&amp;/g, '&');
 
   function readText(): string {
@@ -228,7 +249,8 @@ function parsePlist(xml: string): any {
     while (pos < tokens.length && !tokens[pos].startsWith('<')) out += tokens[pos++];
     return decodeEntities(out);
   }
-  function readValue(): any {
+  function readValue(depth = 0): any {
+    if (depth > 64) throw new Error('This Apple Music XML file is malformed (nested too deeply).');
     while (pos < tokens.length) {
       const tok = tokens[pos++];
       if (tok === '<dict>') {
@@ -237,14 +259,14 @@ function parsePlist(xml: string): any {
           if (tokens[pos++] !== '<key>') continue;
           const key = readText();
           pos++; // </key>
-          obj[key] = readValue();
+          obj[key] = readValue(depth + 1);
         }
         pos++; // </dict>
         return obj;
       }
       if (tok === '<array>') {
         const arr: any[] = [];
-        while (pos < tokens.length && tokens[pos] !== '</array>') arr.push(readValue());
+        while (pos < tokens.length && tokens[pos] !== '</array>') arr.push(readValue(depth + 1));
         pos++; // </array>
         return arr;
       }
@@ -267,6 +289,7 @@ function parsePlist(xml: string): any {
  * whole track library. Videos/podcasts are skipped.
  */
 export function parseAppleXML(text: string, name = 'Apple Music import'): ImportedList {
+  requireText(text, 'Apple Music XML file');
   if (!/<plist|<dict>/.test(text)) throw new Error('This does not look like an Apple Music XML export.');
   const root = parsePlist(text);
   const tracks: Record<string, any> = root?.Tracks ?? {};
@@ -469,7 +492,8 @@ async function fetchSpotifyPlaylistDirect(url: string): Promise<ImportedList> {
  * everything else -> CSV. The playlist name defaults to the file name.
  */
 export function detectAndParse(filename: string, text: string): ImportedList {
-  const base = filename.split(/[\\/]/).pop() || 'Imported playlist';
+  requireText(text, 'file');
+  const base = (typeof filename === 'string' ? filename : '').split(/[\\/]/).pop() || 'Imported playlist';
   const name = base.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Imported playlist';
   const ext = (base.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
   const head = text.replace(/^\uFEFF/, '').trimStart();
@@ -493,6 +517,7 @@ export function detectAndParse(filename: string, text: string): ImportedList {
 /** M3U/M3U8 (SongMirror, Jellyfin, local players): #EXTINF carries
  *  duration + "Artist - Title"; #EXTISRC preserves recording identity. */
 export function parseM3U(text: string, name = 'Imported playlist'): ImportedList {
+  requireText(text, 'M3U file');
   const items: ImportItem[] = [];
   let pending: ImportItem | null = null;
   for (const raw of text.split(/\r?\n/)) {

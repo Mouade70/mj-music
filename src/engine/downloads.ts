@@ -16,7 +16,8 @@
 //    `discardPartialOnCancel` is set.
 //  - Size verification against Content-Length/Content-Range total — a
 //    truncated blob is never stored as a "downloaded" track.
-//  - Concurrent calls for the same track share one download.
+//  - Concurrent calls for the same track+quality share one download
+//    (MM004 composite dedupe key); other qualities queue behind it.
 //  - Export helper: save a downloaded blob as a real file (share sheet /
 //    anchor download) with a sanitised "Artist - Title.ext" filename.
 // Offline playback: objectUrlFor() (used by store.ts before streaming).
@@ -84,8 +85,34 @@ const downloadsDb = new DownloadsDB();
 
 /** Live object URLs per track, so repeat plays reuse one URL. */
 const objectUrls = new Map<string, string>();
-/** In-flight downloads per track, so double-taps share one transfer. */
-const inflight = new Map<string, Promise<DownloadRow>>();
+
+/**
+ * MM004 dedupe key: track + quality. The old track-only key made a 320kbps
+ * request silently join (and return) an in-flight 96kbps download.
+ */
+export function downloadKey(trackId: string, quality: Quality): string {
+  return `${trackId}|${quality}`;
+}
+
+interface InflightDownload {
+  job: Promise<DownloadRow>;
+  /** Aborts the underlying transfer once the last waiter cancels. */
+  controller: AbortController;
+  /** Callers still interested in the result (by identity token). */
+  waiters: Set<object>;
+  /** Progress callbacks of all joined callers. */
+  progressCbs: Set<(p: DownloadProgress) => void>;
+  settled: boolean;
+}
+
+/** In-flight downloads by composite key, so double-taps share one transfer. */
+const inflight = new Map<string, InflightDownload>();
+/**
+ * Per-track tail promise: different qualities of the same track are distinct
+ * dedupe keys but share the partials/downloads rows (keyed by trackId), so
+ * their transfers are serialised instead of clobbering each other.
+ */
+const trackTails = new Map<string, Promise<void>>();
 
 /** Parse "bytes 100000-100999/4230882" -> { start, end, total }. */
 export function parseContentRange(
@@ -131,6 +158,7 @@ async function downloadOnce(
   onProgress: ((p: DownloadProgress) => void) | undefined,
   opts: DownloadOptions,
 ): Promise<DownloadRow> {
+  if (opts.signal?.aborted) throw abortError();
   const existing = await downloadsDb.downloads.get(track.id);
   if (existing && existing.quality === quality && existing.blob?.size) {
     onProgress?.({ trackId: track.id, received: existing.size, total: existing.size, ratio: 1 });
@@ -289,13 +317,78 @@ export function downloadTrack(
   onProgress?: (p: DownloadProgress) => void,
   opts: DownloadOptions = {},
 ): Promise<DownloadRow> {
-  const pending = inflight.get(track.id);
-  if (pending && !opts.signal) return pending;
-  const job = downloadOnce(track, quality, onProgress, opts).finally(() => {
-    if (inflight.get(track.id) === job) inflight.delete(track.id);
+  if (opts.signal?.aborted) return Promise.reject(abortError());
+  const key = downloadKey(track.id, quality);
+
+  let entry = inflight.get(key);
+  if (!entry || entry.settled) {
+    const controller = new AbortController();
+    const created: InflightDownload = {
+      // Assigned below; the closure only runs after creation completes.
+      job: undefined as unknown as Promise<DownloadRow>,
+      controller,
+      waiters: new Set(),
+      progressCbs: new Set(),
+      settled: false,
+    };
+    const emitProgress = (p: DownloadProgress) => {
+      for (const cb of created.progressCbs) {
+        try { cb(p); } catch { /* a broken progress listener must not kill the download */ }
+      }
+    };
+    // Serialise behind any other-quality transfer of the same track.
+    const tail = trackTails.get(track.id) ?? Promise.resolve();
+    const job = tail
+      .then(() =>
+        downloadOnce(track, quality, emitProgress, {
+          ...opts,
+          signal: controller.signal,
+        }),
+      )
+      .finally(() => {
+        created.settled = true;
+        if (inflight.get(key) === created) inflight.delete(key);
+      });
+    created.job = job;
+    const newTail = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    trackTails.set(track.id, newTail);
+    void newTail.then(() => {
+      if (trackTails.get(track.id) === newTail) trackTails.delete(track.id);
+    });
+    inflight.set(key, created);
+    entry = created;
+  }
+
+  // Join the shared job. This caller's signal only detaches this caller;
+  // the transfer itself is aborted when its last waiter cancels (the old
+  // code started a second, racing transfer whenever a signal was passed).
+  const joined = entry;
+  const waiter = {};
+  joined.waiters.add(waiter);
+  if (onProgress) joined.progressCbs.add(onProgress);
+  return new Promise<DownloadRow>((resolve, reject) => {
+    const detach = () => {
+      joined.waiters.delete(waiter);
+      if (onProgress) joined.progressCbs.delete(onProgress);
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      detach();
+      if (!joined.settled && joined.waiters.size === 0) joined.controller.abort();
+      reject(abortError());
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) { onAbort(); return; }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    joined.job.then(
+      (row) => { detach(); resolve(row); },
+      (err) => { detach(); reject(err); },
+    );
   });
-  inflight.set(track.id, job);
-  return job;
 }
 
 /** Bytes already stored toward an unfinished download (0 when none). */

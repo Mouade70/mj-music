@@ -7,11 +7,23 @@
 // were stuffed into `album` (kept for back-compat) but never exposed as
 // metadata for filtering; no timeout.
 
-import type { Track } from '../types';
+import type { ExplicitState, Track } from '../types';
 import type { EnrichedTrack } from './filters';
 import { matchScore } from './saavn';
 
 const APP = 'MJMusic';
+
+/**
+ * MM005: the Audius track payload carries no reliable explicit flag, so the
+ * honest state is `unknown` (never implied clean). If a boolean
+ * is_explicit/explicit field ever appears, honour it.
+ */
+export function audiusExplicitState(r: any): ExplicitState {
+  const v = r?.is_explicit ?? r?.explicit;
+  if (v === true) return 'explicit';
+  if (v === false) return 'clean';
+  return 'unknown';
+}
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export async function searchAudius(query: string, limit = 12): Promise<EnrichedTrack[]> {
   const ctrl = new AbortController();
@@ -47,6 +59,7 @@ export async function searchAudius(query: string, limit = 12): Promise<EnrichedT
         duration: r.duration || 0,
         year: r.release_date ? String(r.release_date).slice(0, 4) : undefined,
         playCount: r.play_count || undefined,
+        explicit: audiusExplicitState(r),
         // A verified Audius account is a weak official signal; search.ts
         // still requires an iTunes/Deezer reference for `verified`.
         verifiedBy: r.user?.is_verified ? ['audius-verified-account'] : undefined,

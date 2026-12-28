@@ -6,6 +6,7 @@
 // same-named song by someone else can never steal the artwork.
 
 import type { Track } from '../types';
+import { LruCache } from './cache';
 
 interface ItunesSong {
   trackName?: string;
@@ -16,12 +17,22 @@ interface ItunesSong {
   // previewUrl deliberately not declared: previews are never used here.
 }
 
-/** key -> 600x600 artwork URL, or null for a confident "no match" (negative cache). */
-const cache = new Map<string, string | null>();
+/**
+ * key -> 600x600 artwork URL, or null for a confident "no match" (negative
+ * cache). MM007: bounded (300 entries, 6 h TTL) instead of growing forever.
+ */
+const cache = new LruCache<string, string | null>({
+  maxEntries: 300,
+  ttlMs: 6 * 60 * 60_000,
+});
 /** In-flight lookups, so duplicate tracks share one request. */
 const inflight = new Map<string, Promise<string | null>>();
+// Bumped on clear so a pre-clear lookup cannot repopulate the cache or
+// evict a newer in-flight entry when it lands.
+let generation = 0;
 
 export function clearArtworkCache(): void {
+  generation++;
   cache.clear();
   inflight.clear();
 }
@@ -98,7 +109,9 @@ async function lookup(t: Track): Promise<string | null> {
   const pending = inflight.get(key);
   if (pending) return pending;
 
-  const job = (async (): Promise<string | null> => {
+  const gen = generation;
+  let job!: Promise<string | null>;
+  job = (async (): Promise<string | null> => {
     try {
       const term = `${t.title.replace(/\([^)]*\)|\[[^\]]*\]/g, '').trim()} ${t.artist.split(',')[0].trim()}`;
       const url =
@@ -118,12 +131,12 @@ async function lookup(t: Track): Promise<string | null> {
         }
       }
       const art = best?.art ?? null;
-      cache.set(key, art); // cache misses too — don't re-ask every render
+      if (gen === generation) cache.set(key, art); // cache misses too
       return art;
     } catch {
       return null; // offline / blocked: keep the existing cover, don't cache
     } finally {
-      inflight.delete(key);
+      if (inflight.get(key) === job) inflight.delete(key);
     }
   })();
 

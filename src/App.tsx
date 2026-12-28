@@ -10,20 +10,25 @@ import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
-import { createTuneMyMusicLink, createTuneMyMusicLiked, TUNEMYMUSIC_HOME } from './engine/tunemymusic';
+import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymusic';
 import { globalChartTracks, countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll } from './engine/search';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent } from './store';
+import { BrandIcon, type ServiceId } from './brands';
+import { Spinner, LottieView } from './components/anim';
+import { TuneMyMusicWizard } from './components/Wizard';
+import { LegalPage, LegalLinks } from './components/Legal';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
   | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
   | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' }
-  | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] };
+  | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
+  | { name: 'legal'; doc: 'terms' | 'privacy' };
 
 const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   const [data, setData] = useState<T | null>(null);
@@ -35,6 +40,23 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   return { data, err };
 };
 type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void };
+
+/** Live sleep-timer countdown (MM010): ticks every second while armed. */
+function useSleepRemaining(): number | null {
+  const sleepAt = usePlayer((s) => s.sleepAt);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!sleepAt) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [sleepAt]);
+  return sleepAt ? Math.max(0, sleepAt - now) : null;
+}
+const fmtRemaining = (ms: number) => {
+  const sec = Math.ceil(ms / 1000);
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+};
 
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
 const homeLabel = (lang: Lang) => (lang === 'ar' ? 'الرئيسية' : 'Home');
@@ -101,24 +123,25 @@ export default function App() {
     (searching ? prevTab.current.name : route.name)));
   return (
     <div className="app">
+      <a className="skip-link" href="#main-content">{t.skipToContent}</a>
       <aside className="sidebar">
         <div className="brand"><span className="brand-mark">MJ</span><span className="brand-name">MJ Music</span></div>
-        <div className="searchbox side-search" onClick={openSearch}>
+        <button type="button" className="searchbox side-search" onClick={openSearch} aria-label={t.search}>
           <Icon name="search" size={16} /><span>{t.search}</span>
-        </div>
+        </button>
         <nav className="side-nav">
           {tabs.map((x) => (
-            <button key={x.name} className={route.name === x.name ? 'nav-item active' : 'nav-item'} onClick={() => tab({ name: x.name })}>
+            <button key={x.name} aria-current={route.name === x.name ? 'page' : undefined} className={route.name === x.name ? 'nav-item active' : 'nav-item'} onClick={() => tab({ name: x.name })}>
               <Icon name={route.name === x.name ? x.iconFill : x.icon} size={20} />{x.label}
             </button>
           ))}
-          <button className={searching ? 'nav-item active' : 'nav-item'} onClick={openSearch}>
+          <button aria-current={searching ? 'page' : undefined} className={searching ? 'nav-item active' : 'nav-item'} onClick={openSearch}>
             <Icon name="search" size={20} />{t.search}
           </button>
         </nav>
       </aside>
-      <main className="main">
-        {!isTab && <button className="icon-btn back-btn" onClick={back} aria-label="Back"><Icon name="back" size={20} className="rtl-flip" /></button>}
+      <main className="main" id="main-content" tabIndex={-1}>
+        {!isTab && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
         {route.name === 'listen' && <ListenNow {...ctx} />}
         {route.name === 'browse' && <Browse {...ctx} />}
         {route.name === 'radio' && <RadioView {...ctx} />}
@@ -132,6 +155,7 @@ export default function App() {
         {route.name === 'downloads' && <DownloadsView {...ctx} />}
         {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
         {route.name === 'import' && <ImportView {...ctx} />}
+        {route.name === 'legal' && <LegalPage lang={lang} doc={route.doc} />}
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
@@ -161,7 +185,7 @@ export default function App() {
                   onChange={(e) => setSearchQ(e.target.value)} placeholder={t.search}
                   aria-label={t.search} />
                 {searchQ
-                  ? <button className="search-clear" aria-label="Clear"
+                  ? <button className="search-clear" aria-label={t.clearSearch}
                       onClick={() => { setSearchQ(''); searchInput.current?.focus(); }}>
                       <Icon name="x" size={13} /></button>
                   : <button className="search-cancel" onClick={closeSearch}>{t.cancel}</button>}
@@ -211,18 +235,30 @@ function Shelf({ tracks }: { tracks: Track[]; ctx: Ctx }) {
   if (!tracks.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{tracks.map((tr) => <TrackCard key={tr.id} track={tr} list={tracks} />)}</div>;
 }
+// Track.explicit is becoming a tri-state ('explicit' | 'clean' | 'unknown');
+// read it through unknown so this compiles before and after that change.
+const isExplicit = (tr: Track) => {
+  const v = tr.explicit as unknown;
+  return v === 'explicit' || v === true;
+};
 function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?: boolean }) {
   const play = usePlayer((s) => s.playTrack);
   const current = useCurrent(); const playing = usePlayer((s) => s.playing);
   return <div className="rows">{tracks.map((tr, i) => (
-    <div key={tr.id + i} className={`row ${current?.id === tr.id ? 'playing' : ''}`} onClick={() => play(tr, tracks)}>
-      {numbered && <span className="row-num">{i + 1}</span>}
-      <Cover src={tr.cover} alt={tr.title} className="row-art" />
-      <div className="row-main"><span className="row-title">{tr.title}</span>
-        <span className="row-sub">{tr.artist}{tr.album ? ` · ${tr.album}` : ''}</span></div>
-      {current?.id === tr.id && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
+    <div key={tr.id + i} className={`row ${current?.id === tr.id ? 'playing' : ''}`}>
+      <button type="button" className="row-hit" onClick={() => play(tr, tracks)}
+        aria-current={current?.id === tr.id ? 'true' : undefined}
+        aria-label={`${ctx.t.playSong}: ${tr.title} — ${tr.artist}${isExplicit(tr) ? ` (${ctx.t.explicit})` : ''}`}>
+        {numbered && <span className="row-num" aria-hidden="true">{i + 1}</span>}
+        <Cover src={tr.cover} alt="" className="row-art" />
+        <span className="row-main"><span className="row-title">{tr.title}
+          {isExplicit(tr) && <span className="explicit" aria-hidden="true">E</span>}</span>
+          <span className="row-sub">{tr.artist}{tr.album ? ` · ${tr.album}` : ''}</span></span>
+        {current?.id === tr.id && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
+      </button>
       <span className="row-end">{fmtTime(tr.duration)}
-        <button className="icon-btn small" aria-label="More" onClick={(e) => { e.stopPropagation(); ctx.openMenu(tr); }}>
+        <button type="button" className="icon-btn small" aria-label={`${ctx.t.more}: ${tr.title}`}
+          onClick={() => ctx.openMenu(tr)}>
           <Icon name="dots" size={18} /></button></span>
     </div>))}</div>;
 }
@@ -308,7 +344,7 @@ function Browse(ctx: Ctx) {
     </div></Section>
     <Section title={t.topCharts} t={t}>
       <div className="chip-row">{COUNTRIES.map((c) => (
-        <button key={c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{c}</button>))}</div>
+        <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{c}</button>))}</div>
       <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
     </Section>
   </div>;
@@ -347,7 +383,12 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
   useEffect(() => { const id = setTimeout(() => setDeb(q.trim()), 350); return () => clearTimeout(id); }, [q]);
   useEffect(() => { if (deb) logEvent('search', undefined, deb); }, [deb]);
   const [genre,setGenre]=useState(''); const [explicit,setExplicit]=useState<ExplicitFilter>('all'); const [sort,setSort]=useState<SortKey>('relevance');
-  const res = useLive(async () => { if (!deb) return null; const r=await searchAll(deb); return {...r, official: await enrichArtwork(r.official)}; }, [deb]);
+  const [retryKey,setRetryKey]=useState(0);
+  const res = useLive(async () => { if (!deb) return null; const r=await searchAll(deb); return {...r, official: await enrichArtwork(r.official)}; }, [deb, retryKey]);
+  const failedSources = res.data
+    ? (Object.entries(res.data.sources) as [string, string][]).filter(([, v]) => v === 'failed').map(([k]) => k)
+    : [];
+  const sourceName = (k: string) => ({ saavn: 'JioSaavn', audius: 'Audius', itunes: 'iTunes', deezer: 'Deezer' } as Record<string, string>)[k] || k;
   const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
   const browseQ = useLive(() => globalChartTracks(10).catch(() => [] as Track[]), []);
@@ -355,8 +396,8 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     <PageHeader ctx={ctx} title={t.search} />
     {/* desktop only — on iPhone the morphing glass field in the dock is the input */}
     <div className="searchbox big search-top"><Icon name="search" size={18} />
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} />
-      {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label="Clear"><Icon name="x" size={16} /></button>}
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} aria-label={t.search} />
+      {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label={t.clearSearch}><Icon name="x" size={16} /></button>}
     </div>
     {!deb && <>
       <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
@@ -366,19 +407,49 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     {deb && res.data && <>
       {res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {facets && <div className="chip-row">
-      <button className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>All</button>
-      {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{g} {n}</button>)}
-      <button className={'chip'+(explicit==='clean'?' active':'')} onClick={()=>setExplicit(explicit==='clean'?'all':'clean')}>Clean</button>
-      <button className={'chip'+(sort==='popularity'?' active':'')} onClick={()=>setSort(sort==='popularity'?'relevance':'popularity')}>Popular</button>
-      <button className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>Newest</button>
+      <button aria-pressed={!genre} className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>All</button>
+      {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} aria-pressed={genre===g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{g} {n}</button>)}
+      <button aria-pressed={explicit==='clean'} className={'chip'+(explicit==='clean'?' active':'')} onClick={()=>setExplicit(explicit==='clean'?'all':'clean')}>{t.cleanOnly}</button>
+      <button aria-pressed={sort==='popularity'} className={'chip'+(sort==='popularity'?' active':'')} onClick={()=>setSort(sort==='popularity'?'relevance':'popularity')}>Popular</button>
+      <button aria-pressed={sort==='newest'} className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>Newest</button>
     </div>}
+      {explicit==='clean' && <p className="filter-note">{t.cleanNote}</p>}
+      {failedSources.length > 0 && failedSources.length < 4 && (
+        <p className="partial-banner" role="status">
+          {t.partialResults} {failedSources.map(sourceName).join(', ')}
+          <button type="button" className="partial-retry" onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
+        </p>)}
     {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{res.data.correctedQuery}</p>}
     {filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
       {res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
       {res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
-      {!res.data.official.length && !res.data.more.length && !res.data.albums.length && <p className="empty">{t.noResults}</p>}
+      {!res.data.official.length && !res.data.more.length && !res.data.albums.length && (
+        failedSources.length >= 4 ? (
+          <div className="empty-state" role="alert">
+            <LottieView kind="empty" size={140} />
+            <h2>{t.searchError}</h2>
+            <button type="button" className="btn btn-primary" onClick={() => setRetryKey((k) => k + 1)}>
+              {t.retry}</button>
+          </div>
+        ) : (
+          <div className="empty-state">
+            <LottieView kind="empty" size={168} label={t.noResults} />
+            <h2>{t.noResults}</h2>
+            <p>{t.noResultsHint}</p>
+          </div>))}
     </>}
-    {deb && !res.data && !res.err && <div className="rows">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>}
+    {deb && res.err && !res.data && (
+      <div className="empty-state" role="alert">
+        <LottieView kind="empty" size={140} />
+        <h2>{t.searchError}</h2>
+        <button type="button" className="btn btn-primary" onClick={() => setRetryKey((k) => k + 1)}>
+          {t.retry}</button>
+      </div>)}
+    {deb && !res.data && !res.err && (
+      <div aria-busy="true">
+        <div className="searching-row" role="status"><LottieView kind="music" size={72} label={t.searching} /><span>{t.searching}</span></div>
+        <div className="rows" aria-hidden="true">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>
+      </div>)}
   </div>;
 }
 
@@ -419,8 +490,14 @@ function Library(ctx: Ctx) {
       </div>
     </Section>
     {recent.data && recent.data.length > 0 && <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>}
+    <footer className="library-footer">
+      <LegalLinks t={t} go={(doc) => ctx.go({ name: 'legal', doc })} />
+      <p className="credits-note">{t.creditsNote}</p>
+    </footer>
     {creating && <div className="sheet-backdrop" onClick={() => setCreating(false)}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={t.newPlaylist}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape') setCreating(false); }}>
         <h3>{t.newPlaylist}</h3>
         <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus />
         <button className="btn btn-primary" disabled={!name.trim()} onClick={async () => {
@@ -437,14 +514,14 @@ function Library(ctx: Ctx) {
 // send no callback, so MJ records the destination the user picks HERE,
 // opens the (localized) share page, and only reflects completion in MJ
 // when the user taps "Done, I'm back".
-const TMM_DESTINATIONS = [
-  { id: 'spotify', name: 'Spotify', color: '#1DB954' },
-  { id: 'apple', name: 'Apple Music', color: '#FA2D48' },
-  { id: 'youtube', name: 'YouTube Music', color: '#FF0000' },
-  { id: 'deezer', name: 'Deezer', color: '#8E8E93' },
-  { id: 'tidal', name: 'TIDAL', color: '#5AC8FA' },
-  { id: 'amazon', name: 'Amazon Music', color: '#25D1DA' },
-] as const;
+const TMM_DESTINATIONS: { id: ServiceId; name: string }[] = [
+  { id: 'spotify', name: 'Spotify' },
+  { id: 'apple', name: 'Apple Music' },
+  { id: 'youtube', name: 'YouTube Music' },
+  { id: 'deezer', name: 'Deezer' },
+  { id: 'tidal', name: 'TIDAL' },
+  { id: 'amazon', name: 'Amazon Music' },
+];
 function tmmLocalizedUrl(url: string, lang: Lang) {
   return lang === 'ar' ? url.replace('tunemymusic.com/share/', 'tunemymusic.com/ar/share/') : url;
 }
@@ -485,9 +562,9 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
         <button key={d.id} role="radio" aria-checked={dest === d.id}
           className={dest === d.id ? 'tmm-dest selected' : 'tmm-dest'}
           onClick={() => choose(d.id)}>
-          <span className="tmm-dot" style={{ background: d.color }} aria-hidden="true" />
+          <BrandIcon id={d.id} size={30} />
           <span dir="ltr">{d.name}</span>
-          {dest === d.id && <span className="tmm-check" aria-hidden="true">✓</span>}
+          {dest === d.id && <span className="tmm-check" aria-hidden="true"><Icon name="check" size={17} /></span>}
         </button>))}
     </div>
     <p className="tmm-chosen">{opened ? `${t.tmmOpened} ${destName} · ` : ''}{t.tmmChosen} <strong dir="ltr">{destName}</strong></p>
@@ -496,10 +573,10 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
     <p className="tmm-step">{t.tmmStepBack}</p>
     <div className="play-row tmm-actions">
       <button className="btn btn-primary" disabled={busy || !tracks.length} onClick={() => void doneBack()}>
-        {t.tmmDoneBack}</button>
+        {busy ? <Spinner size={18} /> : null}{t.tmmDoneBack}</button>
       <button className="btn" onClick={() => void navigator.clipboard?.writeText(url)}>{t.tmmCopy}</button>
     </div>
-    {saved && <p className="tmm-saved" role="status">✓ {saved}</p>}
+    {saved && <p className="tmm-saved" role="status"><Icon name="check" size={16} />{saved}</p>}
   </section>;
 }
 
@@ -521,7 +598,7 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
         onClick={async () => { setTmmBusy(true); setTmm(null);
           try { setTmm(await createTuneMyMusicLiked(tracks)); } catch { setTmm(t.error); }
           setTmmBusy(false); }}>
-        <Icon name="share" size={16} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>}
+        {tmmBusy ? <Spinner size={16} /> : <BrandIcon id="tunemymusic" size={20} />}{tmmBusy ? t.tmmCreating : t.tmmSend}</button>}
     </div>}
     {tmm && (tmm.startsWith('http')
       ? <TuneMyMusicPanel {...ctx} url={tmm} name={t.favorites} tracks={tracks} />
@@ -565,7 +642,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
               catch { setTmm(t.error); }
               setTmmBusy(false);
             }}>
-            <Icon name="share" size={14} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>
+            {tmmBusy ? <Spinner size={14} /> : <BrandIcon id="tunemymusic" size={18} />}{tmmBusy ? t.tmmCreating : t.tmmSend}</button>
         </div>
         {tmm && (tmm.startsWith('http')
           ? <TuneMyMusicPanel {...ctx} url={tmm} name={pl.name} tracks={pl.tracks} />
@@ -573,9 +650,14 @@ function PlaylistView(ctx: Ctx & { id: number }) {
         </div>
     </div>
     <div className="rows">{pl.tracks.map((tr, i) => (
-      <div key={tr.id + i} className="row" onClick={() => play(pl.tracks, i)}>
-        <Cover src={tr.cover} alt="" className="row-art" />
-        <div className="row-main"><span className="row-title">{tr.title}</span><span className="row-sub">{tr.artist}</span></div>
+      <div key={tr.id + i} className="row">
+        <button type="button" className="row-hit" onClick={() => play(pl.tracks, i)}
+          aria-label={`${t.playSong}: ${tr.title} — ${tr.artist}`}>
+          <Cover src={tr.cover} alt="" className="row-art" />
+          <span className="row-main"><span className="row-title">{tr.title}
+            {isExplicit(tr) && <span className="explicit" aria-hidden="true">E</span>}</span>
+            <span className="row-sub">{tr.artist}</span></span>
+        </button>
         <span className="row-end">
           <button className="icon-btn small" aria-label="Up" onClick={(e) => { e.stopPropagation(); void move(i, -1); }}>↑</button>
           <button className="icon-btn small" aria-label="Down" onClick={(e) => { e.stopPropagation(); void move(i, 1); }}>↓</button>
@@ -659,15 +741,20 @@ function DownloadsView(ctx: Ctx) {
       <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
     </div>}
     <div className="rows">{rows.map(({ track: tr, size }) => (
-      <div key={tr.id} className="row" onClick={() => play(tracks, tracks.findIndex((x) => x.id === tr.id))}>
-        <Cover src={tr.cover} alt="" className="row-art" />
-        <div className="row-main"><span className="row-title">{tr.title}</span>
-          <span className="row-sub">{tr.artist} · {(size / 1048576).toFixed(1)} MB</span></div>
+      <div key={tr.id} className="row">
+        <button type="button" className="row-hit"
+          onClick={() => play(tracks, tracks.findIndex((x) => x.id === tr.id))}
+          aria-label={`${t.playSong}: ${tr.title} — ${tr.artist}`}>
+          <Cover src={tr.cover} alt="" className="row-art" />
+          <span className="row-main"><span className="row-title">{tr.title}</span>
+            <span className="row-sub">{tr.artist} · {(size / 1048576).toFixed(1)} MB</span></span>
+        </button>
         <span className="row-end"><button className="icon-btn small" aria-label={t.delete}
           onClick={async (e) => { e.stopPropagation(); await deleteDownload(tr.id); void load(); }}>
           <Icon name="trash" size={16} /></button></span>
       </div>))}</div>
-    {!rows.length && <p className="empty">{t.downloads}</p>}
+    {!rows.length && <div className="empty-state">
+      <LottieView kind="empty" size={148} label={t.downloads} /><h2>{t.downloads}</h2></div>}
   </div>;
 }
 
@@ -676,16 +763,18 @@ function ImportView(ctx: Ctx) {
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
   const runImport = async (list: ImportedList) => {
-    setBusy(true); setResult(null);
+    setBusy(true); setResult(null); setSuccess(false);
     const { tracks, missed } = await matchItems(list.items,
       (done, total) => setResult(`${t.importing} ${done}/${total}`));
     await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks });
-    setBusy(false);
+    setBusy(false); setSuccess(true);
     setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched}`);
   };
   const fromUrl = async () => {
     setBusy(true); setResult(null);
+    setSuccess(false);
     try {
       const list = await fetchPlaylistFromUrl(url);
       await runImport(list);
@@ -698,22 +787,27 @@ function ImportView(ctx: Ctx) {
   return <div className="page">
     <h1 className="large-title">{t.importLib}</h1>
     <p className="detail-sub">{t.importHint}</p>
+    <div className="import-services" aria-hidden="true">
+      {(['spotify', 'apple', 'youtube', 'deezer', 'tidal', 'amazon'] as ServiceId[]).map((id) => (
+        <BrandIcon key={id} id={id} size={34} />))}
+    </div>
     <div className="import-box">
       <div className="searchbox big"><Icon name="import" size={18} />
-        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t.importUrl} inputMode="url" /></div>
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t.importUrl}
+          inputMode="url" aria-label={t.importUrl} /></div>
       <button className="btn btn-primary" disabled={!url.trim() || busy} onClick={() => void fromUrl()}>
-        {busy ? t.importing : t.importLib}</button>
+        {busy ? <><Spinner size={18} />{t.importing}</> : t.importLib}</button>
       <label className="btn file-btn">{t.importFile}
         <input type="file" accept=".csv,.tsv,.json,.xml,.txt,.m3u,.m3u8" hidden
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
-    {result && <p className="import-result" role="status">{result}</p>}
-    <div className="section-head"><h2>TuneMyMusic</h2></div>
-    <p className="detail-sub">{t.tmmHint}</p>
-    <div className="play-row">
-      <a className="btn" href={TUNEMYMUSIC_HOME} target="_blank" rel="noreferrer">
-        <Icon name="share" size={16} />TuneMyMusic</a>
-    </div>
+    {result && !success && <p className="import-result" role="status">{result}</p>}
+    <TuneMyMusicWizard t={t} lang={ctx.lang} url={url} setUrl={setUrl} busy={busy}
+      result={result} success={success}
+      onImportUrl={() => void fromUrl()} onImportFile={(f) => void fromFile(f)}
+      onViewLibrary={() => ctx.go({ name: 'library' })} />
+    <p className="detail-sub tmm-hint">{t.tmmHint}</p>
+    <p className="credits-note">{t.creditsNote}</p>
   </div>;
 }
 
@@ -728,7 +822,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <div className="settings-row"><span>{label}</span><span className="settings-control">{children}</span></div>);
   const Seg = ({ value, options, onChange }: { value: string; options: [string, string][]; onChange: (v: string) => void }) => (
     <span className="segmented">{options.map(([v, l]) => (
-      <button key={v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
+      <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
+  const sleepRemaining = useSleepRemaining();
   return <div className="page">
     <h1 className="large-title">{t.settings}</h1>
     <div className="settings-group">
@@ -736,11 +831,24 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <Row label={t.language}><Seg value={ctx.lang} options={[['en', 'English'], ['ar', 'العربية']]} onChange={(v) => ctx.setLang(v as Lang)} /></Row>
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night']]} onChange={setEq} /></Row>
-      <Row label={t.sleepTimer}><Seg value={sleepAt ? 'on' : 'off'}
-        options={[['off', t.off], ['15', '15'], ['30', '30'], ['60', '60']]}
-        onChange={(v) => setSleep(v === 'off' ? null : Number(v))} /></Row>
+      <Row label={sleepRemaining !== null
+          ? `${t.sleepTimer} · ${fmtRemaining(sleepRemaining)} ${t.sleepRemaining}`
+          : t.sleepTimer}>
+        <Seg value={sleepAt ? 'on' : 'off'}
+          options={[['off', t.off], ['15', '15'], ['30', '30'], ['45', '45'], ['60', '60'], ['90', '90']]}
+          onChange={(v) => setSleep(v === 'off' ? null : Number(v))} /></Row>
       <Row label={`${t.downloads} · ${t.storage}`}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
     </div>
+    <h2 className="settings-heading">{t.legal}</h2>
+    <div className="settings-group">
+      <button type="button" className="settings-row settings-link"
+        onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
+        <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
+      <button type="button" className="settings-row settings-link"
+        onClick={() => ctx.go({ name: 'legal', doc: 'privacy' })}>
+        <span>{t.privacy}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
+    </div>
+    <p className="credits-note">{t.creditsNote}</p>
   </div>;
 }
 
@@ -763,7 +871,7 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
     <Cover src={current.cover} alt="" className="mini-art" />
     <div className="mini-main"><span className="mini-title">{current.title}</span>
       <span className="mini-sub">{current.artist}</span></div>
-    <button className="icon-btn" aria-label={playing ? 'Pause' : 'Play'}
+    <button className="icon-btn" aria-label={playing ? 'Pause' : 'Play'} aria-pressed={playing}
       onClick={(e) => { e.stopPropagation(); toggle(); }}><Icon name={playing ? 'pause' : 'play'} size={26} /></button>
     <button className="icon-btn" aria-label="Next"
       onClick={(e) => { e.stopPropagation(); next(); }}><Icon name="next" size={24} /></button>
@@ -775,14 +883,24 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const current = useCurrent();
   const { playing, position, duration, shuffle, repeat, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo, sleepAt, setSleep } = usePlayer();
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
-  const [lines, setLines] = useState<LyricLine[] | null>(null);
+  // undefined = loading, null = no lyrics found (distinct states, MM008)
+  const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
+  const [sleepOpen, setSleepOpen] = useState(false);
+  const sleepRemaining = useSleepRemaining();
   const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setLines(null);
-    if (current) void fetchLyrics(current.title, current.artist, current.duration).then(setLines);
-    if (current) void db.favorites.get(current.id).then((f) => setFav(!!f));
+    if (!current) return;
+    // Stale guard: ignore the result if the track changed while fetching.
+    let alive = true;
+    const id = current.id;
+    setLines(undefined);
+    void fetchLyrics(current.title, current.artist, current.duration)
+      .then((l) => { if (alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id) setLines(l); })
+      .catch(() => { if (alive) setLines(null); });
+    void db.favorites.get(id).then((f) => { if (alive) setFav(!!f); });
+    return () => { alive = false; };
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeLine = useMemo(() => {
     if (!lines) return -1;
@@ -807,23 +925,32 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     <div className="np-bg" style={{ backgroundImage: current.cover ? `url(${current.cover})` : undefined }} />
     <div className="np-inner">
       <div className="np-top">
-        <button className="icon-btn" onClick={close} aria-label="Close"><Icon name="chevD" size={26} /></button>
-        <button className="icon-btn" onClick={() => openMenu(current)} aria-label="More"><Icon name="dots" size={24} /></button>
+        <button className="icon-btn" onClick={close} aria-label={t.close}><Icon name="chevD" size={26} /></button>
+        <button className="icon-btn" onClick={() => openMenu(current)} aria-label={t.more}><Icon name="dots" size={24} /></button>
       </div>
       {view === 'art' && <Cover src={current.cover} alt={current.title} className={`np-art ${playing ? 'playing' : ''}`} />}
       {view === 'lyrics' && <div className="lyrics" ref={lyricRef}>
-        {lines ? lines.map((l, i) => (
-          <p key={i} className={`lyric-line ${i === activeLine ? 'active' : ''} ${i < activeLine ? 'past' : ''}`}
-            onClick={() => l.time >= 0 && seek(l.time)}>{l.text || '♪'}</p>
-        )) : <p className="lyric-line active">{t.noLyrics}</p>}
+        {lines === undefined
+          ? <p className="lyrics-loading" role="status">
+              <Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p>
+          : lines && lines.length ? lines.map((l, i) => (
+            <button type="button" key={i}
+              className={`lyric-line ${i === activeLine ? 'active' : ''} ${i < activeLine ? 'past' : ''}`}
+              aria-current={i === activeLine ? 'true' : undefined}
+              onClick={() => l.time >= 0 && seek(l.time)}>{l.text || '♪'}</button>
+          )) : <p className="lyric-line active">{t.noLyrics}</p>}
       </div>}
       {view === 'queue' && <div className="queue-list">
         <h3>{t.queue}</h3>
         {queue.map((tr, i) => (
-          <div key={tr.id + i} className={`row ${i === index ? 'playing' : ''}`} onClick={() => jumpTo(i)}>
-            <Cover src={tr.cover} alt="" className="row-art" />
-            <div className="row-main"><span className="row-title">{tr.title}</span>
-              <span className="row-sub">{tr.artist}</span></div>
+          <div key={tr.id + i} className={`row ${i === index ? 'playing' : ''}`}>
+            <button type="button" className="row-hit" onClick={() => jumpTo(i)}
+              aria-current={i === index ? 'true' : undefined}
+              aria-label={`${t.playSong}: ${tr.title} — ${tr.artist}`}>
+              <Cover src={tr.cover} alt="" className="row-art" />
+              <span className="row-main"><span className="row-title">{tr.title}</span>
+                <span className="row-sub">{tr.artist}</span></span>
+            </button>
             <span className="row-end">{fmtTime(tr.duration)}</span>
           </div>))}
       </div>}
@@ -831,7 +958,8 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <div className="np-meta-text"><h2 className="np-title" dir="auto">{current.title}</h2>
           <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
             <span dir="auto">{current.artist}</span></button></div>
-        <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()} aria-label="Favorite">
+        <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()}
+          aria-label={t.favorite} aria-pressed={fav}>
           <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
       </div>
       <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
@@ -847,30 +975,54 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       </div>
       <div className="controls">
         <button className="icon-btn big" onClick={prev} aria-label="Previous"><Icon name="prev" size={34} /></button>
-        <button className="icon-btn play-btn" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
+        <button className="icon-btn play-btn" onClick={toggle} aria-pressed={playing} aria-label={playing ? 'Pause' : 'Play'}>
           <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
         <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
       </div>
       <GlassSurface variant="dark" className="np-actions" contentClassName="np-actions-content">
-        <button className={`np-action ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics} title={t.lyrics}
+        <button className={`np-action ${view === 'lyrics' ? 'accent' : ''}`} aria-label={t.lyrics} title={t.lyrics} aria-pressed={view === 'lyrics'}
           onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
           <Icon name="lyrics" size={22} /><span>{t.lyrics}</span></button>
-        <button className={`np-action ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle} title={t.shuffle}
+        <button className={`np-action ${shuffle ? 'accent' : ''}`} aria-label={t.shuffle} title={t.shuffle} aria-pressed={shuffle}
           onClick={() => setShuffle(!shuffle)}>
           <Icon name="shuffle" size={20} /><span>{t.shuffle}</span></button>
-        <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} onClick={cycleRepeat}>
+        <button className={`np-action ${repeat !== 'off' ? 'accent' : ''}`} aria-label={t.repeat} title={t.repeat} aria-pressed={repeat !== 'off'} onClick={cycleRepeat}>
           <span className="np-action-icon"><Icon name="repeat" size={20} />{repeat === 'one' && <span className="repeat-one">1</span>}</span>
           <span>{t.repeat}</span></button>
-        <button className={`np-action ${sleepAt ? 'accent' : ''}`} aria-label={t.sleepTimer} title={t.sleepTimer}
-          onClick={() => setSleep(sleepAt ? null : 30)}>
-          <Icon name="clock" size={20} /><span>{t.sleepTimer}</span></button>
+        <button className={`np-action ${sleepAt ? 'accent' : ''}`} aria-haspopup="dialog"
+          aria-label={sleepRemaining !== null
+            ? `${t.sleepTimer}: ${fmtRemaining(sleepRemaining)} ${t.sleepRemaining}` : t.sleepTimer}
+          title={t.sleepTimer} onClick={() => setSleepOpen(true)}>
+          <Icon name="clock" size={20} />
+          <span dir="ltr">{sleepRemaining !== null ? fmtRemaining(sleepRemaining) : t.sleepTimer}</span></button>
         <button className="np-action" aria-label={t.share} title={t.share} onClick={() => void share()}>
           <Icon name="share" size={20} /><span>{t.share}</span></button>
-        <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue}
+        <button className={`np-action ${view === 'queue' ? 'accent' : ''}`} aria-label={t.queue} title={t.queue} aria-pressed={view === 'queue'}
           onClick={() => setView(view === 'queue' ? 'art' : 'queue')}>
           <Icon name="queue" size={22} /><span>{t.queue}</span></button>
       </GlassSurface>
     </div>
+    {sleepOpen && (
+      <div className="sheet-backdrop" onClick={() => setSleepOpen(false)}>
+        <div className="sheet" role="dialog" aria-modal="true" aria-label={t.sleepTimer}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key === 'Escape') setSleepOpen(false); }}>
+          <h3>{t.sleepTimer}</h3>
+          {sleepRemaining !== null && (
+            <p className="sleep-remaining" role="status">
+              {fmtRemaining(sleepRemaining)} {t.sleepRemaining}</p>)}
+          {[15, 30, 45, 60, 90].map((m) => (
+            <button key={m} type="button" className="menu-item"
+              onClick={() => { setSleep(m); setSleepOpen(false); }}>
+              <Icon name="clock" size={20} />{m} {t.minutes}</button>))}
+          {sleepAt && (
+            <button type="button" className="menu-item danger"
+              onClick={() => { setSleep(null); setSleepOpen(false); }}>
+              <Icon name="x" size={20} />{t.sleepOff}</button>)}
+          <button type="button" className="btn" autoFocus
+            onClick={() => setSleepOpen(false)}>{t.cancel}</button>
+        </div>
+      </div>)}
   </div>;
 }
 
@@ -883,8 +1035,15 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
   useEffect(() => { void db.playlists.toArray().then(setPlaylists); }, []);
   const item = (icon: string, label: string, fn: () => void) => (
     <button className="menu-item" onClick={() => { fn(); close(); }}><Icon name={icon} size={20} />{label}</button>);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [close]);
   return <div className="sheet-backdrop" onClick={close}>
-    <div className="sheet menu" onClick={(e) => e.stopPropagation()}>
+    <div className="sheet menu" role="dialog" aria-modal="true"
+      aria-label={`${track.title} — ${track.artist}`}
+      onClick={(e) => e.stopPropagation()}>
       <div className="menu-head"><Cover src={track.cover} alt="" className="row-art" />
         <div className="row-main"><span className="row-title">{track.title}</span>
           <span className="row-sub">{track.artist}</span></div></div>
@@ -894,7 +1053,7 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
         setDl('busy');
         try { await downloadTrack(track, quality); setDl('done'); setTimeout(close, 700); }
         catch { setDl('idle'); }
-      }}><Icon name="download" size={20} />{dl === 'done' ? t.downloaded : dl === 'busy' ? '…' : t.download}</button>
+      }}>{dl === 'busy' ? <Spinner size={20} /> : <Icon name="download" size={20} />}{dl === 'done' ? t.downloaded : dl === 'busy' ? t.importing : t.download}</button>
       {track.artistId && item('compass', t.goArtist, () => go({ name: 'artist', id: track.artistId! }))}
       {track.albumId && item('disc', t.goAlbum, () => go({ name: 'album', id: track.albumId! }))}
       {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}

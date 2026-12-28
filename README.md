@@ -93,3 +93,5 @@ Audius or any label, and it does not host or license any music.
 ## License
 
 [GPL-3.0](LICENSE) © Mouade
+
+Third-party icons, spinners and animations are credited in [docs/CREDITS.md](docs/CREDITS.md). Terms & Privacy live in the app (Settings).

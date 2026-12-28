@@ -19,6 +19,7 @@
 //     lyrics that embed timestamps (LRCLIB's Believer plainLyrics does).
 
 import { cleanArtist, cleanTitle, coreTitle, norm, primaryArtist, stringSimilarity } from './text';
+import { LruCache } from './cache';
 
 export interface LyricLine {
   time: number; // seconds, -1 = unsynced plain line
@@ -35,6 +36,12 @@ export interface LyricsResult {
   /** |matched duration - track duration| in seconds, when both known. */
   durationDelta?: number;
   source: 'lrclib-get' | 'lrclib-search';
+  /**
+   * MM008: the exact request key this result answers (see lyricsKey).
+   * Callers comparing against the currently displayed track can drop a
+   * result whose key no longer matches instead of showing stale lyrics.
+   */
+  key: string;
 }
 
 interface LrclibRow {
@@ -47,13 +54,25 @@ interface LrclibRow {
 }
 
 const BASE = 'https://lrclib.net/api';
-const cache = new Map<string, { at: number; value: LyricsResult | null }>();
+// MM007: bounded (100 entries, 30 min TTL). Negative results are cached too.
+const cache = new LruCache<string, LyricsResult | null>({
+  maxEntries: 100,
+  ttlMs: 30 * 60_000,
+});
 const inflight = new Map<string, Promise<LyricsResult | null>>();
-const CACHE_MS = 30 * 60_000;
+// Bumped by clearLyricsCache so a lookup started before the clear cannot
+// repopulate the cache (or evict a newer in-flight entry) when it lands.
+let generation = 0;
 
 export function clearLyricsCache(): void {
+  generation++;
   cache.clear();
   inflight.clear();
+}
+
+/** Canonical request key for a lyrics lookup (MM008 stale-result guard). */
+export function lyricsKey(title: string, artist: string, duration: number): string {
+  return `${norm(cleanTitle(title))}|${primaryArtist(artist)}|${Math.round(duration || 0)}`;
 }
 
 async function getJson(url: string, ms = 8000): Promise<{ status: number; data: unknown }> {
@@ -68,7 +87,12 @@ async function getJson(url: string, ms = 8000): Promise<{ status: number; data: 
   }
 }
 
-function toResult(row: LrclibRow, duration: number, source: LyricsResult['source']): LyricsResult | null {
+function toResult(
+  row: LrclibRow,
+  duration: number,
+  source: LyricsResult['source'],
+  key: string,
+): LyricsResult | null {
   if (!row || row.instrumental) return null;
   const synced = parseLyrics(row.syncedLyrics);
   const lines = synced ?? parseLyrics(row.plainLyrics);
@@ -81,6 +105,7 @@ function toResult(row: LrclibRow, duration: number, source: LyricsResult['source
     durationDelta:
       duration > 0 && row.duration ? Math.abs(row.duration - duration) : undefined,
     source,
+    key,
   };
 }
 
@@ -123,7 +148,12 @@ export function scoreLyricsRow(
   return score;
 }
 
-async function lookup(title: string, artist: string, duration: number): Promise<LyricsResult | null> {
+async function lookup(
+  title: string,
+  artist: string,
+  duration: number,
+  key: string,
+): Promise<LyricsResult | null> {
   const cleanT = cleanTitle(title);
   const cleanA = cleanArtist(artist);
 
@@ -139,7 +169,7 @@ async function lookup(title: string, artist: string, duration: number): Promise<
     const { data } = await getJson(`${BASE}/get?${new URLSearchParams(params)}`).catch(
       () => ({ status: 0, data: null }),
     );
-    const hit = data ? toResult(data as LrclibRow, duration, 'lrclib-get') : null;
+    const hit = data ? toResult(data as LrclibRow, duration, 'lrclib-get', key) : null;
     if (hit) return hit;
   }
 
@@ -161,7 +191,7 @@ async function lookup(title: string, artist: string, duration: number): Promise<
     if (best && best.score >= 85) break; // confident enough; skip second query
   }
   // Threshold: needs strong title AND artist agreement (see scorer weights).
-  if (best && best.score >= 55) return toResult(best.row, duration, 'lrclib-search');
+  if (best && best.score >= 55) return toResult(best.row, duration, 'lrclib-search', key);
   return null; // honest empty
 }
 
@@ -171,17 +201,23 @@ export function fetchLyricsDetailed(
   artist: string,
   duration: number,
 ): Promise<LyricsResult | null> {
-  const key = `${norm(cleanTitle(title))}|${primaryArtist(artist)}|${Math.round(duration || 0)}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.value);
+  const key = lyricsKey(title, artist, duration);
+  if (cache.has(key)) return Promise.resolve(cache.get(key) ?? null);
   const pending = inflight.get(key);
   if (pending) return pending;
-  const job = lookup(title, artist, duration)
+  const gen = generation;
+  let job: Promise<LyricsResult | null>;
+  job = lookup(title, artist, duration, key)
     .catch(() => null)
     .then((value) => {
-      cache.set(key, { at: Date.now(), value });
-      inflight.delete(key);
+      // MM008: the result is stamped with `key` (see toResult), and only
+      // ever cached/returned under that exact key — a caller that has
+      // moved to another track can compare keys and drop it as stale.
+      if (gen === generation) cache.set(key, value);
       return value;
+    })
+    .finally(() => {
+      if (inflight.get(key) === job) inflight.delete(key);
     });
   inflight.set(key, job);
   return job;

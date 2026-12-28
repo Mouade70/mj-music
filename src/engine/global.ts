@@ -14,6 +14,7 @@
 import type { Track } from '../types';
 import { searchSongs, matchScore, dedupe } from './saavn';
 import { enrichArtwork } from './artwork';
+import { LruCache } from './cache';
 
 export interface ChartEntry {
   title: string;
@@ -26,8 +27,11 @@ export interface ChartEntry {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const cache = new Map<string, { at: number; data: ChartEntry[] }>();
-const CACHE_MS = 30 * 60_000;
+// MM007: bounded (50 chart variants, 30 min TTL).
+const cache = new LruCache<string, ChartEntry[]>({
+  maxEntries: 50,
+  ttlMs: 30 * 60_000,
+});
 
 async function fetchJson(url: string, ms = 10000): Promise<any> {
   const ctrl = new AbortController();
@@ -48,7 +52,7 @@ export async function fetchItunesTopSongs(country = 'us', limit = 25): Promise<C
   const cc = country.toLowerCase();
   const key = `itunes:${cc}:${limit}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+  if (hit) return hit;
   const json = await fetchJson(`https://itunes.apple.com/${cc}/rss/topsongs/limit=${limit}/json`);
   const raw = json?.feed?.entry;
   const entries = (Array.isArray(raw) ? raw : raw ? [raw] : [])
@@ -65,7 +69,7 @@ export async function fetchItunesTopSongs(country = 'us', limit = 25): Promise<C
       };
     })
     .filter((e: ChartEntry | null): e is ChartEntry => !!e);
-  cache.set(key, { at: Date.now(), data: entries });
+  cache.set(key, entries);
   return entries;
 }
 
@@ -91,7 +95,7 @@ function deezerJsonp(url: string, ms = 10000): Promise<any> {
 export async function fetchDeezerChart(limit = 25): Promise<ChartEntry[]> {
   const key = `deezer:${limit}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+  if (hit) return hit;
   const url = `https://api.deezer.com/chart/0/tracks?limit=${limit}`;
   const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
   if (json?.error) throw new Error('Deezer chart error');
@@ -104,7 +108,7 @@ export async function fetchDeezerChart(limit = 25): Promise<ChartEntry[]> {
       source: 'deezer' as const,
     } : null))
     .filter((e: ChartEntry | null): e is ChartEntry => !!e);
-  cache.set(key, { at: Date.now(), data: entries });
+  cache.set(key, entries);
   return entries;
 }
 

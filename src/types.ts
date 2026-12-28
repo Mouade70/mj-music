@@ -1,3 +1,18 @@
+/**
+ * Explicit-content tri-state (MM005). `unknown` means the source did not
+ * say — it must never be presented or filtered as confirmed clean.
+ * Legacy persisted tracks may still carry a boolean; run values through
+ * normalizeExplicitState before interpreting them.
+ */
+export type ExplicitState = 'explicit' | 'clean' | 'unknown';
+
+export function normalizeExplicitState(value: unknown): ExplicitState {
+  if (value === 'explicit' || value === true) return 'explicit';
+  if (value === 'clean' || value === 'cleaned' || value === 'notExplicit' || value === false)
+    return 'clean';
+  return 'unknown';
+}
+
 export interface Track {
   id: string; // source-prefixed: saavn:BeXBcbVK | audius:abc
   source: 'saavn' | 'audius';
@@ -11,7 +26,7 @@ export interface Track {
   duration: number; // seconds
   year?: string;
   language?: string;
-  explicit?: boolean;
+  explicit?: ExplicitState;
   playCount?: number;
   isrc?: string; // recording identity, carried from Spotify/Deezer imports
   streams?: Record<string, string>; // quality -> url (saavn)

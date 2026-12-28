@@ -15,7 +15,7 @@
 // outside a browser. All sources run in parallel with timeouts and
 // allSettled semantics: one source down degrades, never breaks, search.
 
-import type { Album, Artist, Track } from '../types';
+import { normalizeExplicitState, type Album, type Artist, type ExplicitState, type Track } from '../types';
 import { searchAlbums, searchArtists, searchSongs, dedupe } from './saavn';
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, type RankedTrack } from './rank';
@@ -40,7 +40,7 @@ export interface RefTrack {
   cover: string;
   duration: number; // seconds
   genre?: string;
-  explicit?: boolean;
+  explicit: ExplicitState;
   year?: string;
   rank?: number; // Deezer rank / iTunes position-derived
   source: 'itunes' | 'deezer';
@@ -80,6 +80,20 @@ async function fetchJson(url: string, ms = 9000): Promise<any> {
 
 const upscale = (url: string) => url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/600x600bb.$1');
 
+/** MM005: iTunes trackExplicitness — 'cleaned'/'notExplicit' are confirmed clean. */
+export function itunesExplicitState(value: unknown): ExplicitState {
+  if (value === 'explicit') return 'explicit';
+  if (value === 'cleaned' || value === 'notExplicit') return 'clean';
+  return 'unknown';
+}
+
+/** MM005: Deezer explicit_lyrics — only a present boolean is evidence. */
+export function deezerExplicitState(value: unknown): ExplicitState {
+  if (value === true) return 'explicit';
+  if (value === false) return 'clean';
+  return 'unknown';
+}
+
 /** iTunes reference search (CORS: *). Handles Arabic queries natively. */
 export async function searchItunesRefs(query: string, limit = 15): Promise<RefTrack[]> {
   const url =
@@ -96,7 +110,7 @@ export async function searchItunesRefs(query: string, limit = 15): Promise<RefTr
         cover: upscale(r.artworkUrl100 || ''),
         duration: r.trackTimeMillis ? Math.round(r.trackTimeMillis / 1000) : 0,
         genre: r.primaryGenreName || undefined,
-        explicit: r.trackExplicitness === 'explicit',
+        explicit: itunesExplicitState(r.trackExplicitness),
         year: r.releaseDate ? String(r.releaseDate).slice(0, 4) : undefined,
         rank: 1_000_000 - i * 10_000,
         source: 'itunes',
@@ -145,7 +159,7 @@ export async function searchDeezerRefs(query: string, limit = 15): Promise<RefTr
         album: r.album?.title || undefined,
         cover: r.album?.cover_xl || r.album?.cover_big || r.album?.cover_medium || '',
         duration: r.duration || 0,
-        explicit: !!r.explicit_lyrics,
+        explicit: deezerExplicitState(r.explicit_lyrics),
         rank: r.rank || undefined,
         source: 'deezer',
       }),
@@ -189,7 +203,12 @@ export function verifyAgainstRefs(tracks: EnrichedTrack[], refs: RefTrack[]): En
       verified: true,
       verifiedBy: [...by],
       genre: t.genre || ref.genre,
-      explicit: t.explicit ?? ref.explicit,
+      // MM005: a reference only fills in `unknown`; a known state from the
+      // playable source is never overwritten by the reference catalogue.
+      explicit:
+        normalizeExplicitState(t.explicit) === 'unknown'
+          ? ref.explicit
+          : normalizeExplicitState(t.explicit),
       year: t.year || ref.year,
       album: t.source === 'saavn' && t.album ? t.album : ref.album || t.album,
       cover: t.cover || ref.cover,
@@ -212,13 +231,25 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
     );
     if (dup === -1) kept.push(t);
     else if (quality(t) > quality(kept[dup])) {
-      kept[dup] = { ...t, genre: t.genre || kept[dup].genre, mood: t.mood || kept[dup].mood };
+      kept[dup] = {
+        ...t,
+        genre: t.genre || kept[dup].genre,
+        mood: t.mood || kept[dup].mood,
+        explicit:
+          normalizeExplicitState(t.explicit) === 'unknown'
+            ? normalizeExplicitState(kept[dup].explicit)
+            : normalizeExplicitState(t.explicit),
+      };
     } else {
       kept[dup] = {
         ...kept[dup],
         genre: kept[dup].genre || t.genre,
         mood: kept[dup].mood || t.mood,
         verified: kept[dup].verified || t.verified,
+        explicit:
+          normalizeExplicitState(kept[dup].explicit) === 'unknown'
+            ? normalizeExplicitState(t.explicit)
+            : normalizeExplicitState(kept[dup].explicit),
       };
     }
   }

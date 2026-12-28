@@ -1,0 +1,61 @@
+# Credits & third-party licenses
+
+MJ Music is GPL-3.0-only. The third-party assets and libraries below are
+used under their own licenses. Service names and brand icons belong to
+their respective owners and appear in MJ Music only to identify where a
+playlist is imported from or sent to (nominative use). MJ Music is not
+affiliated with, sponsored or endorsed by any of these services.
+
+## Brand icons — Simple Icons
+
+- Package: `simple-icons` (npm), version 16.42.0
+- License: CC0-1.0 (the icon set itself; trademarks remain their owners')
+- Source: https://simpleicons.org
+- Used for: Spotify, Apple Music, YouTube Music, Deezer, TIDAL marks in
+  the import wizard and TuneMyMusic destination picker (`src/brands.tsx`,
+  tree-shaken named imports — only the five used paths ship).
+- Amazon Music and TuneMyMusic are **not** in Simple Icons (Amazon marks
+  were removed from the set; TuneMyMusic was never included), so MJ Music
+  shows a neutral monogram tile for them instead of a faked logo.
+- Deezer's brand purple is intentionally not used (no purple in the MJ
+  UI); its mark is shown white on black, an identity Deezer also ships.
+
+## Loading spinners — svg-spinners
+
+- By Utkarsh Verma (n3r4zzurr0), license MIT
+- Source: https://github.com/n3r4zzurr0/svg-spinners
+- Used for: `180-ring-with-bg` (search/import/download/TuneMyMusic
+  loading) and `bars-scale-middle` (lyrics loading), vendored verbatim
+  in `src/components/spinners/` and inlined via Vite `?raw` imports in
+  `src/components/anim.tsx` so they inherit `currentColor`.
+
+## Animation player — lottie-web
+
+- Package: `lottie-web` (npm), version 5.13.0 (light build)
+- License: MIT
+- Source: https://github.com/airbnb/lottie-web
+- Loaded with a dynamic `import()` so the player (~55 KB gzip) is a
+  separate lazy chunk, fetched only when an empty/success/loading
+  animation first renders. Reduced-motion users get a static frame.
+
+## Lottie animations
+
+- `src/components/anim/music.json` — "Music animation" by **Yogesh
+  Neware**, from LottieFiles:
+  https://lottiefiles.com/free-animation/music-animation-e2k4pDXupy
+  Free to use under the **Lottie Simple License**
+  (https://help.lottiefiles.com/animation-licensing-basics-), which
+  allows commercial use and distribution as part of a product;
+  attribution is not required but encouraged — this credit is that
+  attribution. Used unmodified as the search-loading animation.
+- `src/components/anim/empty.json`, `success.json` — authored for
+  MJ Music (empty-search magnifier, success check draw-on),
+  GPL-3.0-only with the project.
+
+## Other libraries already in the app
+
+See `package.json`. Notable: React (MIT), Dexie (Apache-2.0), Zustand
+(MIT), `@creativoma/liquid-glass` (MIT), Vite (MIT). Music data,
+streams, artwork and lyrics come from third-party services (JioSaavn
+API instances, Audius, iTunes/Deezer catalogues, LRCLIB, TuneMyMusic) —
+see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
