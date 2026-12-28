@@ -431,6 +431,78 @@ function Library(ctx: Ctx) {
       </div></div>}
   </div>;
 }
+
+/* ---------- TuneMyMusic destination flow ---------- */
+// TuneMyMusic share pages have no documented destination URL parameter and
+// send no callback, so MJ records the destination the user picks HERE,
+// opens the (localized) share page, and only reflects completion in MJ
+// when the user taps "Done, I'm back".
+const TMM_DESTINATIONS = [
+  { id: 'spotify', name: 'Spotify', color: '#1DB954' },
+  { id: 'apple', name: 'Apple Music', color: '#FA2D48' },
+  { id: 'youtube', name: 'YouTube Music', color: '#FF0000' },
+  { id: 'deezer', name: 'Deezer', color: '#8E8E93' },
+  { id: 'tidal', name: 'TIDAL', color: '#5AC8FA' },
+  { id: 'amazon', name: 'Amazon Music', color: '#25D1DA' },
+] as const;
+function tmmLocalizedUrl(url: string, lang: Lang) {
+  return lang === 'ar' ? url.replace('tunemymusic.com/share/', 'tunemymusic.com/ar/share/') : url;
+}
+function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[] }) {
+  const { t, lang, url, name, tracks } = ctx;
+  const [dest, setDest] = useState<string>(() => {
+    try { return JSON.parse(localStorage.getItem('mj-tmm-last') || '{}').destination || 'spotify'; }
+    catch { return 'spotify'; }
+  });
+  const [opened, setOpened] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const destName = TMM_DESTINATIONS.find((d) => d.id === dest)?.name || dest;
+  const choose = (id: string) => {
+    setDest(id); setOpened(true);
+    localStorage.setItem('mj-tmm-last', JSON.stringify(
+      { destination: id, url, name, at: Date.now() }));
+    window.open(tmmLocalizedUrl(url, lang), '_blank', 'noopener,noreferrer');
+  };
+  const doneBack = async () => {
+    setBusy(true);
+    const plName = `${name} · ${destName}`;
+    const existing = (await db.playlists.toArray()).find((x) => x.name === plName);
+    if (existing) setSaved(`${t.tmmAlreadyMj} “${plName}”`);
+    else {
+      await db.playlists.add({ name: plName, createdAt: Date.now(), tracks });
+      setSaved(`${t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks}`);
+    }
+    localStorage.setItem('mj-tmm-last', JSON.stringify(
+      { destination: dest, url, name, at: Date.now(), confirmed: true }));
+    setBusy(false);
+  };
+  return <section className="tmm-panel" role="status" aria-label="TuneMyMusic">
+    <h3>{t.tmmReady}</h3>
+    <p className="tmm-step"><strong>{t.tmmChooseDest}</strong> — {t.tmmStepOpen}</p>
+    <div className="tmm-dests" role="radiogroup" aria-label={t.tmmChooseDest}>
+      {TMM_DESTINATIONS.map((d) => (
+        <button key={d.id} role="radio" aria-checked={dest === d.id}
+          className={dest === d.id ? 'tmm-dest selected' : 'tmm-dest'}
+          onClick={() => choose(d.id)}>
+          <span className="tmm-dot" style={{ background: d.color }} aria-hidden="true" />
+          <span dir="ltr">{d.name}</span>
+          {dest === d.id && <span className="tmm-check" aria-hidden="true">✓</span>}
+        </button>))}
+    </div>
+    <p className="tmm-chosen">{opened ? `${t.tmmOpened} ${destName} · ` : ''}{t.tmmChosen} <strong dir="ltr">{destName}</strong></p>
+    <p className="tmm-step">{t.tmmStepLogin}</p>
+    <p className="tmm-note">{t.tmmNoCallback}</p>
+    <p className="tmm-step">{t.tmmStepBack}</p>
+    <div className="play-row tmm-actions">
+      <button className="btn btn-primary" disabled={busy || !tracks.length} onClick={() => void doneBack()}>
+        {t.tmmDoneBack}</button>
+      <button className="btn" onClick={() => void navigator.clipboard?.writeText(url)}>{t.tmmCopy}</button>
+    </div>
+    {saved && <p className="tmm-saved" role="status">✓ {saved}</p>}
+  </section>;
+}
+
 function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
   const { t } = ctx;
   const data = useLive(async () => ctx.kind === 'favorites'
@@ -452,8 +524,7 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
         <Icon name="share" size={16} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>}
     </div>}
     {tmm && (tmm.startsWith('http')
-      ? <p className="import-result" role="status"><a href={tmm} target="_blank" rel="noreferrer">{tmm}</a>{' '}
-          <button className="btn btn-small" onClick={() => void navigator.clipboard?.writeText(tmm)}>{t.tmmCopy}</button></p>
+      ? <TuneMyMusicPanel {...ctx} url={tmm} name={t.favorites} tracks={tracks} />
       : <p className="import-result" role="status">{tmm}</p>)}
     {tracks.length ? <Rows tracks={tracks} ctx={ctx} /> : <p className="empty">{ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>}
   </div>;
@@ -497,11 +568,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
             <Icon name="share" size={14} />{tmmBusy ? t.tmmCreating : t.tmmSend}</button>
         </div>
         {tmm && (tmm.startsWith('http')
-          ? <p className="import-result" role="status">
-              <a href={tmm} target="_blank" rel="noreferrer">{tmm}</a>{' '}
-              <button className="btn btn-small" onClick={() => void navigator.clipboard?.writeText(tmm)}>{t.tmmCopy}</button>{' '}
-              <a className="btn btn-small" href={tmm} target="_blank" rel="noreferrer">{t.tmmOpen}</a>
-            </p>
+          ? <TuneMyMusicPanel {...ctx} url={tmm} name={pl.name} tracks={pl.tracks} />
           : <p className="import-result" role="status">{tmm}</p>)}
         </div>
     </div>

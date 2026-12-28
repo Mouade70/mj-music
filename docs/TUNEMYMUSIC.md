@@ -36,3 +36,15 @@ behind the same button.
   accounts — that happens on TuneMyMusic's own page after opening the
   share link, or via Premium REST API. No public embed/widget or URL
   prefill parameters found on official surfaces.
+
+## Destination flow (2026-12-28)
+Share pages have **no documented destination URL parameter** and send **no
+callback** — MJ cannot detect choosing Spotify / "My library" inside
+TuneMyMusic. Verified real: localized share pages exist
+(`tunemymusic.com/ar/share/…`, HTTP 200), used when MJ language is Arabic.
+After creating a link MJ now shows a destination picker (Spotify, Apple
+Music, YouTube Music, Deezer, TIDAL, Amazon Music): tapping one records
+the choice in MJ (`mj-tmm-last`) and opens the share page; Arabic step
+guidance explains login → My library → add there, honestly states MJ sees
+nothing back, and a "تم، رجعت" button imports the playlist into the MJ
+library locally as `<name> · <destination>` (deduped by name).

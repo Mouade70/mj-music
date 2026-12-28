@@ -1708,3 +1708,27 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 [dir="ltr"] .np-title,[dir="ltr"] .np-artist{text-align:left}
 .np-title,.np-artist{unicode-bidi:plaintext}
 
+
+/* TuneMyMusic destination flow */
+.tmm-panel{margin-top:18px;padding:18px;border-radius:20px;background:var(--fill-2);
+  border:1px solid var(--separator);max-width:560px;text-align:start}
+.tmm-panel h3{margin:0 0 10px;font-size:18px}
+.tmm-step{margin:8px 0;font-size:15px;line-height:1.5}
+.tmm-note{margin:10px 0;padding:10px 12px;border-radius:12px;font-size:13.5px;line-height:1.55;
+  background:var(--fill);color:var(--label-2)}
+.tmm-dests{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:12px 0}
+.tmm-dest{display:flex;align-items:center;gap:9px;min-height:52px;padding:10px 14px;
+  border-radius:14px;background:var(--bg);border:2px solid var(--separator);
+  font-size:15px;font-weight:600;color:var(--label);cursor:pointer;text-align:start}
+.tmm-dest.selected{border-color:var(--accent)}
+.tmm-dest:active{transform:scale(.97)}
+.tmm-dot{width:14px;height:14px;border-radius:50%;flex-shrink:0}
+.tmm-check{margin-inline-start:auto;color:var(--accent);font-weight:800}
+.tmm-chosen{margin:6px 0;font-size:14px;color:var(--label-2)}
+.tmm-actions{margin-top:12px;flex-wrap:wrap}
+.tmm-actions .btn{flex:1;min-width:180px}
+.tmm-saved{margin-top:12px;font-weight:650;color:var(--accent)}
+.tmm-panel{box-sizing:border-box;width:100%}
+.tmm-step,.tmm-chosen{unicode-bidi:plaintext}
+.tmm-actions .btn{max-width:none;white-space:normal;height:auto;min-height:52px;
+  padding:12px 16px;line-height:1.4;text-align:center}
