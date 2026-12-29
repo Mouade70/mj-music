@@ -28,10 +28,11 @@ import { LegalLinks } from './components/LegalLinks';
 // across 9 languages and were in the first-paint bundle for everyone.
 const LegalPage = lazy(() => import('./components/Legal').then((m) => ({ default: m.LegalPage })));
 const AccountPanel = lazy(() => import('./components/Account').then((m) => ({ default: m.AccountPanel })));
+const DeleteAccountGate = lazy(() => import('./components/Account').then((m) => ({ default: m.DeleteAccountGate })));
 const TuneMyMusicWizard = lazy(() => import('./components/Wizard').then((m) => ({ default: m.TuneMyMusicWizard })));
 import { AuthGate } from './components/AuthGate';
 const CollabSection = lazy(() => import('./components/Collab').then((m) => ({ default: m.CollabSection })));
-import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, libraryPending, pullLibrary, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
+import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, libraryPending, pullLibrary, recordMyDevice, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
@@ -188,6 +189,23 @@ export default function App() {
       window.removeEventListener('focus', check);
       window.removeEventListener('online', check);
       window.removeEventListener('mj-account', check);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+  // Signed-in device record (Admin-visible only, RLS): type/model/OS/
+  // browser/last-seen, refreshed on sign-in and return to the app.
+  useEffect(() => {
+    const record = () => { if (currentSession()) void recordMyDevice(); };
+    record();
+    const onVisible = () => { if (document.visibilityState === 'visible') record(); };
+    window.addEventListener('mj-account', record);
+    window.addEventListener('focus', record);
+    window.addEventListener('online', record);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('mj-account', record);
+      window.removeEventListener('focus', record);
+      window.removeEventListener('online', record);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
@@ -366,6 +384,7 @@ export default function App() {
       </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
       {!profile && <AuthGate t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
+      <Suspense fallback={null}><DeleteAccountGate lang={lang} /></Suspense>
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
     </div>
   );

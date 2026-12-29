@@ -4,7 +4,9 @@ import {
   currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
   pushLibrary, pullLibrary, runLibrarySync, syncStatus, fetchAppConfig, adminListUsers, adminSetRole,
-  adminSaveConfig, adminSetBanned, type AccountProfile, type AdminUser,
+  adminSaveConfig, adminSetBanned, requestAccountDeletion, deleteMyAccount,
+  deletionReadyToConfirm, deleteIntent, clearDeleteIntent,
+  type AccountProfile, type AdminUser,
 } from '../engine/supabase';
 import { countryName, flagUrl } from '../engine/profile';
 
@@ -24,6 +26,9 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [announcement, setAnnouncement] = useState('');
   const [adminErr, setAdminErr] = useState('');
   const [sync, setSync] = useState(syncStatus());
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteUnderstand, setDeleteUnderstand] = useState(false);
+  const [, setDeleteTick] = useState(0);
   useEffect(() => {
     const on = (e: Event) => setSync((e as CustomEvent).detail);
     window.addEventListener('mj-sync', on);
@@ -115,6 +120,37 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         <button type="button" className="settings-row settings-link account-row account-signout" disabled={busy}
           onClick={() => void run(async () => { await signOut(); return ''; })}>
           <span>{t.signOut}</span></button>
+        <button type="button" className="settings-row settings-link account-row account-delete-row" disabled={busy}
+          aria-expanded={deleteOpen}
+          onClick={() => setDeleteOpen((v) => !v)}>
+          <span>{base.deleteAccount}</span></button>
+        {deleteOpen && <div className="account-delete" role="group" aria-label={base.deleteAccount}>
+          <p>{base.deleteAccountBody.replace('{email}', me?.email || session.email)}</p>
+          {deletionReadyToConfirm()
+            ? <>
+              <label className="account-delete-check">
+                <input type="checkbox" checked={deleteUnderstand}
+                  onChange={(e) => setDeleteUnderstand(e.target.checked)} />
+                <span>{base.deleteAccountUnderstand}</span>
+              </label>
+              <button type="button" className="btn account-delete-btn" disabled={busy || !deleteUnderstand}
+                onClick={() => void run(async () => {
+                  await deleteMyAccount();
+                  setDeleteTick((v) => v + 1);
+                  return base.deleteAccountDone;
+                })}>{base.deleteAccountConfirm}</button>
+            </>
+            : <>
+              {deleteIntent() && <p role="status">
+                {base.deleteAccountSent.replace('{email}', deleteIntent()!.email)}</p>}
+              <button type="button" className="btn account-delete-btn" disabled={busy}
+                onClick={() => void run(async () => {
+                  const intent = await requestAccountDeletion();
+                  setDeleteTick((v) => v + 1);
+                  return base.deleteAccountSent.replace('{email}', intent.email);
+                })}>{base.deleteAccountSend}</button>
+            </>}
+        </div>}
       </div>}
       {session && <p className="settings-footnote" role="status">{
         sync.state === 'syncing' ? base.libraryUploading
@@ -130,7 +166,8 @@ export function AccountPanel({ lang, name, country, onProfile }: {
       {adminErr && <p className="account-msg" role="alert">{adminErr}</p>}
       <div className="settings-group account-box">
         {users.map((u) => (
-          <div key={u.id} className="admin-user">
+          <div key={u.id} className="admin-user-wrap">
+          <div className="admin-user">
             {u.avatarUrl
               ? <img className="account-avatar small" src={u.avatarUrl} alt="" />
               : <span className="account-avatar small account-initials">{(u.name || u.email).slice(0, 2).toUpperCase()}</span>}
@@ -155,6 +192,16 @@ export function AccountPanel({ lang, name, country, onProfile }: {
               <option value="admin">{base.adminLabel}</option>
             </select>
           </div>
+          {u.devices.length > 0 && <ul className="admin-devices" aria-label={base.devices}>
+            {u.devices.map((d, i) => (
+              <li key={i}>
+                <strong>{d.model || base[`device${d.deviceType[0].toUpperCase()}${d.deviceType.slice(1)}` as keyof typeof base]}</strong>
+                <span>{base[`device${d.deviceType[0].toUpperCase()}${d.deviceType.slice(1)}` as keyof typeof base]}
+                  {d.os ? ` · ${d.os}` : ''}{d.browser ? ` · ${d.browser}` : ''}
+                  {d.lastSeenAt ? ` · ${base.lastSeen} ${new Date(d.lastSeenAt).toLocaleString(lang)}` : ''}</span>
+              </li>))}
+          </ul>}
+          </div>
         ))}
         <label className="account-note">{t.announcement}
           <input className="account-input" value={announcement} maxLength={280}
@@ -169,4 +216,52 @@ export function AccountPanel({ lang, name, country, onProfile }: {
       </div>
     </>}
   </>;
+}
+
+/** Final deletion confirm, shown app-wide after the emailed
+ *  confirmation link is clicked (fresh session proof). Renders
+ *  nothing otherwise. Cancelling clears the local intent; the
+ *  server request simply expires unused. */
+export function DeleteAccountGate({ lang }: { lang: Lang }) {
+  const base = T[lang];
+  const [, setTick] = useState(0);
+  const [understand, setUnderstand] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    const on = () => setTick((v) => v + 1);
+    window.addEventListener('mj-account', on);
+    const id = setInterval(on, 30_000);
+    return () => { window.removeEventListener('mj-account', on); clearInterval(id); };
+  }, []);
+  const intent = deletionReadyToConfirm();
+  if (!intent && !msg) return null;
+  return (
+    <div className="sheet-backdrop delete-gate-backdrop" role="alertdialog" aria-modal="true"
+      aria-label={base.deleteAccount}>
+      <div className="sheet delete-gate">
+        <h2>{base.deleteAccount}</h2>
+        {msg
+          ? <p role="status">{msg}</p>
+          : <>
+            <p>{base.deleteAccountBody.replace('{email}', intent!.email)}</p>
+            <label className="account-delete-check">
+              <input type="checkbox" checked={understand}
+                onChange={(e) => setUnderstand(e.target.checked)} />
+              <span>{base.deleteAccountUnderstand}</span>
+            </label>
+            <button type="button" className="btn account-delete-btn" disabled={busy || !understand}
+              onClick={() => {
+                setBusy(true);
+                void deleteMyAccount()
+                  .then(() => { setMsg(base.deleteAccountDone); setTimeout(() => location.reload(), 1600); })
+                  .catch((e) => { setMsg(localizeError(e, base)); setBusy(false); });
+              }}>{base.deleteAccountConfirm}</button>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => { clearDeleteIntent(); setTick((v) => v + 1); }}>
+              {base.cancel}</button>
+          </>}
+      </div>
+    </div>
+  );
 }

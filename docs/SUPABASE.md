@@ -42,3 +42,19 @@ Taste shelves use a hybrid engine: taste vector (tags/language/artist/energy)
 + MMR diversity + session context, candidate graphs from Deezer related
 artists (keyless) and Last.fm similar artists/tracks when a free Last.fm API
 key is pasted in Settings (stored locally only, never synced).
+
+## Devices + account deletion (2026-12-29)
+Run `supabase/devices-account-deletion.sql` once in the SQL Editor
+(it is also appended to `schema.sql` for fresh installs). It adds:
+- `user_devices` — signed-in device type/model/OS/browser/last-seen.
+  Users insert/update only their own rows; **only Admin can read**
+  (RLS). Shown per user in Settings → Account → Admin.
+- Secure account deletion — Settings → Account → Delete Account
+  creates a 30-minute request (`request_account_deletion` RPC) and
+  Supabase emails a single-use confirmation (magic) link to the
+  account address (Google accounts included). Clicking it creates a
+  fresh session; `delete_my_account` (security definer) verifies the
+  session was issued after the request, then deletes avatar files,
+  tracks added to shared playlists, and the auth user — cascading
+  profile, library, devices, owned shared playlists and memberships.
+  No `service_role` key exists in the client or repo.

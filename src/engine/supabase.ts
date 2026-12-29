@@ -17,6 +17,7 @@ import { db } from '../db';
 import { buildTaste } from './recommend';
 import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
 import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
+import { detectDevice, type DeviceType } from './device';
 
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
@@ -525,14 +526,28 @@ export async function fetchAppConfig(): Promise<AppConfig | null> {
 }
 
 /* ---------- admin (RLS: role='admin' only) ---------- */
+export interface AdminDevice {
+  deviceType: DeviceType; model: string; os: string; browser: string; lastSeenAt: string;
+}
 export interface AdminUser extends AccountProfile {
   createdAt: string; playlistCount: number; favoriteCount: number; historyCount: number; tasteStrength: number;
+  devices: AdminDevice[];
 }
 export async function adminListUsers(): Promise<AdminUser[]> {
   const profiles = await rest<(ProfileRow & { created_at: string })[]>('/profiles?select=*&order=created_at.desc&limit=200');
   const libs = await rest<{ user_id: string; playlists: unknown[]; favorites: unknown[]; history: unknown[]; taste: { strength?: number } }[]>(
     '/libraries?select=user_id,playlists,favorites,history,taste&limit=200').catch(() => []);
+  // Devices are Admin-only by RLS (user_devices_admin_read). If the
+  // migration has not run yet this returns [] instead of breaking Admin.
+  const devices = await rest<{ user_id: string; device_type: DeviceType; model: string; os: string; browser: string; last_seen_at: string }[]>(
+    '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=500').catch(() => []);
   const byId = new Map(libs.map((l) => [l.user_id, l]));
+  const devicesById = new Map<string, AdminDevice[]>();
+  for (const d of devices) {
+    const list = devicesById.get(d.user_id) || [];
+    list.push({ deviceType: d.device_type, model: d.model || '', os: d.os || '', browser: d.browser || '', lastSeenAt: d.last_seen_at || '' });
+    devicesById.set(d.user_id, list);
+  }
   return profiles.map((p) => {
     const lib = byId.get(p.id);
     return {
@@ -541,6 +556,7 @@ export async function adminListUsers(): Promise<AdminUser[]> {
       favoriteCount: lib?.favorites?.length || 0,
       historyCount: lib?.history?.length || 0,
       tasteStrength: Math.round(lib?.taste?.strength || 0),
+      devices: devicesById.get(p.id) || [],
     };
   });
 }
@@ -565,4 +581,142 @@ export async function adminSaveConfig(cfg: AppConfig) {
     headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
     body: JSON.stringify({ id: 1, announcement: cfg.announcement.slice(0, 280), flags: cfg.flags, updated_at: new Date().toISOString() }),
   });
+}
+
+/* ---------- signed-in device (Admin-visible only) ---------- */
+let lastDeviceRecordAt = 0;
+let deviceRecordInFlight = false;
+/** Record this browser as a signed-in device: type/model/OS/browser/
+ *  last-seen. RLS: own-row insert/update, Admin-only select — users
+ *  cannot read device rows back. Throttled; failures are silent (the
+ *  table may not exist until the migration runs) and never block use. */
+export async function recordMyDevice(force = false): Promise<boolean> {
+  const s = loadSession();
+  if (!s?.userId || deviceRecordInFlight) return false;
+  if (!force && Date.now() - lastDeviceRecordAt < 5 * 60_000) return false;
+  deviceRecordInFlight = true;
+  try {
+    const d = await detectDevice();
+    await rest('/user_devices?on_conflict=user_id,device_id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        user_id: s.userId, device_id: d.deviceId, device_type: d.deviceType,
+        model: d.model, os: d.os, browser: d.browser,
+        last_seen_at: new Date().toISOString(),
+      }),
+    });
+    lastDeviceRecordAt = Date.now();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    deviceRecordInFlight = false;
+  }
+}
+
+/* ---------- secure account deletion ----------
+   Two-step proof, no service_role anywhere near the client:
+   1. requestAccountDeletion() creates a 30-minute request row (RPC)
+      and asks Supabase Auth to email a single-use, expiring
+      confirmation (magic) link to the account address. Works for
+      email/password and Google accounts alike — the link goes to
+      the account email either way.
+   2. Clicking the link creates a FRESH session (JWT iat after the
+      request). The app then shows the final confirm screen and
+      deleteMyAccount() calls the security-definer RPC, which
+      re-checks the fresh-session proof server-side before deleting
+      the auth user (cascading profile/library/devices/collab) and
+      the avatar files. A stolen old session cannot pass step 2. */
+const DELETE_INTENT_KEY = 'mj-delete-account';
+export interface DeleteIntent { email: string; requestedAt: number; expiresAt: number }
+export function deleteIntent(): DeleteIntent | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(DELETE_INTENT_KEY) || 'null') as DeleteIntent | null;
+    if (!v?.email || !v.expiresAt || v.expiresAt < Date.now()) {
+      if (v) localStorage.removeItem(DELETE_INTENT_KEY);
+      return null;
+    }
+    return v;
+  } catch { return null; }
+}
+export function clearDeleteIntent() {
+  try { localStorage.removeItem(DELETE_INTENT_KEY); } catch { /* private mode */ }
+  window.dispatchEvent(new CustomEvent('mj-account'));
+}
+/** When this session was issued (JWT iat, ms) — the fresh-session proof. */
+export function sessionIssuedAt(): number {
+  const s = loadSession();
+  if (!s) return 0;
+  const iat = Number(decodeJwtPayload(s.accessToken).iat || 0);
+  return iat > 0 ? iat * 1000 : 0;
+}
+/** True when the emailed confirmation link has been clicked: a live
+ *  intent, the same account signed in, and a session issued after
+ *  the request was made. */
+export function deletionReadyToConfirm(): DeleteIntent | null {
+  const intent = deleteIntent();
+  const s = loadSession();
+  if (!intent || !s?.userId) return null;
+  if (s.email.toLowerCase() !== intent.email.toLowerCase()) return null;
+  if (sessionIssuedAt() <= intent.requestedAt) return null;
+  return intent;
+}
+
+export async function requestAccountDeletion(): Promise<DeleteIntent> {
+  const s = loadSession();
+  if (!s?.userId || !s.email) throw new Error('signed-out');
+  // Server-side 30-minute window first (RPC, security definer).
+  const expires = await rest<string>('/rpc/request_account_deletion', {
+    method: 'POST', body: JSON.stringify({}),
+  });
+  const intent: DeleteIntent = {
+    email: s.email,
+    requestedAt: Date.now(),
+    expiresAt: expires ? Date.parse(expires) : Date.now() + 30 * 60_000,
+  };
+  try { localStorage.setItem(DELETE_INTENT_KEY, JSON.stringify(intent)); } catch { /* private mode */ }
+  // Email the single-use confirmation link. create_user:false — this
+  // must never create an account, only confirm the existing one.
+  // PKCE verifier stored like Google sign-in so the return exchanges
+  // ?code= for the fresh session.
+  const redirect = `${location.origin}${location.pathname}`;
+  const body: Record<string, unknown> = {
+    email: s.email, create_user: false,
+    options: { email_redirect_to: redirect },
+  };
+  try {
+    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    localStorage.setItem(VERIFIER_KEY, verifier);
+    body.code_challenge = base64Url(new Uint8Array(digest));
+    body.code_challenge_method = 's256';
+  } catch { /* implicit fallback: tokens arrive in the hash */ }
+  await authFetch('/otp', body);
+  window.dispatchEvent(new CustomEvent('mj-account'));
+  return intent;
+}
+
+export async function deleteMyAccount(): Promise<void> {
+  if (!deletionReadyToConfirm()) throw new Error('deletion-confirmation-required');
+  await rest('/rpc/delete_my_account', { method: 'POST', body: JSON.stringify({}) });
+  // Account is gone server-side. Sign out locally and clear the
+  // synced local copies so they cannot resurrect on a future sign-in.
+  // Downloads and imported local files stay on the device (they were
+  // never synced); preferences stay too.
+  clearDeleteIntent();
+  clearLibraryPending();
+  saveSession(null);
+  try {
+    localStorage.removeItem('mj-profile');
+    localStorage.removeItem('mj-sync-status');
+    localStorage.removeItem('mj-collab-local-v1');
+  } catch { /* private mode */ }
+  await db.transaction('rw', db.playlists, db.favorites, db.history, db.events, async () => {
+    await db.playlists.clear();
+    await db.favorites.clear();
+    await db.history.clear();
+    await db.events.clear();
+  }).catch(() => {});
+  window.dispatchEvent(new CustomEvent('mj-account'));
 }
