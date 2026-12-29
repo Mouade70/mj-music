@@ -36,7 +36,7 @@ import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/ori
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
 import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, mergeRemotePlaylists, playlistCoverArtworks, setPlaylistCover, trackKey, upsertImportedPlaylist } from './engine/playlists';
-import { swrPeek, swrWrite, swrDedupe, swrWarm } from './engine/swr';
+import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
 
 type Route =
@@ -59,11 +59,13 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[], opts?: { key?: strin
   const [err, setErr] = useState(false);
   useEffect(() => {
     let on = true; setErr(false);
-    const hit = key ? swrPeek<T>(key) : null;
-    if (hit && opts?.freshMs && Date.now() - hit.at < opts.freshMs) return;
-    const job = key ? swrDedupe(key, fn) : fn();
+    // swrRevalidate owns the semantics: fresh = no fetch, stale =
+    // fetch and swap only on change, network failure/empty keeps
+    // the stale copy, expired/missing failure surfaces as err.
+    const job = key
+      ? swrRevalidate(key, fn, { freshMs: opts?.freshMs }).then((r) => r.data)
+      : fn();
     job.then((d) => {
-      if (key) swrWrite(key, d);
       if (!on) return;
       setBox((b) => {
         if (b.key !== key) return b;
@@ -71,7 +73,7 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[], opts?: { key?: strin
         try { if (b.data !== null && JSON.stringify(b.data) === JSON.stringify(d)) return b; } catch { /* fall through */ }
         return { key, data: d };
       });
-    }).catch(() => { if (on && !hit) setErr(true); });
+    }).catch(() => { if (on) setErr(true); });
     return () => { on = false; }; // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return { data: box.key === key ? box.data : null, err };

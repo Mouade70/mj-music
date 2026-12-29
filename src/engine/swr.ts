@@ -15,6 +15,11 @@
 interface Entry<T> { at: number; data: T }
 
 const LS_KEY = 'mj-swr-v1';
+/** Hard expiry: past this age an entry is never served, however the
+    network behaves — week-old charts/searches are worse than a
+    skeleton. Within it, stale data may still cover a network
+    failure (see swrRevalidate). */
+export const SWR_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 48;
 const MAX_TOTAL_CHARS = 1_400_000;
 const MAX_ENTRY_CHARS = 300_000;
@@ -31,7 +36,8 @@ function load(): void {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY) || '{}') as Record<string, Entry<unknown>>;
     for (const [k, v] of Object.entries(raw))
-      if (v && typeof v.at === 'number' && 'data' in v) mem.set(k, v);
+      if (v && typeof v.at === 'number' && 'data' in v && Date.now() - v.at <= SWR_MAX_STALE_MS)
+        mem.set(k, v);
   } catch { /* corrupt cache is just a cache miss */ }
 }
 
@@ -73,10 +79,20 @@ function scheduleSave(): void {
   saveTimer = setTimeout(() => (ric ? ric(save, { timeout: 2000 }) : save()), 300);
 }
 
-/** Cached value + timestamp, however stale (caller decides freshness). */
-export function swrPeek<T>(key: string): Entry<T> | null {
+/** Cached value + timestamp, or null when missing/expired. Entries
+    older than maxStaleMs (default SWR_MAX_STALE_MS) are evicted and
+    never served. */
+export function swrPeek<T>(key: string, maxStaleMs: number = SWR_MAX_STALE_MS, now: number = Date.now()): Entry<T> | null {
   load();
-  return (mem.get(key) as Entry<T> | undefined) ?? null;
+  const hit = mem.get(key) as Entry<T> | undefined;
+  if (!hit) return null;
+  if (now - hit.at > maxStaleMs) { mem.delete(key); scheduleSave(); return null; }
+  return hit;
+}
+
+/** Is this entry still inside its fresh window (no revalidation)? */
+export function swrIsFresh(hit: Entry<unknown> | null, freshMs: number, now: number = Date.now()): boolean {
+  return !!hit && freshMs > 0 && now - hit.at < freshMs;
 }
 
 /** Store a value (memory now, localStorage at idle). Oversize = memory only. */
@@ -104,11 +120,59 @@ export function swrDedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return job;
 }
 
+export interface SwrResult<T> {
+  data: T;
+  /** Served from cache without a network round-trip. */
+  fromCache: boolean;
+  /** Network failed and stale cache covered it. */
+  stale: boolean;
+  /** Fresh data differs from what was cached. */
+  changed: boolean;
+}
+
+/**
+ * One revalidation cycle with explicit semantics:
+ * - fresh entry (< freshMs): served as-is, no fetch;
+ * - stale entry: fetched; new data replaces it (`changed` reports
+ *   whether it actually differs — identical data just refreshes the
+ *   timestamp), a network failure keeps serving the stale copy
+ *   instead of blanking the view, and a real empty result evicts it;
+ * - missing/expired entry: fetched; failure propagates so the view
+ *   can show its error state rather than ancient data.
+ */
+export async function swrRevalidate<T>(
+  key: string, fn: () => Promise<T>,
+  opts?: { freshMs?: number; maxStaleMs?: number },
+): Promise<SwrResult<T>> {
+  const hit = swrPeek<T>(key, opts?.maxStaleMs);
+  if (swrIsFresh(hit, opts?.freshMs ?? 0))
+    return { data: hit!.data, fromCache: true, stale: false, changed: false };
+  let data: T;
+  try {
+    data = await swrDedupe(key, fn);
+  } catch (e) {
+    if (hit) return { data: hit.data, fromCache: true, stale: true, changed: false };
+    throw e;
+  }
+  if (Array.isArray(data) && data.length === 0) {
+    // A real empty answer is a data change: evict the stale copy so
+    // it cannot resurrect on the next peek. (Empties themselves are
+    // never cached — see swrWrite — so retries stay possible.)
+    if (hit) { mem.delete(key); scheduleSave(); }
+    return { data, fromCache: false, stale: false, changed: !!hit };
+  }
+  let changed = !hit;
+  if (hit) {
+    try { changed = JSON.stringify(hit.data) !== JSON.stringify(data); }
+    catch { changed = true; }
+  }
+  swrWrite(key, data);
+  return { data, fromCache: false, stale: false, changed };
+}
+
 /** Warm a key in the background (prefetch); no-op when already fresh. */
 export function swrWarm<T>(key: string, freshMs: number, fn: () => Promise<T>): void {
-  const hit = swrPeek<T>(key);
-  if (hit && Date.now() - hit.at < freshMs) return;
-  void swrDedupe(key, fn).then((d) => swrWrite(key, d)).catch(() => { /* prefetch is optional */ });
+  void swrRevalidate(key, fn, { freshMs }).catch(() => { /* prefetch is optional */ });
 }
 
 /** Test hook / settings "clear cache" support. */

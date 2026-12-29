@@ -1,5 +1,10 @@
+import './ts-loader.mjs';
 import test from 'node:test'; import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
+const { isSamePlaylist, findPlaylistMatch, mergeDuplicatePlaylists, playlistsChanged, playlistFingerprint } =
+  await import('../src/engine/playlists.ts');
+const tr = (id, extra = {}) => ({ id, source: 'saavn', sourceId: id, title: `Song ${id}`, artist: 'Artist', cover: '', duration: 200, ...extra });
+const pl = (name, ids, extra = {}) => ({ name, createdAt: 1000, tracks: ids.map((i) => tr(i)), ...extra });
 const read=(p)=>readFileSync(new URL(p,import.meta.url),'utf8');
 
 test('duplicate playlists: stable uid, merge by name+overlap, safe cleanup',()=>{
@@ -21,7 +26,8 @@ test('sync pull can no longer duplicate the library',()=>{
  assert.match(sb,/cleanupPlaylists\(\)/); // push cleans first
  const pl=read('../src/engine/playlists.ts');
  assert.match(pl,/id: undefined/); // remote local ids stripped
- assert.match(pl,/!p\.uid && normalizePlaylistName/); // legacy match
+ assert.match(pl,/findPlaylistMatch\(local, p\)/);
+ assert.doesNotMatch(pl,/normalizePlaylistName\(x\.name\) === normalizePlaylistName\(p\.name\)/); // never name alone
 });
 
 test('add/import/create never duplicate playlist or track',()=>{
@@ -66,4 +72,66 @@ test('playlist strings in all 9 languages',()=>{
    assert.equal((fr.match(new RegExp(k+':','g'))||[]).length,3,k);
    assert.equal((ru.match(new RegExp(k+':','g'))||[]).length,4,k);
  }
+});
+
+test('same name alone never merges: disjoint or empty track sets stay separate', () => {
+  const existing = [pl('Chill', ['a', 'b', 'c']), pl('Empty', [])];
+  // create/import with completely different songs -> distinct playlist
+  assert.equal(findPlaylistMatch(existing, { name: 'Chill', tracks: [tr('x'), tr('y')] }), undefined);
+  assert.equal(isSamePlaylist(pl('Chill', ['a', 'b']), pl('Chill', ['x', 'y'])), false);
+  // empty new playlist sharing a name -> distinct, not swallowed
+  assert.equal(findPlaylistMatch(existing, { name: 'Chill', tracks: [] }), undefined);
+  assert.equal(findPlaylistMatch(existing, { name: 'Empty', tracks: [] }), undefined);
+  assert.equal(findPlaylistMatch(existing, { name: 'Empty', tracks: [tr('a')] }), undefined);
+  // cleanup keeps both same-name playlists
+  assert.equal(mergeDuplicatePlaylists([pl('Chill', ['a', 'b']), pl('Chill', ['x', 'y'])]).length, 2);
+});
+
+test('duplicate import merges: sourceKey identity or name + track overlap', () => {
+  const existing = [pl('Chill', ['a', 'b', 'c'], { sourceKey: 'spotify:1' }), pl('Focus', ['a', 'b', 'c', 'd'])];
+  // same sourceKey merges even if every song changed upstream
+  assert.equal(findPlaylistMatch(existing, { name: 'Renamed', tracks: [tr('x')], sourceKey: 'spotify:1' })?.name, 'Chill');
+  // re-import without sourceKey: overlap >= half of the smaller list
+  assert.equal(findPlaylistMatch(existing, { name: 'focus', tracks: [tr('a'), tr('b'), tr('z')] })?.name, 'Focus');
+  // subset re-import merges
+  assert.equal(findPlaylistMatch(existing, { name: 'Focus', tracks: [tr('a')] })?.name, 'Focus');
+  // different sourceKey = different import, even same name + same songs
+  assert.equal(findPlaylistMatch(existing, { name: 'Chill', tracks: [tr('a'), tr('b')], sourceKey: 'spotify:2' }), undefined);
+  // different uid = deliberate copy, never merged by cleanup
+  assert.equal(mergeDuplicatePlaylists([
+    pl('Chill', ['a', 'b'], { uid: 'u1' }), pl('Chill', ['a', 'b'], { uid: 'u2' }),
+  ]).length, 2);
+  // legacy sync copy evidence: same name + same createdAt, one empty
+  assert.equal(isSamePlaylist(pl('Chill', [], { createdAt: 42 }), pl('Chill', ['a'], { createdAt: 42 })), true);
+  assert.equal(isSamePlaylist(pl('Chill', [], { createdAt: 42 }), pl('Chill', ['a'], { createdAt: 43 })), false);
+});
+
+test('merge grouping is not transitive through a bridge copy', () => {
+  const merged = mergeDuplicatePlaylists([
+    pl('Mix', ['a', 'b']), pl('Mix', ['a', 'c']), pl('Mix', ['c', 'd']),
+  ]);
+  assert.equal(merged.length, 2); // a/b + a/c merge; c/d is disjoint from the anchor
+});
+
+test('cleanup change detection compares full contents, not counts', () => {
+  const base = { ...pl('Chill', ['a', 'b'], { id: 1, uid: 'u1', cover: 'c1', coverSource: 'custom' }) };
+  assert.equal(playlistsChanged([base], [{ ...base }]), false);
+  // key order does not matter
+  assert.equal(playlistFingerprint(base), playlistFingerprint({ tracks: base.tracks, name: base.name, id: 1, uid: 'u1', createdAt: 1000, cover: 'c1', coverSource: 'custom' }));
+  // same track count, different song
+  assert.equal(playlistsChanged([base], [{ ...base, tracks: [tr('a'), tr('z')] }]), true);
+  // same songs, reordered
+  assert.equal(playlistsChanged([base], [{ ...base, tracks: [tr('b'), tr('a')] }]), true);
+  // same songs, track metadata changed
+  assert.equal(playlistsChanged([base], [{ ...base, tracks: [tr('a', { title: 'New title' }), tr('b')] }]), true);
+  // cover-only change
+  assert.equal(playlistsChanged([base], [{ ...base, cover: 'c2' }]), true);
+  assert.equal(playlistsChanged([base], [{ ...base, cover: undefined, coverSource: undefined }]), true);
+  // metadata-only changes
+  assert.equal(playlistsChanged([base], [{ ...base, name: 'Chill 2' }]), true);
+  assert.equal(playlistsChanged([base], [{ ...base, updatedAt: 2000 }]), true);
+  assert.equal(playlistsChanged([base], [{ ...base, uid: 'u2' }]), true);
+  // row removed / added
+  assert.equal(playlistsChanged([base, { ...base, id: 2 }], [base]), true);
+  assert.equal(playlistsChanged([base], [base, { ...base, id: 2 }]), true);
 });

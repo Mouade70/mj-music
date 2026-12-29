@@ -40,21 +40,47 @@ export const newPlaylistUid = () =>
     `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 
 /** Are these two rows the same playlist (not just the same name)?
-    Same uid/sourceKey always. Same normalized name merges only when
-    the track sets prove it: one is empty, one is a subset of the
-    other, or they overlap by at least half of the smaller list —
-    the signature of sync copies that diverged. Two genuinely
-    different same-name playlists with disjoint songs stay separate. */
+    Identity first: equal uid/sourceKey always merges, but two rows
+    carrying *different* uids or sourceKeys are provably distinct
+    playlists (a deliberate copy, or two imports) and never merge —
+    even with the same name and identical songs. Without identity,
+    the same normalized name merges only when the track sets prove
+    it: both non-empty and overlapping by at least half of the
+    smaller list (a subset is the extreme case) — the signature of
+    a duplicate import or sync copies that diverged. The name alone
+    is never enough: same-name playlists with disjoint (or empty)
+    track sets stay separate. The one exception is legacy sync
+    copies with no uid: same name + same createdAt is copy evidence
+    even when one side is still empty. */
 export function isSamePlaylist(a: Playlist, b: Playlist): boolean {
-  if (a.uid && b.uid && a.uid === b.uid) return true;
-  if (a.sourceKey && b.sourceKey && a.sourceKey === b.sourceKey) return true;
+  if (a.uid && b.uid) return a.uid === b.uid;
+  if (a.sourceKey && b.sourceKey) return a.sourceKey === b.sourceKey;
   if (normalizePlaylistName(a.name) !== normalizePlaylistName(b.name)) return false;
   const ka = new Set(dedupeTracks(a.tracks).map(trackKey));
   const kb = new Set(dedupeTracks(b.tracks).map(trackKey));
-  if (!ka.size || !kb.size) return true;
+  if (!ka.size || !kb.size)
+    return !a.uid && !b.uid && !!a.createdAt && a.createdAt === b.createdAt;
   let overlap = 0;
   for (const k of ka) if (kb.has(k)) overlap++;
   return overlap >= Math.min(ka.size, kb.size) / 2;
+}
+
+/** Find the existing row a create/import refers to, if any.
+    A duplicate import matches by sourceKey (even if every song
+    changed upstream) or by name + track overlap; a same-name
+    playlist with different songs is a different playlist. */
+export function findPlaylistMatch(
+  existing: Playlist[],
+  candidate: { name: string; tracks?: Track[]; uid?: string; sourceKey?: string; createdAt?: number },
+): Playlist | undefined {
+  const probe = {
+    uid: candidate.uid, sourceKey: candidate.sourceKey, name: candidate.name,
+    createdAt: candidate.createdAt || 0, tracks: candidate.tracks || [],
+  } as Playlist;
+  return existing.find((p) =>
+    (candidate.uid && p.uid === candidate.uid) ||
+    (candidate.sourceKey && p.sourceKey === candidate.sourceKey) ||
+    isSamePlaylist(p, probe));
 }
 
 function mergeGroup(group: Playlist[]): Playlist {
@@ -75,14 +101,49 @@ function mergeGroup(group: Playlist[]): Playlist {
   };
 }
 
-/** Merge duplicate playlists, union of tracks, earliest row wins. */
+/** Merge duplicate playlists, union of tracks, earliest row wins.
+    A row joins a group only by matching the group's anchor (its
+    first row), never any member: transitive matching would let a
+    "bridge" copy that overlaps two disjoint same-name playlists
+    merge all three into one. */
 export function mergeDuplicatePlaylists(list: Playlist[]): Playlist[] {
   const groups: Playlist[][] = [];
   for (const p of list) {
-    const g = groups.find((grp) => grp.some((x) => isSamePlaylist(x, p)));
+    const g = groups.find((grp) => isSamePlaylist(grp[0], p));
     if (g) g.push(p); else groups.push([p]);
   }
   return groups.map(mergeGroup);
+}
+
+/** Stable fingerprint of a playlist row: every field, tracks in
+    order with their full metadata, cover and timestamps. Key order
+    in objects is normalised; array order is significant. */
+export function playlistFingerprint(p: Playlist): string {
+  const stable = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(stable);
+    if (v && typeof v === 'object')
+      return Object.fromEntries(
+        Object.entries(v as Record<string, unknown>)
+          .filter(([, x]) => x !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, x]) => [k, stable(x)]));
+    return v;
+  };
+  return JSON.stringify(stable(p));
+}
+
+/** Did cleanup actually change anything? Compares the full contents
+    of every kept row (tracks, order, cover, metadata) against the
+    stored row with the same id — not just row/track counts, which
+    miss same-count edits like a swapped song, a reorder, or a new
+    cover produced by the merge. */
+export function playlistsChanged(before: Playlist[], after: Playlist[]): boolean {
+  if (before.length !== after.length) return true;
+  const byId = new Map(before.filter((p) => p.id != null).map((p) => [p.id, p]));
+  return after.some((p) => {
+    const old = p.id != null ? byId.get(p.id) : undefined;
+    return !old || playlistFingerprint(old) !== playlistFingerprint(p);
+  });
 }
 
 let cleanupInFlight: Promise<Playlist[]> | null = null;
@@ -95,8 +156,7 @@ export function cleanupPlaylists(): Promise<Playlist[]> {
     const all = await db.playlists.toArray();
     const merged = mergeDuplicatePlaylists(all);
     const keepIds = new Set(merged.map((p) => p.id).filter((x) => x != null));
-    const changed = merged.length !== all.length ||
-      merged.some((p, i) => !all[i]?.uid || p.tracks.length !== (all.find((x) => x.id === p.id)?.tracks.length ?? -1));
+    const changed = playlistsChanged(all, merged);
     if (changed) {
       await db.transaction('rw', db.playlists, async () => {
         for (const p of all) if (p.id != null && !keepIds.has(p.id)) await db.playlists.delete(p.id);
@@ -115,18 +175,20 @@ export async function listPlaylists(): Promise<Playlist[]> {
 }
 
 export interface CreateResult { playlist: Playlist; created: boolean }
-/** Create without ever duplicating: an existing playlist with the
-    same sourceKey, or the same name, is reused (tracks unioned). */
+/** Create without duplicating a duplicate import, but never merge
+    by name alone: reuse happens only on sourceKey identity or on
+    name + track-overlap evidence (see findPlaylistMatch). A new
+    playlist that merely shares a name with an existing one — empty
+    or with different songs — is created as its own playlist. */
 export async function createPlaylist(
   name: string, tracks: Track[] = [], opts?: { sourceKey?: string; cover?: string },
 ): Promise<CreateResult> {
   const clean = decode(name || '').trim();
   const existing = await listPlaylists();
-  const hit = existing.find((p) =>
-    (opts?.sourceKey && p.sourceKey === opts.sourceKey) ||
-    normalizePlaylistName(p.name) === normalizePlaylistName(clean));
+  const hit = findPlaylistMatch(existing, { name: clean, tracks, sourceKey: opts?.sourceKey });
   if (hit) {
     const merged = { ...hit, tracks: dedupeTracks([...hit.tracks, ...tracks]),
+      sourceKey: hit.sourceKey || opts?.sourceKey,
       cover: hit.cover || opts?.cover, updatedAt: Date.now() };
     await db.playlists.put(merged);
     return { playlist: merged, created: false };
@@ -177,19 +239,17 @@ export async function setPlaylistCover(id: number, cover: string | undefined, so
 
 /** Merge playlists coming from the account/backup into local ones.
     Remote local ids are meaningless on this device and are stripped;
-    matching is uid -> sourceKey -> name+overlap -> (legacy rows with
-    no uid) normalized name, so a pull can never duplicate. */
+    matching is uid -> sourceKey -> name+track-overlap (legacy rows
+    also match on name+createdAt copy evidence), never name alone,
+    so a pull neither duplicates nor swallows a distinct same-name
+    playlist. */
 export async function mergeRemotePlaylists(remote: Playlist[]): Promise<Playlist[]> {
   const incoming = mergeDuplicatePlaylists(
     (remote || []).filter((p) => p && typeof p.name === 'string')
       .map((p) => ({ ...p, id: undefined, tracks: dedupeTracks(p.tracks || []) })));
   let local = await cleanupPlaylists();
   for (const p of incoming) {
-    const hit = local.find((x) =>
-      (p.uid && x.uid === p.uid) ||
-      (p.sourceKey && x.sourceKey === p.sourceKey) ||
-      isSamePlaylist(x, p) ||
-      (!p.uid && normalizePlaylistName(x.name) === normalizePlaylistName(p.name)));
+    const hit = findPlaylistMatch(local, p);
     if (hit) {
       const merged: Playlist = { ...hit,
         uid: hit.uid || p.uid || newPlaylistUid(),
