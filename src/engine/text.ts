@@ -425,3 +425,26 @@ export function queryVariants(query: string): string[] {
   }
   return [...new Set(out.filter(Boolean))];
 }
+
+/**
+ * Canonical identity key for dedupe. Arabic-script and Latin catalogue
+ * spellings of the same recording must collide ("تملي معاك / عمرو دياب"
+ * vs "Tamally Maak / Amr Diab", "نور العين" vs "Nour El Ain"), as must
+ * hamza/teh-marbuta/alef-maksura and common transliteration variants
+ * (el/al, ou/u, ee/i, doubled letters). Deliberately NOT a fuzzy match:
+ * distinct titles still produce distinct keys.
+ */
+export function canonicalTextKey(s: string): string {
+  let v = norm(hasArabic(s || '') ? transliterateArabic(s || '') : (s || ''));
+  v = v.split(' ').map((w) => {
+    if (['el', 'al', 'il', 'ul', 'le', 'la'].includes(w)) return 'al';
+    return w
+      .replace(/ou/g, 'u').replace(/oo/g, 'u').replace(/ee/g, 'i')
+      .replace(/ph/g, 'f').replace(/q/g, 'k').replace(/kh/g, 'x')
+      .replace(/sh/g, 'c').replace(/th/g, 't').replace(/dh/g, 'd')
+      .replace(/y/g, 'i').replace(/(.)\1+/g, '$1');
+  }).join(' ');
+  return v.replace(/\s+/g, ' ').trim();
+}
+export const canonicalTrackKey = (title: string, artist: string): string =>
+  `${canonicalTextKey(coreTitle(title))}|${canonicalTextKey(primaryArtist(artist))}`;

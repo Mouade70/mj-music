@@ -70,7 +70,12 @@ function saveArtCache(): void {
 const inflight = new Map<string, Promise<string | null>>();
 const saavnInflight = new Map<string, Promise<string | null>>();
 let generation = 0;
-export function clearArtworkCache(): void { generation++; cache.clear(); artStamp.clear(); inflight.clear(); saavnInflight.clear(); saavnInflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
+export function clearArtworkCache(): void {
+  generation++;
+  cache.clear(); artStamp.clear(); inflight.clear(); saavnInflight.clear();
+  if (artSaveTimer) { clearTimeout(artSaveTimer); artSaveTimer = null; }
+  try { localStorage.removeItem(ART_LS); } catch { /* ignore */ }
+}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function fetchJson(url: string, ms = 8000): Promise<any> {
@@ -243,12 +248,13 @@ function lookup(want: Want, needCover = false): Promise<string | null> {
     // refreshes the negative stamp so it is not retried every enrich.
     const pendingSaavn = saavnInflight.get(key);
     if (pendingSaavn) return pendingSaavn;
+    const gen = generation;
     let job!: Promise<string | null>;
     job = saavnArt(want).then((art) => {
-      cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache();
+      if (gen === generation) { cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache(); }
       return art;
     }).catch(() => {
-      artStamp.set(key, Date.now()); saveArtCache(); // throttle retries
+      if (gen === generation) { artStamp.set(key, Date.now()); saveArtCache(); } // throttle retries
       return null;
     }).finally(() => { if (saavnInflight.get(key) === job) saavnInflight.delete(key); });
     saavnInflight.set(key, job);
@@ -318,6 +324,7 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
   const out = artists.map((a) => ({ ...a, name: cleanArtistName(a.name),
     cover: isYouTubeThumb(a.cover) || /artist-default|default-music/i.test(a.cover) ? '' : a.cover }));
   loadArtCache();
+  const gen = generation;
   await pool(out, async (a, i) => {
     if (!a.name || isDeezerArt(a.cover)) return;
     const akey = `artist:${primaryArtist(a.name)}`;
@@ -328,7 +335,7 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
       const hit = (json.data || []).find((r: any) =>
         r.name && primaryArtist(r.name) === primaryArtist(a.name));
       const art = hit?.picture_xl || hit?.picture_big || '';
-      if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; cache.set(akey, art); artStamp.set(akey, Date.now()); saveArtCache(); }
+      if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; if (gen === generation) { cache.set(akey, art); artStamp.set(akey, Date.now()); saveArtCache(); } }
     } catch { /* keep existing */ }
   });
   return out;

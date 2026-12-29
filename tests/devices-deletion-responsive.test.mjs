@@ -81,7 +81,7 @@ test('account deletion: email link proof, single-use, no service_role', () => {
 
 test('responsive: tablet/laptop use the screen, phone untouched', () => {
   const css = read('src/styles.css');
-  const layer = css.split('Responsive laptop / iPad layout')[1];
+  const layer = css.split('Responsive laptop / iPad layout')[1].split('Dark-mode audit fix')[0];
   assert.ok(layer, 'responsive layer present');
   assert.match(layer, /@media \(min-width:700px\)/);
   assert.match(layer, /@media \(min-width:900px\)/);

@@ -18,12 +18,12 @@ test('saavn default artist image is missing, not a photo',()=>{
   assert.equal(a.name,'RFK'); assert.equal(a.cover,'');
 });
 
-test('RFK search wiring: track-cover fallback, banner only on zero, songs first, compact shelf',()=>{
+test('RFK search wiring: track-cover fallback, partial banner with results, error state on zero, songs first, compact shelf',()=>{
   const s=read('../src/engine/search.ts');
   assert.match(s,/own song cover beats/);
   assert.match(s,/primaryArtist\(t\.artist\) === primaryArtist\(a\.name\)/);
   const app=read('../src/App.tsx');
-  assert.match(app,/failedSources\.length > 0 && !res\.data\.official\.length/);
+  assert.match(app,/failedSources\.length > 0 && outcome === 'results'/);
   assert.ok(app.indexOf("cat==='all' && res.data.artists") > app.indexOf('filt(res.data.official).length'));
   assert.match(app,/shelf artist-shelf/);
   const css=read('../src/styles.css');

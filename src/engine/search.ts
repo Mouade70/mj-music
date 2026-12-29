@@ -24,6 +24,7 @@ import { filterToRegistry, verifyArtists, artistKey } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCover, stripYouTubeThumb } from './artwork';
 import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
+import { fetchWithTimeout } from './timeout';
 import {
   cleanArtistName,
   coreTitle,
@@ -36,6 +37,7 @@ import {
   fuzzyCoverage,
   tokenSimilarity,
   transliterateArabic,
+  canonicalTrackKey,
 } from './text';
 
 /** An official-catalogue reference row (metadata only, never playable). */
@@ -77,8 +79,17 @@ export interface SearchResult {
   /** Reference rows used for verification (debug/UI "verified" badges). */
   refs: RefTrack[];
   intent: SearchIntent;
-  /** Per-source outcome, so the UI can be honest about partial results. */
-  sources: Record<'saavn' | 'audius' | 'itunes' | 'deezer', 'ok' | 'empty' | 'failed'>;
+  /** Per-source outcome, so the UI can be honest about partial results.
+   *  `empty` means the source ANSWERED with nothing; `failed` means it
+   *  never answered — the two must never be conflated into "no results". */
+  sources: Record<'saavn' | 'audius' | 'itunes' | 'deezer' | 'musicbrainz', 'ok' | 'empty' | 'failed'>;
+  /** True when any source failed or the bundled offline catalogue was
+   *  used: results (or their absence) are partial, not definitive. */
+  degraded: boolean;
+  /** True only when every playable+reference source answered and the
+   *  result set is genuinely empty. This is the ONLY state that may be
+   *  presented as "No Results". */
+  confirmedEmpty: boolean;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -318,8 +329,7 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
     const live = (x: EnrichedTrack) => /\blive\b/i.test(x.title);
     const dup = kept.findIndex(
       (k) =>
-        coreTitle(k.title) === coreTitle(t.title) &&
-        primaryArtist(k.artist) === primaryArtist(t.artist) &&
+        canonicalTrackKey(k.title, k.artist) === canonicalTrackKey(t.title, t.artist) &&
         live(k) === live(t) &&
         // Same recording re-uploaded with drifted duration (Believer x2
         // in top-3 was the visible bug); >20s apart = different version.
@@ -331,6 +341,8 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
         ...t,
         genre: t.genre || kept[dup].genre,
         mood: t.mood || kept[dup].mood,
+        verified: t.verified || kept[dup].verified,
+        verifiedBy: [...new Set([...(t.verifiedBy || []), ...(kept[dup].verifiedBy || [])])],
         explicit:
           normalizeExplicitState(t.explicit) === 'unknown'
             ? normalizeExplicitState(kept[dup].explicit)
@@ -342,6 +354,7 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
         genre: kept[dup].genre || t.genre,
         mood: kept[dup].mood || t.mood,
         verified: kept[dup].verified || t.verified,
+        verifiedBy: [...new Set([...(kept[dup].verifiedBy || []), ...(t.verifiedBy || [])])],
         explicit:
           normalizeExplicitState(kept[dup].explicit) === 'unknown'
             ? normalizeExplicitState(t.explicit)
@@ -444,7 +457,9 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     suggestions: [],
     refs: [],
     intent: { kind: 'generic' },
-    sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty' },
+    sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty', musicbrainz: 'empty' },
+    degraded: false,
+    confirmedEmpty: false,
   };
   if (!q) return empty;
   const cacheKey = `${norm(q)}|${(opts.boostArtists || []).join(',')}`;
@@ -453,10 +468,16 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
 
   const settled = await Promise.allSettled([
     // Saavn catalogue is Latin-spelled for Arabic artists: query both forms.
-    Promise.all([
-      searchSongs(q, limit),
-      ...latinVariants.map((v) => searchSongs(v, limit).catch(() => [] as Track[])),
-    ]).then((lists) => dedupe(lists.flat())),
+    Promise.allSettled([q, ...latinVariants].map((v) => searchSongs(v, limit)))
+      .then((rs) => {
+        const lists = rs.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+        // Every variant failed = source failed; some answered (even
+        // empty) = source answered. Throwing only in the first case
+        // keeps `sources.saavn` honest.
+        if (!lists.length && rs.some((r) => r.status === 'rejected'))
+          throw new Error('saavn-unreachable');
+        return dedupe(lists.flat());
+      }),
     searchAudius(latin || q, 10),
     // iTunes understands Arabic natively; Deezer prefers Latin.
     searchItunesRefs(q, 20),
@@ -511,7 +532,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     const seenRef = new Set<string>();
     const missing = refs
       .filter((ref) => {
-        const k = `${coreTitle(ref.title)}|${primaryArtist(ref.artist)}`;
+        const k = canonicalTrackKey(ref.title, ref.artist);
         if (seenRef.has(k)) return false;
         seenRef.add(k);
         return !playable.some((t) => refMatchScore(t, ref) >= 0.82);
@@ -559,23 +580,25 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   playable = await withDeadline(
     filterToRegistry(playable.slice(0, 60), { query: q, explicitArtistQuery: true }),
     3000,
-    playable.filter((t) => t.verified || refs.some((r) => artistKey(r.artist) === artistKey(t.artist))),
+    playable.filter((t) => (t.verified && (t.verifiedBy || []).length) || refs.some((r) => artistKey(r.artist) === artistKey(t.artist))),
   );
   if (refs.length) {
     const refArtists = new Set(refs.map((r) => artistKey(r.artist)));
     const qKey = artistKey(q);
     playable = playable.filter((t) =>
-      t.verified || refArtists.has(artistKey(t.artist)) || artistKey(t.artist) === qKey ||
+      (t.verified && (t.verifiedBy || []).length) || refArtists.has(artistKey(t.artist)) || artistKey(t.artist) === qKey ||
       !refs.some((r) => artistKey(r.artist) === qKey));
   }
 
   // Offline / all-instances-down: search the bundled catalogue instead of
   // showing a dead "Search failed" (glitch hunt 2026-12-28).
+  let usedFallback = false;
   if (!playable.length && typeof fetch !== 'undefined') {
     try {
-      const f = await (await fetch('/data/fallback.json')).json();
+      const f = await (await fetchWithTimeout('/data/fallback.json', {}, 8_000)).json();
       const rows = dedupe(((f.chart || []).map(mapSong).filter(Boolean) as Track[]));
       playable = rows.filter((t) => queryCoverage(t, variants) >= 0.34) as EnrichedTrack[];
+      usedFallback = playable.length > 0;
     } catch { /* keep empty */ }
   }
   const verifiedArtists = refs.map((r) => r.artist);
@@ -676,9 +699,18 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       audius: status(audiusR),
       itunes: status(itunesR),
       deezer: status(deezerR),
+      musicbrainz: status(mbR),
     },
+    degraded: usedFallback || [saavnR, audiusR, itunesR, deezerR, mbR]
+      .some((r) => r.status === 'rejected'),
+    confirmedEmpty: false,
   };
-  if (result.tracks.length) {
+  result.confirmedEmpty = !result.degraded
+    && !result.tracks.length && !result.albums.length
+    && !result.artists.length && !result.playlists.length;
+  // Never cache a degraded/partial answer: a source that was down
+  // must be retried on the next search, not frozen for 5 minutes.
+  if (result.tracks.length && !result.degraded) {
     searchCache.set(cacheKey, { at: Date.now(), result });
     while (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value as string);
   }

@@ -127,6 +127,55 @@ export function parseContentRange(
   };
 }
 
+/** Parse a 416 Content-Range (bytes star-slash total) -> total, else null. */
+export function parseUnsatisfiableRange(header: string | null): number | null {
+  const m = header?.match(/bytes\s+\*\/(\d+)/i);
+  if (!m) return null;
+  const total = Number(m[1]);
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/**
+ * A 416 is proof of completion ONLY when the server's stated total
+ * (or a total we already verified from earlier headers) equals the
+ * bytes we hold. The old code treated any 416 with unknown total as
+ * "complete", storing truncated partials as finished downloads when
+ * the CDN object had changed/shrunk. Incomplete/unknown 416s restart
+ * cleanly once instead of being stored.
+ */
+export function rangeNotSatisfiableDecision(
+  received: number,
+  contentRange: string | null,
+  expectedTotal?: number,
+): 'complete' | 'restart' | 'fail' {
+  if (received <= 0) return 'fail';
+  const stated = parseUnsatisfiableRange(contentRange);
+  const total = stated ?? expectedTotal;
+  if (total != null && expectedTotal != null && stated != null && stated !== expectedTotal)
+    return 'restart'; // object changed under our partial: bytes are not one file
+  if (total != null) return received === total ? 'complete' : 'restart';
+  return 'restart'; // no total stated: 416 alone proves nothing
+}
+
+/** Sniff the real container from magic bytes. CDNs routinely label
+ *  MP3/AAC bytes audio/mp4 (or octet-stream); trusting the header
+ *  produced .m4a exports that players reject. Returns null if unknown. */
+export function sniffAudioType(head: Uint8Array): string | null {
+  const ascii = (o: number, n: number) => String.fromCharCode(...head.subarray(o, o + n));
+  if (head.length >= 12 && ascii(4, 4) === 'ftyp') {
+    const brand = ascii(8, 4);
+    if (/^(M4A |M4B |mp41|mp42|isom|iso2|avc1|dash)/.test(brand)) return 'audio/mp4';
+    return 'audio/mp4';
+  }
+  if (ascii(0, 3) === 'ID3' || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+  if (ascii(0, 4) === 'OggS') return 'audio/ogg';
+  if (ascii(0, 4) === 'fLaC') return 'audio/flac';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return 'audio/wav';
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'audio/webm';
+  if (head[0] === 0xff && (head[1] & 0xf6) === 0xf0) return 'audio/aac';
+  return null;
+}
+
 /**
  * Decide how to treat a response when resuming at `received` bytes:
  * 206 starting exactly at `received` -> append; 200 -> server ignored the
@@ -145,6 +194,10 @@ export function resumeDecision(
       return range && isValidRange(range, expectedTotal) && range.start === 0 ? 'restart' : 'fail';
     }
     return status === 200 ? 'restart' : 'fail';
+  }
+  if (status === 416) {
+    return rangeNotSatisfiableDecision(received, contentRange, expectedTotal) === 'complete'
+      ? 'append' : 'restart';
   }
   if (status === 200) return 'restart';
   if (status === 206) {
@@ -267,6 +320,7 @@ async function downloadOnce(
   };
 
   const retries = opts.retries ?? 3;
+  let restartedAfter416 = false;
   let lastError: Error | null = null;
   let failures = 0;
   // Iterations are not only failures: a server may answer a resume
@@ -277,14 +331,36 @@ async function downloadOnce(
     // Snapshot so a corrupt/oversize response can be rejected without
     // poisoning the stored partial with its bytes.
     const snap = { received, chunks: [...chunks], total };
+    let clearStall: () => void = () => {};
+    let bumpStall: () => void = () => {};
     try {
       const headers: Record<string, string> = {};
       if (received > 0) headers.Range = `bytes=${received}-`;
-      const res = await fetch(url, { headers, signal: opts.signal });
-      if (res.status === 416 && received > 0 && total == null) {
-        total = received; // range probe past EOF: we already hold it all
-        lastError = null;
-        break;
+      // Stall deadline: headers + each body chunk must arrive; a CDN
+      // that accepts then goes silent must not hang the download (and
+      // its per-track queue) forever. Caller abort still wins.
+      const stall = new AbortController();
+      let stallTimer = setTimeout(() => stall.abort(new Error('download-stalled')), 30_000);
+      bumpStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => stall.abort(new Error('download-stalled')), 30_000); };
+      clearStall = () => { clearTimeout(stallTimer); opts.signal?.removeEventListener('abort', onCallerAbort); };
+      const onCallerAbort = () => stall.abort(opts.signal?.reason);
+      if (opts.signal?.aborted) onCallerAbort();
+      else opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
+      const res = await fetch(url, { headers, signal: stall.signal });
+      bumpStall();
+      if (res.status === 416 && received > 0) {
+        const verdict416 = rangeNotSatisfiableDecision(received, res.headers.get('content-range'), total);
+        clearStall();
+        if (verdict416 === 'complete') {
+          total = received;
+          lastError = null;
+          break;
+        }
+        if (restartedAfter416) throw new Error('Download source rejected the resume range.');
+        restartedAfter416 = true;
+        received = 0; chunks = []; total = undefined;
+        await downloadsDb.partials.delete(track.id).catch(() => {});
+        continue;
       }
       const decision = resumeDecision(res.status, received, res.headers.get('content-range'), total);
       if (decision === 'fail') {
@@ -313,13 +389,16 @@ async function downloadOnce(
       // A 206 without a stated total does NOT prove end-of-file (the
       // server may cap chunks): total stays unknown and the loop
       // probes the next range; a 416 then proves completion.
-      type = res.headers.get('content-type') || type;
+      const headerType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (headerType && headerType !== 'application/octet-stream' && headerType !== 'binary/octet-stream')
+        type = headerType === 'video/mp4' ? 'audio/mp4' : headerType;
 
       if (res.body && typeof res.body.getReader === 'function') {
         const reader = res.body.getReader();
         let sincePersist = 0;
         for (;;) {
           const { done, value } = await reader.read();
+          bumpStall();
           if (done) break;
           if (value) {
             if (attemptExpected != null && received - attemptStart + value.byteLength > attemptExpected) {
@@ -358,11 +437,13 @@ async function downloadOnce(
       if (attemptExpected != null && received - attemptStart !== attemptExpected) {
         throw new Error('Download interrupted — progress saved, tap download to resume.');
       }
+      clearStall();
       lastError = null;
       if (total != null && received < total) { await persistPartial(); continue; }
       if (total == null && res.status === 206) { await persistPartial(); continue; }
       break;
     } catch (e) {
+      clearStall();
       if (opts.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
         await persistPartial();
         if (opts.discardPartialOnCancel) await downloadsDb.partials.delete(track.id).catch(() => {});
@@ -391,8 +472,14 @@ async function downloadOnce(
     );
   }
 
-  const blob = new Blob(chunks, { type });
+  let blob = new Blob(chunks, { type });
   if (!blob.size) throw new Error('Download came back empty. Try again.');
+  // Container truth from magic bytes beats the CDN header (MP4 mismatch).
+  try {
+    const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const sniffed = sniffAudioType(head);
+    if (sniffed && sniffed !== type) { type = sniffed; blob = new Blob(chunks, { type }); }
+  } catch { /* header type stands */ }
   const verdict = sizeVerdict(blob.size, total);
   if (verdict === 'short') {
     await persistPartial();
@@ -594,6 +681,8 @@ const EXT_BY_TYPE: Record<string, string> = {
   'audio/webm': 'webm',
   'audio/wav': 'wav',
   'audio/flac': 'flac',
+  'audio/aac': 'aac',
+  'video/mp4': 'm4a',
 };
 
 /** "Artist - Title.m4a", filesystem-safe (keeps Arabic and other scripts). */
@@ -615,7 +704,12 @@ export async function exportDownload(
 ): Promise<{ blob: Blob; filename: string; track: Track } | null> {
   const row = await downloadsDb.downloads.get(trackId);
   if (!row?.blob?.size) return null;
-  return { blob: row.blob, filename: exportFilename(row.track, row.blob.type), track: row.track };
+  let blob = row.blob;
+  try {
+    const sniffed = sniffAudioType(new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
+    if (sniffed && sniffed !== blob.type) blob = new Blob([blob], { type: sniffed });
+  } catch { /* stored type stands */ }
+  return { blob, filename: exportFilename(row.track, blob.type), track: row.track };
 }
 
 /**

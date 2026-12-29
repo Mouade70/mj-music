@@ -19,6 +19,30 @@
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const MAX_ITEMS = 1000; // long YouTube playlists / mixes
+const MAX_URL_CHARS = 2048;
+const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024; // embed/share pages; JSON is far smaller
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+// Best-effort per-IP rate limit (serverless instances are ephemeral,
+// so this bounds abuse per warm instance; it is not a quota system).
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX = 30;
+const rateBuckets = new Map();
+export function rateLimit(ip, now = Date.now()) {
+  const key = String(ip || 'unknown').slice(0, 64);
+  let bucket = rateBuckets.get(key);
+  if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
+    bucket = { start: now, count: 0 };
+    rateBuckets.set(key, bucket);
+    if (rateBuckets.size > 5000) {
+      for (const [k, v] of rateBuckets) if (now - v.start >= RATE_WINDOW_MS) rateBuckets.delete(k);
+    }
+  }
+  bucket.count++;
+  return bucket.count <= RATE_MAX
+    ? { ok: true, retryAfter: 0 }
+    : { ok: false, retryAfter: Math.max(1, Math.ceil((bucket.start + RATE_WINDOW_MS - now) / 1000)) };
+}
+export const importLimits = { MAX_URL_CHARS, MAX_UPSTREAM_BYTES, MAX_JSON_BYTES, RATE_MAX, RATE_WINDOW_MS };
 
 const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
 
@@ -46,7 +70,7 @@ function finish(name, items, source) {
   return { name: clean(name) || `${source} import`, items: list, source };
 }
 
-async function fetchText(url, ms = 12000) {
+async function fetchText(url, ms = 12000, maxBytes = MAX_UPSTREAM_BYTES) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -56,14 +80,37 @@ async function fetchText(url, ms = 12000) {
       redirect: 'follow',
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    const declared = Number(res.headers.get('content-length')) || 0;
+    if (declared > maxBytes) throw new Error('Upstream response too large.');
+    if (!res.body?.getReader) {
+      const text = await res.text();
+      if (text.length > maxBytes) throw new Error('Upstream response too large.');
+      return text;
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Upstream response too large.');
+      }
+      chunks.push(value);
+    }
+    const buf = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) { buf.set(c, at); at += c.byteLength; }
+    return new TextDecoder().decode(buf);
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function fetchJson(url, ms = 12000) {
-  return JSON.parse(await fetchText(url, ms));
+  return JSON.parse(await fetchText(url, ms, MAX_JSON_BYTES));
 }
 
 /* ---------------- Spotify ---------------- */
@@ -368,9 +415,10 @@ export async function importTuneMyMusicShare(id) {
 export async function importFromUrl(rawUrl) {
   const raw = clean(rawUrl);
   if (!raw) { const e = new Error('Paste a playlist link first.'); e.status = 400; throw e; }
+  if (raw.length > MAX_URL_CHARS) { const e = new Error('That link is too long.'); e.status = 414; throw e; }
 
   // spotify:playlist:ID / spotify:album:ID / spotify:track:ID URIs
-  const uri = raw.match(/^spotify:(playlist|album|track):([A-Za-z0-9]+)$/);
+  const uri = raw.match(/^spotify:(playlist|album|track):([A-Za-z0-9]{1,64})$/);
   if (uri) return importSpotify(uri[1], uri[2]);
 
   let url;
@@ -383,11 +431,11 @@ export async function importFromUrl(rawUrl) {
   const path = url.pathname;
 
   if (host === 'open.spotify.com' || host === 'play.spotify.com') {
-    const m = path.match(/\/(?:intl-[a-z]{2}\/|embed\/)?(playlist|album|track)\/([A-Za-z0-9]+)/);
+    const m = path.match(/\/(?:intl-[a-z]{2}\/|embed\/)?(playlist|album|track)\/([A-Za-z0-9]{1,64})/);
     if (m) return importSpotify(m[1], m[2]);
   }
   if (host === 'deezer.com' || host.endsWith('.deezer.com')) {
-    const m = path.match(/\/(?:[a-z]{2}\/)?(playlist|album|track)\/(\d+)/);
+    const m = path.match(/\/(?:[a-z]{2}\/)?(playlist|album|track)\/(\d{1,20})/);
     if (m) return importDeezer(m[1], m[2]);
   }
   if (host === 'music.apple.com' || host === 'itunes.apple.com') {
@@ -401,18 +449,19 @@ export async function importFromUrl(rawUrl) {
     if (song) return importAppleAlbum(null, song[1], country);
   }
   if (host === 'tunemymusic.com') {
-    const m = path.match(/^\/share\/([A-Za-z0-9_-]+)/);
+    const m = path.match(/^\/share\/([A-Za-z0-9_-]{1,128})/);
     if (m) return importTuneMyMusicShare(m[1]);
   }
   if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
     const list = url.searchParams.get('list');
-    if (list) return importYouTubePlaylist(list);
+    if (list && /^[A-Za-z0-9_-]{1,128}$/.test(list)) return importYouTubePlaylist(list);
     const v = url.searchParams.get('v') ||
       path.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{6,})/)?.[1];
     if (v) return importYouTubeVideo(v);
   }
   if (host === 'youtu.be') {
-    if (url.searchParams.get('list')) return importYouTubePlaylist(url.searchParams.get('list'));
+    const listId = url.searchParams.get('list');
+    if (listId && /^[A-Za-z0-9_-]{1,128}$/.test(listId)) return importYouTubePlaylist(listId);
     const v = path.match(/^\/([A-Za-z0-9_-]{6,})/)?.[1];
     if (v) return importYouTubeVideo(v);
   }
@@ -427,12 +476,25 @@ export async function importFromUrl(rawUrl) {
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || '')
+    .split(',')[0].trim();
+  const limit = rateLimit(ip);
+  if (!limit.ok) {
+    res.setHeader('Retry-After', String(limit.retryAfter));
+    return res.status(429).json({ error: 'Too many import requests. Wait a minute and try again.' });
   }
   const url = req.query?.url;
   if (!url || typeof url !== 'string') {
     return res.status(400).json({ error: 'Missing ?url= playlist link.' });
+  }
+  if (url.length > MAX_URL_CHARS) {
+    return res.status(414).json({ error: 'That link is too long.' });
   }
   try {
     const result = await importFromUrl(url);

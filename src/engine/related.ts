@@ -9,6 +9,7 @@
 // Both fail soft to [] — recommendations must never break on a graph outage.
 
 import { listenbrainzSimilarArtists } from './listenbrainz';
+import { fetchWithTimeout } from './timeout';
 
 const cache = new Map<string, { at: number; value: string[] }>();
 const TTL = 6 * 3600_000;
@@ -71,7 +72,7 @@ async function lastfm(params: Record<string, string>): Promise<unknown> {
   const key = lastfmKey();
   if (!key) return null;
   const qs = new URLSearchParams({ ...params, api_key: key, format: 'json', autocorrect: '1' });
-  const res = await fetch(`https://ws.audioscrobbler.com/2.0/?${qs}`);
+  const res = await fetchWithTimeout(`https://ws.audioscrobbler.com/2.0/?${qs}`, {}, 9_000);
   if (!res.ok) throw new Error(String(res.status));
   return res.json();
 }

@@ -19,6 +19,7 @@
 // forced alignment and cannot fix wrong lyrics. Low confidence = keep
 // LRCLIB timings untouched rather than guess.
 import type { LyricLine } from './lyrics';
+import { fetchWithTimeout } from './timeout';
 
 export interface AudioFeatures {
   hop: number; // seconds per frame
@@ -380,7 +381,7 @@ const ALIGN_MAX_SECONDS = 15 * 60;
  *  preallocated buffer when Content-Length is known (no chunk list
  *  + merge copy). Compressed 96kbps is ~3MB; PCM is the big one. */
 async function fetchCapped(url: string): Promise<ArrayBuffer | null> {
-  const res = await fetch(url).catch(() => null);
+  const res = await fetchWithTimeout(url, {}, 30_000).catch(() => null);
   if (!res?.ok) return null;
   const declared = Number(res.headers.get('content-length')) || 0;
   if (declared > ALIGN_MAX_COMPRESSED) return null;

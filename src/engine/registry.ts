@@ -29,7 +29,7 @@
 // the track is dropped.
 import type { Track } from '../types';
 import { cleanArtist, coreTitle, norm, primaryArtist, stringSimilarity } from './text';
-import { nonOriginalReason } from './originals';
+import { hasArtistProof, hasRecordingProof, nonOriginalReason } from './originals';
 
 export interface ArtistEvidence {
   itunesId?: number;
@@ -45,6 +45,14 @@ export interface ArtistEvidence {
   unreachable?: number;
 }
 export type RegistryStatus = 'verified' | 'unknown' | 'unreachable' | 'inconclusive';
+/** Hard registry limits: one batch never fans out unbounded catalogue
+ *  requests, and cached discographies stay small enough for localStorage. */
+export const REGISTRY_MAX_ARTISTS_PER_BATCH = 40;
+export const REGISTRY_MAX_CONCURRENT = 4;
+export const REGISTRY_MAX_DISCOGRAPHY = 120;
+export const REGISTRY_MAX_CACHED = 400;
+export const REGISTRY_MAX_PERSISTED = 200;
+export const REGISTRY_MAX_NAME_CHARS = 120;
 
 /**
  * Per-artist verdict. `unknown` = catalogues answered and the artist
@@ -152,12 +160,12 @@ async function fetchDiscography(ev: ArtistEvidence): Promise<string[]> {
     for (const r of json.results || []) if (r.trackName) titles.add(coreTitle(r.trackName));
   })().catch(() => {}));
   await Promise.all(jobs);
-  return [...titles].filter(Boolean);
+  return [...titles].filter(Boolean).slice(0, REGISTRY_MAX_DISCOGRAPHY);
 }
 
 /** Is this title one of the artist's real recordings? */
 export function inDiscography(title: string, discography?: string[]): boolean {
-  if (!discography?.length) return true; // discography unavailable: no evidence either way
+  if (!discography?.length) return false; // no discography = no proof this title is theirs
   const core = coreTitle(title);
   if (!core) return false;
   return discography.some((d) => d === core || stringSimilarity(d, core) >= 0.85 ||
@@ -169,6 +177,7 @@ const LS_KEY = 'mj-artist-registry-v1';
 const POS_TTL = 14 * 24 * 3600_000;
 const NEG_TTL = 2 * 24 * 3600_000;
 const mem = new Map<string, { rec: ArtistRecord; at: number }>();
+let registryGeneration = 0;
 let lsLoaded = false;
 
 function loadLs() {
@@ -176,7 +185,16 @@ function loadLs() {
   lsLoaded = true;
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
-    for (const [k, v] of Object.entries<any>(raw)) if (v?.rec) mem.set(k, v);
+    const now = Date.now();
+    for (const [k, v] of Object.entries<any>(raw)) {
+      if (!v?.rec || typeof v.at !== 'number' || typeof k !== 'string' || k.length > 200) continue;
+      const status = v.rec.status ?? registryStatus(v.rec);
+      if (status === 'unreachable' || status === 'inconclusive') continue;
+      if (now - v.at >= (v.rec.verified ? POS_TTL : NEG_TTL)) continue;
+      if (Array.isArray(v.rec.discography)) v.rec.discography = v.rec.discography.slice(0, REGISTRY_MAX_DISCOGRAPHY);
+      mem.set(k, v);
+      if (mem.size >= REGISTRY_MAX_CACHED) break;
+    }
   } catch { /* corrupt cache is just a cache miss */ }
 }
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -187,7 +205,7 @@ function saveLs() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      const entries = [...mem.entries()].slice(-400);
+      const entries = [...mem.entries()].slice(-REGISTRY_MAX_PERSISTED);
       localStorage.setItem(LS_KEY, JSON.stringify(Object.fromEntries(entries)));
     } catch { /* quota: registry still works from memory */ }
   }, 800);
@@ -202,11 +220,36 @@ function cached(key: string): ArtistRecord | null {
   return Date.now() - hit.at < ttl ? { ...hit.rec, status } : null;
 }
 
-/** Look one artist up in the authoritative catalogues (cached). */
-export async function lookupArtist(rawName: string): Promise<ArtistRecord> {
-  const name = cleanArtist(rawName || '');
-  const key = artistKey(rawName || '');
-  if (!name || !key) return { name, key, verified: false, sources: [], answered: 0 };
+const lookupInflight = new Map<string, Promise<ArtistRecord>>();
+let lookupActive = 0;
+const lookupWaiters: (() => void)[] = [];
+async function lookupSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (lookupActive >= REGISTRY_MAX_CONCURRENT)
+    await new Promise<void>((res) => lookupWaiters.push(res));
+  lookupActive++;
+  try { return await fn(); }
+  finally { lookupActive--; lookupWaiters.shift()?.(); }
+}
+
+/** Look one artist up in the authoritative catalogues (cached).
+ *  Concurrent lookups for the same artist share one request set, and
+ *  total catalogue fan-out is semaphore-bounded across all callers. */
+export function lookupArtist(rawName: string): Promise<ArtistRecord> {
+  const name = cleanArtist((rawName || '').slice(0, REGISTRY_MAX_NAME_CHARS));
+  const key = artistKey(name);
+  if (!name || !key) return Promise.resolve({ name, key, verified: false, sources: [], answered: 0 });
+  const hit = cached(key);
+  if (hit) return Promise.resolve(hit);
+  const pending = lookupInflight.get(key);
+  if (pending) return pending;
+  const job = lookupSlot(() => lookupArtistUncached(name, key))
+    .finally(() => { if (lookupInflight.get(key) === job) lookupInflight.delete(key); });
+  lookupInflight.set(key, job);
+  return job;
+}
+
+async function lookupArtistUncached(name: string, key: string): Promise<ArtistRecord> {
+  const gen = registryGeneration;
   const hit = cached(key);
   if (hit) return hit;
 
@@ -238,14 +281,14 @@ export async function lookupArtist(rawName: string): Promise<ArtistRecord> {
   // Cache only conclusive verdicts: an inconclusive/unreachable
   // negative cached for days would keep dropping a real artist
   // long after the catalogue recovered.
-  if (status === 'verified' || status === 'unknown') { mem.delete(key); mem.set(key, { rec, at: Date.now() }); while (mem.size > 600) mem.delete(mem.keys().next().value as string); saveLs(); }
+  if ((status === 'verified' || status === 'unknown') && gen === registryGeneration) { mem.delete(key); mem.set(key, { rec, at: Date.now() }); while (mem.size > REGISTRY_MAX_CACHED) mem.delete(mem.keys().next().value as string); saveLs(); }
   return rec;
 }
 
 /** Batch lookup with bounded concurrency. */
 export async function verifyArtists(names: string[]): Promise<Map<string, ArtistRecord>> {
   const unique = [...new Map(names.map((n) => [artistKey(n), n])).entries()]
-    .filter(([k]) => k).slice(0, 40);
+    .filter(([k]) => k).slice(0, REGISTRY_MAX_ARTISTS_PER_BATCH);
   const out = new Map<string, ArtistRecord>();
   let next = 0;
   const worker = async () => {
@@ -254,7 +297,7 @@ export async function verifyArtists(names: string[]): Promise<Map<string, Artist
       out.set(key, await lookupArtist(name));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, unique.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(REGISTRY_MAX_CONCURRENT, unique.length) }, worker));
   return out;
 }
 
@@ -278,15 +321,23 @@ export async function filterToRegistry<T extends Track>(
   if (q && /\b(ai|cover|tribute|karaoke|nightcore|sped|slowed|instrumental|remix|ذكاء|كوفر)\b/i.test(q))
     return tracks;
   const clean = tracks.filter((t) => !nonOriginalReason(t, q));
-  const need = clean.filter((t) => !(t.verified || t.official || t.artistVerified));
+  // Only proof-carrying rows skip the registry; bare/heuristic flags
+  // (official shelf, persisted verified) must re-prove themselves.
+  const need = clean.filter((t) => !(hasRecordingProof(t) || hasArtistProof(t)));
   const records = need.length ? await verifyArtists(need.map((t) => t.artist)) : new Map();
   const qKey = artistKey(q);
   return clean.flatMap((t) => {
-    if (t.verified || t.official || t.artistVerified)
-      return [{ ...t, artistVerified: true }];
+    if (hasRecordingProof(t) || hasArtistProof(t)) return [t];
     const rec = records.get(artistKey(t.artist));
     if (rec?.verified && inDiscography(t.title, rec.discography))
       return [{ ...t, artistVerified: true, artistSources: rec.sources, artistFans: rec.deezerFans }];
+    // Verified artist but this title is not provably in their
+    // discography (or discography unavailable): keep only when the
+    // user explicitly asked for that artist, and never with a badge.
+    if (rec?.verified) {
+      return opts.explicitArtistQuery && qKey && artistKey(t.artist) === qKey
+        ? [{ ...t, artistVerified: false, artistSources: undefined }] : [];
+    }
     // Per-artist decision: THIS artist's catalogues unreachable or
     // inconclusive -> degrade (keep, no badge). Another artist
     // answering must not turn this one's outage into a drop.
@@ -297,11 +348,11 @@ export async function filterToRegistry<T extends Track>(
   });
 }
 
-/** Synchronous badge verdict: registry-verified artist only. */
+/** Synchronous badge verdict: proof-carrying rows only (see originals). */
 export const isRegistryVerified = (t: {
-  artistVerified?: boolean; verified?: boolean; official?: boolean; artistFans?: number;
-}) => !!((t.verified || t.official) ||
-  (t.artistVerified && (t.artistFans === undefined || t.artistFans >= 1000)));
+  artistVerified?: boolean; artistSources?: string[];
+  verified?: boolean; verifiedBy?: string[]; official?: boolean; artistFans?: number;
+}) => hasRecordingProof(t) || hasArtistProof(t);
 
 export { norm };
 
@@ -385,4 +436,13 @@ export async function fetchOfficialAlbumTracklist(collectionId: number): Promise
     .filter((r: any) => r.trackName)
     .sort((a: any, b: any) => (a.discNumber || 1) - (b.discNumber || 1) || (a.trackNumber || 0) - (b.trackNumber || 0))
     .map((r: any) => ({ title: r.trackName as string, duration: Math.round((r.trackTimeMillis || 0) / 1000) }));
+}
+
+/** Clear registry cache; in-flight lookups cannot resurrect it. */
+export function clearRegistryCache(): void {
+  registryGeneration++;
+  mem.clear();
+  lookupInflight.clear();
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
 }

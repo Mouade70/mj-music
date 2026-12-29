@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { LogoMark } from './Logo';
+import { useFocusTrap } from './ui';
 import { LANGUAGES, localizeError, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, countryName, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
@@ -81,9 +82,23 @@ export function AuthGate({ t, lang, setLang, onDone }: {
     setBusy(false);
   };
   const switchMode = (m: Mode) => { setMode(m); setMsg(''); };
+  /* Modal gate: Tab stays inside, focus returns to the opener on exit.
+     No Escape handler — sign-in/guest is the way out, by design. */
+  const trapRef = useFocusTrap<HTMLDivElement>();
+  const modeSeen = useRef(mode);
+  useEffect(() => {
+    if (modeSeen.current === mode) return;
+    modeSeen.current = mode;
+    // Mode switch replaces the form; if focus fell to <body>, pull it
+    // back to the first field (autoFocus fields already took it).
+    const root = trapRef.current;
+    if (root && !root.contains(document.activeElement))
+      (root.querySelector<HTMLElement>('input:not([type="hidden"])') || root).focus();
+  }, [mode, trapRef]);
 
   return (
-    <div className="onboard auth-gate" role="dialog" aria-modal="true" aria-label={t.signIn}>
+    <div ref={trapRef} tabIndex={-1} className="onboard auth-gate"
+      role="dialog" aria-modal="true" aria-label={t.signIn}>
       <div className="auth-card">
         <div className="auth-top">
           <label className="auth-lang">

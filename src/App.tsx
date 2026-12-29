@@ -22,7 +22,9 @@ import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKe
 import { usePlayer, useCurrent, audio } from './store';
 import { Logo } from './components/Logo';
 import { BrandIcon, type ServiceId } from './brands';
-import { Spinner, LottieView } from './components/anim';
+import { Spinner } from './components/anim';
+import { StateView, useBackOverlay, useFocusTrap } from './components/ui';
+import { backStep, matchesQuery, searchOutcome } from './ui-helpers';
 import { LegalLinks } from './components/LegalLinks';
 // Secondary screens load on demand: Legal texts alone are 75KB source
 // across 9 languages and were in the first-paint bundle for everyone.
@@ -41,11 +43,13 @@ import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
 import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
 
+type SettingsScreen = 'main' | 'account' | 'profile' | 'appearance'
+  | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about';
 type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
   | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
   | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' }
-  | { name: 'downloads' } | { name: 'local' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
+  | { name: 'downloads' } | { name: 'local' } | { name: 'settings'; screen?: SettingsScreen } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
   | { name: 'legal'; doc: 'terms' | 'privacy' } | { name: 'notifications' };
 
 // Stale-while-revalidate data hook. With a cache key the view renders
@@ -59,8 +63,9 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[], opts?: { key?: strin
     () => ({ key, data: key ? (swrPeek<T>(key)?.data ?? null) : null }));
   if (box.key !== key) setBox({ key, data: key ? (swrPeek<T>(key)?.data ?? null) : null });
   const [err, setErr] = useState(false);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    let on = true; setErr(false);
+    let on = true; setErr(false); setLoading(true);
     // swrRevalidate owns the semantics: fresh = no fetch, stale =
     // fetch and swap only on change, network failure/empty keeps
     // the stale copy, expired/missing failure surfaces as err.
@@ -69,16 +74,17 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[], opts?: { key?: strin
       : fn();
     job.then((d) => {
       if (!on) return;
+      setLoading(false);
       setBox((b) => {
         if (b.key !== key) return b;
         // Skip the re-render when revalidation returned the same data.
         try { if (b.data !== null && JSON.stringify(b.data) === JSON.stringify(d)) return b; } catch { /* fall through */ }
         return { key, data: d };
       });
-    }).catch(() => { if (on) setErr(true); });
+    }).catch(() => { if (on) { setErr(true); setLoading(false); } });
     return () => { on = false; }; // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
-  return { data: box.key === key ? box.data : null, err };
+  return { data: box.key === key ? box.data : null, err, loading };
 };
 // One chart loader for home/browse/search/prefetch: they share the
 // SWR key `chart:<cc>:20`, so they must share the fallback too —
@@ -99,6 +105,11 @@ const newLabel = (t: Strings) => t.new;
 const shelfTitle = (title: string, lang: Lang) => localizedTerm(title, lang);
 
 
+type NavSnapshot = {
+  route: Route; stack: Route[]; nowOpen: boolean;
+  menuTrack: Track | null; prevTab: Route; searchQ: string; scrollY: number;
+};
+
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'listen' });
   const [stack, setStack] = useState<Route[]>([]);
@@ -110,6 +121,95 @@ export default function App() {
   const prevTab = useRef<Route>({ name: 'listen' });
   const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  /* Android/browser back: every forward navigation (route, tab, search,
+     Now Playing, track menu, settings sub-screen) pushes one history
+     entry whose snapshot lives here; popstate restores it, so back
+     closes the innermost layer instead of leaving the app. Snapshots
+     stay in memory (shelf routes carry track lists too big for
+     history.state); the entry itself only carries the snapshot id. */
+  const routeRef = useRef(route); const stackRef = useRef(stack);
+  const nowRef = useRef(false); const menuRef = useRef<Track | null>(null);
+  const searchQRef = useRef('');
+  const navSnaps = useRef(new Map<number, NavSnapshot>());
+  const navId = useRef(0); const navSeq = useRef(0);
+  const snapshotNow = useCallback((): NavSnapshot => ({
+    route: routeRef.current, stack: stackRef.current, nowOpen: nowRef.current,
+    menuTrack: menuRef.current, prevTab: prevTab.current,
+    searchQ: searchQRef.current, scrollY: window.scrollY,
+  }), []);
+  const applySnapshot = useCallback((snap: NavSnapshot, restoreScroll: boolean) => {
+    routeRef.current = snap.route; stackRef.current = snap.stack;
+    nowRef.current = snap.nowOpen; menuRef.current = snap.menuTrack;
+    prevTab.current = snap.prevTab; searchQRef.current = snap.searchQ;
+    setRoute(snap.route); setStack(snap.stack); setNowOpen(snap.nowOpen);
+    setMenuTrack(snap.menuTrack); setSearchQ(snap.searchQ);
+    if (snap.route.name !== 'search') setMinimized(false);
+    requestAnimationFrame(() => window.scrollTo(0, restoreScroll ? snap.scrollY : 0));
+  }, []);
+  const navigate = useCallback((next: Partial<NavSnapshot>, mode: 'push' | 'replace' = 'push') => {
+    const cur = snapshotNow();
+    navSnaps.current.set(navId.current, cur); // remember scroll/query we leave
+    const snap: NavSnapshot = { ...cur, scrollY: 0, ...next };
+    // Forward from an overlay (menu/Now Playing/local sheet) replaces its
+    // entry: back from the destination must not resurrect the overlay.
+    const fromOverlay = (cur.menuTrack || cur.nowOpen) && !snap.menuTrack && !snap.nowOpen;
+    const sheetEntry = !!(history.state as { mjOverlay?: string } | null)?.mjOverlay;
+    if (mode === 'push' && !fromOverlay && !sheetEntry) {
+      navId.current = ++navSeq.current;
+      history.pushState({ mjNav: navId.current }, '', location.href);
+    } else {
+      history.replaceState({ mjNav: navId.current }, '', location.href);
+    }
+    navSnaps.current.set(navId.current, snap);
+    applySnapshot(snap, false);
+  }, [applySnapshot, snapshotNow]);
+  const navigateRef = useRef(navigate); navigateRef.current = navigate;
+  useEffect(() => {
+    navSnaps.current.set(0, {
+      route: { name: 'listen' }, stack: [], nowOpen: false, menuTrack: null,
+      prevTab: { name: 'listen' }, searchQ: '', scrollY: 0,
+    });
+    if ((history.state as { mjNav?: number } | null)?.mjNav == null)
+      history.replaceState({ mjNav: 0 }, '', location.href);
+    const onPop = (e: PopStateEvent) => {
+      const id = (e.state as { mjNav?: number } | null)?.mjNav;
+      const snap = id != null ? navSnaps.current.get(id) : undefined;
+      if (snap && id != null) {
+        if (id === navId.current) return; // local sheet entry: its hook closes it
+        navId.current = id;
+        applySnapshot(snap, true);
+        return;
+      }
+      // Entry without our id (OAuth/launch cleanup rewrote state, or a
+      // restored session): walk one layer back from where we are.
+      const cur: NavSnapshot = {
+        route: routeRef.current, stack: stackRef.current, nowOpen: nowRef.current,
+        menuTrack: menuRef.current, prevTab: prevTab.current,
+        searchQ: searchQRef.current, scrollY: 0,
+      };
+      const step = backStep({
+        menuOpen: !!cur.menuTrack, nowOpen: cur.nowOpen,
+        stackLength: cur.stack.length, routeName: cur.route.name,
+        isTabRoute: isTabRoute(cur.route),
+      });
+      if (step === 'exit') return;
+      const next: NavSnapshot =
+        step === 'menu' ? { ...cur, menuTrack: null }
+        : step === 'now-playing' ? { ...cur, nowOpen: false }
+        : step === 'stack' ? { ...cur, route: cur.stack[cur.stack.length - 1], stack: cur.stack.slice(0, -1) }
+        : step === 'search' ? { ...cur, route: cur.prevTab, stack: [] }
+        : { ...cur, route: { name: 'listen' }, stack: [] };
+      navSnaps.current.set(navId.current, next);
+      applySnapshot(next, true);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [applySnapshot]);
+  const updateSearchQ = useCallback((v: string) => {
+    searchQRef.current = v; setSearchQ(v);
+    const snap = navSnaps.current.get(navId.current);
+    if (snap) snap.searchQ = v;
+  }, []);
   const [toast, setToast] = useState<{ msg: string; cover?: string } | null>(null);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -128,11 +228,18 @@ export default function App() {
   useEffect(() => {
     const intent = consumeLaunchIntent();
     if (intent?.sharedUrl) sessionStorage.setItem('mj-shared-url', intent.sharedUrl);
-    if (intent?.search) setSearchQ(intent.search);
-    if (intent?.tab) setRoute({ name: intent.tab } as Route);
+    if (intent?.search)
+      navigateRef.current({ route: { name: 'search', q: intent.search }, searchQ: intent.search }, 'replace');
+    else if (intent?.tab)
+      navigateRef.current({ route: { name: intent.tab } as Route }, 'replace');
+    else if ((history.state as { mjNav?: number } | null)?.mjNav == null)
+      history.replaceState({ mjNav: navId.current }, '', location.href);
     consumeLaunchedFiles((files) => {
       void importAudioFiles(files).then((res) => {
-        if (res.added.length) { setRoute({ name: 'local' }); scheduleLibrarySync(); }
+        if (res.added.length) {
+          navigateRef.current({ route: { name: 'local' }, stack: [routeRef.current] });
+          scheduleLibrarySync();
+        }
       }).catch(() => {});
     });
     const onSync = () => { if (libraryPending()) scheduleLibrarySync(300); };
@@ -249,7 +356,31 @@ export default function App() {
     for (const k of Object.keys(localStorage)) if (k.startsWith('mj-connect-')) localStorage.removeItem(k);
     for (const k of Object.keys(sessionStorage)) if (k.startsWith('mj-connect-')) sessionStorage.removeItem(k);
   }, []);
-  const go = useCallback((r: Route) => { setStack((s) => [...s, route]); setRoute(r); window.scrollTo(0, 0); }, [route]);
+  const go = useCallback((r: Route) => {
+    navigate({
+      route: r, stack: [...stackRef.current, routeRef.current],
+      nowOpen: false, menuTrack: null,
+      searchQ: r.name === 'search' && r.q ? r.q : searchQRef.current,
+    });
+  }, [navigate]);
+  const openNow = useCallback(() => navigate({ nowOpen: true }), [navigate]);
+  const openMenu = useCallback((track: Track) => navigate({ menuTrack: track }), [navigate]);
+  /* Standalone overlay close = one history step back, so the entry the
+     overlay pushed is consumed instead of resurrecting it later.
+     Guarded: a delayed close (add-to-playlist timeout) after the user
+     already backed out must not navigate again. */
+  const closeOverlay = useCallback((which: 'menu' | 'now') => {
+    if (which === 'menu' ? !menuRef.current : !nowRef.current) return;
+    if (navId.current > 0 && (history.state as { mjNav?: number } | null)?.mjNav === navId.current)
+      history.back();
+    else navigate(which === 'menu' ? { menuTrack: null } : { nowOpen: false }, 'replace');
+  }, [navigate]);
+  const closeMenu = useCallback(() => closeOverlay('menu'), [closeOverlay]);
+  const openLyrics = useCallback(() => {
+    navigate({ nowOpen: true, menuTrack: null });
+    setTimeout(() => window.dispatchEvent(new CustomEvent('mj-open-lyrics')), 60);
+  }, [navigate]);
+  const closeNow = useCallback(() => closeOverlay('now'), [closeOverlay]);
   // Prefetch the other tabs at idle so the first tap is instant.
   // Skipped on data-saver / slow connections.
   useEffect(() => {
@@ -271,15 +402,78 @@ export default function App() {
     return () => { if (!ric) clearTimeout(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.country, lang]);
-  const tab = (r: Route) => { setStack([]); setRoute(r); setMinimized(false); window.scrollTo(0, 0); };
   const searching = route.name === 'search';
-  useEffect(() => { if (route.name === 'search' && route.q) setSearchQ(route.q); }, [route]);
-  const openSearch = () => {
-    if (!searching) prevTab.current = isTabRoute(route) ? route : { name: 'listen' };
-    setStack([]); setRoute({ name: 'search' }); setMinimized(false);
-    setTimeout(() => searchInput.current?.focus(), 380);
+  const tab = (r: Route) => {
+    setMinimized(false);
+    // Tapping a tab while searching goes to THAT tab (it used to ignore
+    // the tap and return to the previous tab); the search entry is
+    // replaced so back does not reopen search.
+    navigate({ route: r, stack: [], nowOpen: false, menuTrack: null },
+      searching ? 'replace' : 'push');
   };
-  const closeSearch = () => tab(prevTab.current);
+  useEffect(() => { if (route.name === 'search' && route.q) updateSearchQ(route.q); }, [route, updateSearchQ]);
+  const openSearch = useCallback(() => {
+    if (routeRef.current.name === 'search') { searchInput.current?.focus(); return; }
+    const from = routeRef.current;
+    navigate({
+      route: { name: 'search' }, stack: [...stackRef.current, from],
+      nowOpen: false, menuTrack: null,
+      prevTab: isTabRoute(from) ? from : prevTab.current,
+    });
+    setMinimized(false);
+    setTimeout(() => searchInput.current?.focus(), 380);
+  }, [navigate]);
+  const back = useCallback(() => {
+    if (navId.current > 0 && (history.state as { mjNav?: number } | null)?.mjNav === navId.current) {
+      history.back();
+      return;
+    }
+    const cur = snapshotNow();
+    const step = backStep({
+      menuOpen: !!cur.menuTrack, nowOpen: cur.nowOpen, stackLength: cur.stack.length,
+      routeName: cur.route.name, isTabRoute: isTabRoute(cur.route),
+    });
+    if (step === 'menu') navigate({ menuTrack: null }, 'replace');
+    else if (step === 'now-playing') navigate({ nowOpen: false }, 'replace');
+    else if (step === 'stack')
+      navigate({ route: cur.stack[cur.stack.length - 1], stack: cur.stack.slice(0, -1) }, 'replace');
+    else if (step === 'search') navigate({ route: cur.prevTab, stack: [] }, 'replace');
+    else if (step === 'home') navigate({ route: { name: 'listen' }, stack: [] }, 'replace');
+  }, [navigate, snapshotNow]);
+  const closeSearch = back;
+  /* Keyboard shortcuts (discoverable in Settings): Ctrl/Cmd+K or /
+     search, Ctrl/Cmd+, settings, Alt+1..4 tabs, Escape leaves search.
+     Dialogs handle their own Escape/Tab via the focus trap. */
+  const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutRef.current = (e: KeyboardEvent) => {
+    if (!profile || banned) return;
+    const target = e.target as HTMLElement | null;
+    const editable = !!target && (target.isContentEditable
+      || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+    if (e.key === 'Escape') {
+      if (searching && !menuTrack && !nowOpen) { e.preventDefault(); closeSearch(); }
+      return;
+    }
+    if (editable) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+    else if (mod && e.key === ',') { e.preventDefault(); go({ name: 'settings' }); }
+    else if (e.key === '/' && !mod && !e.altKey) {
+      e.preventDefault();
+      if (route.name === 'settings' && (route.screen || 'main') === 'main')
+        document.getElementById('settings-search')?.focus();
+      else if (route.name === 'settings') go({ name: 'settings', screen: 'main' });
+      else openSearch();
+    } else if (e.altKey && ['1', '2', '3', '4'].includes(e.key)) {
+      e.preventDefault();
+      tab({ name: (['listen', 'browse', 'radio', 'library'] as const)[Number(e.key) - 1] });
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => shortcutRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   // iOS 26 tab-bar minimize: scroll down collapses the dock to one row,
   // scroll up (or back to top) expands it again.
   useEffect(() => {
@@ -298,8 +492,7 @@ export default function App() {
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, [searching]);
-  const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
-  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack, profile, setProfile, announcement };
+  const ctx: Ctx = { t, lang, go, openMenu, profile, setProfile, announcement };
   const tabs = [
     { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(t) },
     { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(t) },
@@ -311,20 +504,7 @@ export default function App() {
     (searching ? prevTab.current.name : route.name)));
   // Banned: render ONLY the ban screen — the app behind an overlay was
   // still reachable (keyboard, player, dock), so it must not mount.
-  if (banned) return (
-    <div className="app notranslate" translate="no">
-      <div className="ban-screen" role="alertdialog" aria-modal="true">
-        <Logo size={64} />
-        <h1>{t.bannedTitle}</h1>
-        <p>{t.bannedSupport}</p>
-        {banned.reason && <p className="dim">{banned.reason}</p>}
-        <a className="btn btn-primary ban-support" href="mailto:djallelmouade06@gmail.com?subject=MJ%20Music%20ban%20appeal">
-          {t.contactSupport}<span dir="ltr">djallelmouade06@gmail.com</span></a>
-        <button type="button" className="btn btn-ghost" onClick={() => void signOut().then(() => location.reload())}>
-          {t.signOut}</button>
-      </div>
-    </div>
-  );
+  if (banned) return <BanScreen t={t} reason={banned.reason} />;
   return (
     <div className="app notranslate" translate="no">
       <a className="skip-link" href="#main-content">{t.skipToContent}</a>
@@ -350,7 +530,7 @@ export default function App() {
         {route.name === 'browse' && <Browse {...ctx} />}
         {route.name === 'radio' && <RadioView {...ctx} />}
         {route.name === 'library' && <Library {...ctx} />}
-        {route.name === 'search' && <SearchView {...ctx} q={searchQ} setQ={setSearchQ} />}
+        {route.name === 'search' && <SearchView {...ctx} q={searchQ} setQ={updateSearchQ} />}
         {route.name === 'artist' && <ArtistView {...ctx} id={route.id} />}
         {route.name === 'album' && <AlbumView {...ctx} id={route.id} />}
         {route.name === 'playlist' && <PlaylistView {...ctx} id={route.id} />}
@@ -358,9 +538,11 @@ export default function App() {
         {route.name === 'history' && <CollectionView {...ctx} kind="history" />}
         {route.name === 'downloads' && <DownloadsView {...ctx} />}
         {route.name === 'local' && <LocalView {...ctx} />}
-        {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onExit={back} />}
+        {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang}
+          screen={route.screen || 'main'} onExit={back}
+          onOpenScreen={(sc) => (sc === 'main' ? back() : go({ name: 'settings', screen: sc }))} />}
         {route.name === 'import' && <ImportView {...ctx} />}
-        {route.name === 'legal' && <Suspense fallback={<div className="page"><div className="skeleton hero-skel" /></div>}><LegalPage lang={lang} doc={route.doc} /></Suspense>}
+        {route.name === 'legal' && <Suspense fallback={<div className="page"><StateView kind="loading" title={t.loading} /></div>}><LegalPage lang={lang} doc={route.doc} /></Suspense>}
         {route.name === 'notifications' && <NotificationsView {...ctx} />}
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
@@ -382,7 +564,7 @@ export default function App() {
           <Icon name="x" size={16} /></button>
       </div>}
       {!nowOpen && <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
-        {current && <MiniPlayer t={t} onOpen={() => setNowOpen(true)} />}
+        {current && <MiniPlayer t={t} onOpen={openNow} />}
         <div className="tabrow">
           <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label={t.mainNavigation}>
             <span className="tab-lens" aria-hidden="true"
@@ -391,8 +573,7 @@ export default function App() {
               <button key={x.name} aria-current={i === activeTab && !searching ? 'page' : undefined}
                 className={`tab ${i === activeTab ? 'active' : ''} ${i === activeTab ? 'tab-current' : ''}`}
                 onClick={() => {
-                  if (searching) return closeSearch();
-                  if (minimized) return setMinimized(false);
+                  if (minimized && !searching) return setMinimized(false);
                   tab({ name: x.name });
                 }}>
                 <Icon name={i === activeTab ? x.iconFill : x.icon} size={24} /><span>{x.label}</span>
@@ -404,11 +585,12 @@ export default function App() {
               <div className="search-field">
                 <Icon name="search" size={20} />
                 <input ref={searchInput} value={searchQ} type="search" enterKeyHint="search"
-                  onChange={(e) => setSearchQ(e.target.value)} placeholder={t.search}
+                  onChange={(e) => updateSearchQ(e.target.value)} placeholder={t.search}
+                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                   aria-label={t.search} />
                 {searchQ
                   ? <button className="search-clear" aria-label={t.clearSearch}
-                      onClick={() => { setSearchQ(''); searchInput.current?.focus(); }}>
+                      onClick={() => { updateSearchQ(''); searchInput.current?.focus(); }}>
                       <Icon name="x" size={13} /></button>
                   : <button className="search-cancel" onClick={closeSearch}>{t.cancel}</button>}
               </div>
@@ -420,10 +602,30 @@ export default function App() {
           </div>
         </div>
       </div>}
-      {nowOpen && current && <NowPlaying t={t} go={go} close={() => setNowOpen(false)} openMenu={setMenuTrack} />}
+      {nowOpen && current && <NowPlaying t={t} go={go} close={closeNow} openMenu={openMenu} />}
       {!profile && <AuthGate t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
       <Suspense fallback={null}><DeleteAccountGate lang={lang} /></Suspense>
-      {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={() => setMenuTrack(null)} />}
+      {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={closeMenu} onOpenLyrics={openLyrics} />}
+    </div>
+  );
+}
+
+function BanScreen({ t, reason }: { t: Strings; reason: string }) {
+  const ref = useFocusTrap<HTMLDivElement>();
+  return (
+    <div className="app notranslate" translate="no">
+      <div ref={ref} tabIndex={-1} className="ban-screen" role="alertdialog" aria-modal="true"
+        aria-label={t.bannedTitle}>
+        <Logo size={64} />
+        <h1>{t.bannedTitle}</h1>
+        <p>{t.bannedSupport}</p>
+        {reason && <p className="dim">{reason}</p>}
+        <a className="btn btn-primary ban-support" data-autofocus
+          href="mailto:djallelmouade06@gmail.com?subject=MJ%20Music%20ban%20appeal">
+          {t.contactSupport}<span dir="ltr">djallelmouade06@gmail.com</span></a>
+        <button type="button" className="btn btn-ghost" onClick={() => void signOut().then(() => location.reload())}>
+          {t.signOut}</button>
+      </div>
     </div>
   );
 }
@@ -510,7 +712,7 @@ function NotificationsView(ctx: Ctx) {
     return enrichArtwork(out.filter((tr) => !seen.has(tr.id) && seen.add(tr.id)).slice(0, 8));
   }, [], { key: 'notifications', freshMs: 120_000 });
   const play = usePlayer((s) => s.playTrack);
-  const empty = !ctx.announcement && !(followed.data?.length) && sync.state !== 'error';
+  const empty = !ctx.announcement && !(followed.data?.length) && !followed.loading && sync.state !== 'error';
   const [, setPermTick] = useState(0);
   const perm = notificationPermission();
   return <div className="page">
@@ -537,8 +739,8 @@ function NotificationsView(ctx: Ctx) {
             <span className="dim" dir="auto">{tr.artist}<VerifiedBadge track={tr} />{tr.year ? ` · ${tr.year}` : ''}</span></span>
           <Icon name="play" size={18} />
         </button>))}</div></section>}
-    {empty && <div className="empty-state"><Icon name="bell" size={40} />
-      <strong>{t.noNotifications}</strong><p className="dim">{t.noNotificationsSub}</p></div>}
+    {followed.loading && !followed.data && <StateView kind="loading" title={t.loading} compact />}
+    {empty && <StateView kind="empty" compact title={t.noNotifications} hint={t.noNotificationsSub} />}
   </div>;
 }
 // Display-size artwork: stored covers are 1000px, but rows/cards only
@@ -598,7 +800,7 @@ const TrackCard = memo(function TrackCard({ track, list }: { track: Track; list:
   </button>;
 });
 function Shelf({ tracks }: { tracks: Track[]; ctx: Ctx }) {
-  if (!tracks.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
+  if (!tracks.length) return <div className="shelf" aria-busy="true">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" aria-hidden="true" />)}</div>;
   return <div className="shelf">{tracks.map((tr) => <TrackCard key={tr.id} track={tr} list={tracks} />)}</div>;
 }
 // Track.explicit is becoming a tri-state ('explicit' | 'clean' | 'unknown');
@@ -653,8 +855,14 @@ function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?:
     {limit < tracks.length && <div ref={sentinel} className="rows-sentinel" aria-hidden="true" />}
   </div>;
 }
-function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
-  if (!albums.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
+function AlbumShelf({ albums, ctx, loading = true, err = false, onRetry }: {
+  albums: Album[]; ctx: Ctx; loading?: boolean; err?: boolean; onRetry?: () => void;
+}) {
+  if (!albums.length) return loading
+    ? <div className="shelf" aria-busy="true">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" aria-hidden="true" />)}</div>
+    : <StateView kind={err ? 'error' : 'empty'} compact
+        title={err ? ctx.t.genericError : ctx.t.noResults}
+        actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf">{albums.map((a) => (
     <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art" />
@@ -673,8 +881,14 @@ function DiscographyGrid({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
       <span className="card-sub">{[a.year, a.songCount ? `${a.songCount} ${ctx.t.tracks}` : ''].filter(Boolean).join(' · ') || a.artist}</span>
     </button>))}</div>;
 }
-function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
-  if (!artists.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
+function ArtistShelf({ artists, ctx, loading = true, err = false, onRetry }: {
+  artists: Artist[]; ctx: Ctx; loading?: boolean; err?: boolean; onRetry?: () => void;
+}) {
+  if (!artists.length) return loading
+    ? <div className="shelf" aria-busy="true">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" aria-hidden="true" />)}</div>
+    : <StateView kind={err ? 'error' : 'empty'} compact
+        title={err ? ctx.t.genericError : ctx.t.noResults}
+        actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf artist-shelf">{artists.map((a) => (
     <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
@@ -689,11 +903,15 @@ function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
 function ListenNow(ctx: Ctx) {
   const { t } = ctx;
   const country = ctx.profile?.country || 'global';
-  const chart = useLive(() => loadChart(country), [country], { key: `chart:${country}:20`, freshMs: 300_000 });
+  const [retryKey, setRetryKey] = useState(0);
+  const retry = () => setRetryKey((k) => k + 1);
+  const chart = useLive(() => loadChart(country), [country, retryKey],
+    { key: `chart:${country}:20`, freshMs: retryKey ? 0 : 300_000 });
   const made = useLive(() => madeForYou(), [], { key: 'home-made' });
   const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
   const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))).catch(async () =>
-    ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), [], { key: 'new-albums', freshMs: 1_800_000 });
+    ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)),
+    [retryKey], { key: 'new-albums', freshMs: retryKey ? 0 : 1_800_000 });
   const artists = useLive(async () => {
     const junk = /publishing|universal|\bobo\b|\binc\.?\b|records|entertainment/i;
     const fromChart = [...new Map((chart.data || []).map((tr) => [tr.artist.split(',')[0].trim().toLowerCase(), tr])).values()]
@@ -704,7 +922,7 @@ function ListenNow(ctx: Ctx) {
       ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist));
     const seen = new Set<string>();
     return enrichArtistArtwork(found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; }));
-  }, [chart.data], { key: `home-artists:${country}` });
+  }, [chart.data, retryKey], { key: `home-artists:${country}`, freshMs: retryKey ? 0 : undefined });
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
   const hour = new Date().getHours();
@@ -713,7 +931,10 @@ function ListenNow(ctx: Ctx) {
     <PageHeader ctx={ctx} title={homeLabel(t)} />
     {ctx.profile?.name && <p className="greeting">{greet}, {ctx.profile.name}</p>}
     <Section title={t.topPicks} t={t}>
-      {!hero && <div className="shelf"><div className="pick-card skeleton" aria-hidden="true" /></div>}
+      {!hero && (chart.loading
+        ? <div className="shelf" aria-busy="true"><div className="pick-card skeleton" aria-hidden="true" /></div>
+        : <StateView kind="error" compact title={t.genericError}
+            actionLabel={t.retry} onAction={retry} />)}
       {hero && <div className="shelf pick-shelf">{(chart.data || []).slice(0, 6).map((tr) => (
         <button key={tr.id} className="pick-card" onClick={() => play(tr, chart.data || [tr])}>
           <Cover src={tr.cover} alt={tr.title} className="pick-art" />
@@ -733,9 +954,16 @@ function ListenNow(ctx: Ctx) {
       onSeeAll={chart.data ? () => ctx.go({ name: 'shelf', title: t.topCharts, tracks: chart.data! }) : undefined}>
       {chart.data?.length
         ? <Rows tracks={chart.data.slice(0, 8)} ctx={ctx} numbered />
-        : <div className="rows">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>}</Section>
-    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
-    <Section title={t.popularArtists} t={t}><ArtistShelf artists={artists.data || []} ctx={ctx} /></Section>
+        : chart.loading
+          ? <div className="rows" aria-busy="true">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" aria-hidden="true" />)}</div>
+          : <StateView kind="error" compact title={t.genericError}
+              actionLabel={t.retry} onAction={retry} />}</Section>
+    <Section title={t.newReleases} t={t}>
+      <AlbumShelf albums={albums.data || []} ctx={ctx}
+        loading={albums.loading} err={albums.err} onRetry={retry} /></Section>
+    <Section title={t.popularArtists} t={t}>
+      <ArtistShelf artists={artists.data || []} ctx={ctx}
+        loading={artists.loading} err={artists.err} onRetry={retry} /></Section>
   </div>;
 }
 
@@ -746,11 +974,17 @@ const BROWSE_COUNTRIES = ['global', 'dz', 'fr', 'us', 'gb', 'in', 'eg', 'ma', 's
 function Browse(ctx: Ctx) {
   const { t } = ctx;
   const [country, setCountry] = useState(ctx.profile?.country || 'global');
-  const chart = useLive(() => loadChart(country), [country], { key: `chart:${country}:20`, freshMs: 300_000 });
-  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))), [], { key: 'new-albums', freshMs: 1_800_000 });
+  const [retryKey, setRetryKey] = useState(0);
+  const retry = () => setRetryKey((k) => k + 1);
+  const chart = useLive(() => loadChart(country), [country, retryKey],
+    { key: `chart:${country}:20`, freshMs: retryKey ? 0 : 300_000 });
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))),
+    [retryKey], { key: 'new-albums', freshMs: retryKey ? 0 : 1_800_000 });
   return <div className="page">
     <PageHeader ctx={ctx} title={newLabel(t)} />
-    <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
+    <Section title={t.newReleases} t={t}>
+      <AlbumShelf albums={albums.data || []} ctx={ctx}
+        loading={albums.loading} err={albums.err} onRetry={retry} /></Section>
     <Section title={t.genres} t={t}><div className="grid">
       {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{localizedTerm(g, ctx.lang)}</button>)}
     </div></Section>
@@ -760,7 +994,12 @@ function Browse(ctx: Ctx) {
     <Section title={t.topCharts} t={t}>
       <div className="chip-row">{BROWSE_COUNTRIES.map((c) => (
         <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}><CountryFlag code={c} className="flag-img flag-chip" />{countryName(c, ctx.lang)}</button>))}</div>
-      <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
+      {chart.data?.length
+        ? <Rows tracks={chart.data.slice(0, 10)} ctx={ctx} numbered />
+        : chart.loading
+          ? <StateView kind="loading" title={t.loading} compact />
+          : <StateView kind="error" compact title={t.genericError}
+              actionLabel={t.retry} onAction={retry} />}
     </Section>
   </div>;
 }
@@ -769,9 +1008,10 @@ function Browse(ctx: Ctx) {
 function RadioView(ctx: Ctx) {
   const { t } = ctx;
   const recent = useLive(async () => { const tr = (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track; return tr ? (await enrichArtwork([tr]))[0] : tr; }, [], { key: 'radio-recent' });
+  const [retryKey, setRetryKey] = useState(0);
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
     name: `${localizedTerm(g, ctx.lang)} ${t.radio}`, tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
-  }))), [], { key: `radio-stations:${ctx.lang}`, freshMs: 600_000 });
+  }))), [retryKey], { key: `radio-stations:${ctx.lang}`, freshMs: retryKey ? 0 : 600_000 });
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
   return <div className="page">
@@ -782,12 +1022,18 @@ function RadioView(ctx: Ctx) {
         <span className="hero-title">{recent.data.artist}</span>
         <span className="hero-sub">{recent.data.title}</span></span>
     </button>}
-    <Section title={t.stations} t={t}><div className="grid">
-      {(stations.data || []).map((s) => (
-        <button key={s.name} className="tile station-tile" onClick={() => play(s.tracks, 0, true)}>
-          {s.tracks[0] && <Cover src={s.tracks[0].cover} alt="" className="tile-art" />}{s.name}
-        </button>))}
-    </div></Section>
+    <Section title={t.stations} t={t}>
+      {stations.data?.some((s) => s.tracks.length) ? <div className="grid">
+        {stations.data.map((s) => (
+          <button key={s.name} className="tile station-tile" disabled={!s.tracks.length}
+            onClick={() => play(s.tracks, 0, true)}>
+            {s.tracks[0] && <Cover src={s.tracks[0].cover} alt="" className="tile-art" />}{s.name}
+          </button>))}
+      </div>
+      : stations.loading ? <StateView kind="loading" title={t.loading} compact />
+      : <StateView kind="error" compact title={t.genericError}
+          actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
+    </Section>
   </div>;
 }
 
@@ -822,14 +1068,50 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     : [];
   const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never, deb) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
-  const browseQ = useLive(() => loadChart(ctx.profile?.country || 'global'), [ctx.profile?.country], { key: `chart:${ctx.profile?.country || 'global'}:20`, freshMs: 300_000 });
+  const [browseRetry, setBrowseRetry] = useState(0);
+  const browseQ = useLive(() => loadChart(ctx.profile?.country || 'global'),
+    [ctx.profile?.country, browseRetry],
+    { key: `chart:${ctx.profile?.country || 'global'}:20`, freshMs: browseRetry ? 0 : 300_000 });
+  const desktopInput = useRef<HTMLInputElement>(null);
+  const [openingPlaylist, setOpeningPlaylist] = useState<string | null>(null);
+  /* Visible vs raw counts drive the state: a category/filter that hides
+     everything is an empty state with a way out, an all-empty result
+     with failed sources is an error with retry — never a blank page
+     and never "no results" for an artist-only match. */
+  const visibleSongs = res.data ? filt(res.data.official).length + filt(res.data.more).length : 0;
+  const rawTotal = res.data
+    ? res.data.official.length + res.data.more.length + res.data.artists.length
+      + res.data.albums.length + res.data.playlists.length + (res.data.topResult ? 1 : 0)
+    : 0;
+  const visible = !res.data ? 0
+    : cat === 'songs' ? visibleSongs
+    : cat === 'artists' ? res.data.artists.length
+    : cat === 'albums' ? res.data.albums.length
+    : cat === 'playlists' ? res.data.playlists.length
+    : visibleSongs + res.data.artists.length + res.data.albums.length
+      + res.data.playlists.length + (res.data.topResult ? 1 : 0);
+  const outcome = searchOutcome(visible, rawTotal, failedSources.length);
+  const typing = q.trim() !== deb;
+  const busy = typing || (!!deb && res.loading);
+  const clearFilters = () => { setGenre(''); setExplicit('all'); setSort('relevance'); setCat('all'); };
   return <div className="page">
     <PageHeader ctx={ctx} title={t.search} />
     {/* desktop only — on iPhone the morphing glass field in the dock is the input */}
     <div className="searchbox big search-top"><Icon name="search" size={18} />
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} aria-label={t.search} />
-      {q && <button className="icon-btn small" onClick={() => setQ('')} aria-label={t.clearSearch}><Icon name="x" size={16} /></button>}
+      <input ref={desktopInput} value={q} type="search" enterKeyHint="search"
+        onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} aria-label={t.search}
+        onKeyDown={(e) => { if (e.key === 'Enter') setDeb(q.trim()); }} />
+      {q && <button type="button" className="icon-btn small" aria-label={t.clearSearch}
+        onClick={() => { setQ(''); desktopInput.current?.focus(); }}><Icon name="x" size={16} /></button>}
     </div>
+    <p className="sr-only" role="status" aria-live="polite">
+      {busy && deb ? t.searching
+        : deb && res.data ? (outcome === 'results' ? `${visible} ${t.tracks}` : t.noResults)
+        : ''}
+    </p>
+    {busy && deb && res.data && (
+      <p className="search-busy" role="status" aria-busy="true">
+        <Spinner size={16} />{t.searching}</p>)}
     {!deb && <>
       {recent.length > 0 && <Section title={t.recentSearches} t={t}>
         <div className="chip-row">
@@ -842,10 +1124,18 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       </Section>}
       <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
         <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{localizedTerm(g, ctx.lang)}</button>))}</div>
-      <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}><Rows tracks={(browseQ.data || []).slice(0, 10)} ctx={ctx} numbered /></Section>
+      <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}>
+        {browseQ.data?.length
+          ? <Rows tracks={browseQ.data.slice(0, 10)} ctx={ctx} numbered />
+          : browseQ.loading
+            ? <StateView kind="loading" title={t.loading} compact />
+            : <StateView kind="error" title={t.searchError} compact
+                actionLabel={t.retry} onAction={() => setBrowseRetry((k) => k + 1)} />}
+      </Section>
     </>}
-    {sugg.length > 0 && <div className="sugg-list" role="listbox" aria-label={t.search}>
-      {sugg.map((x) => <button key={x} className="sugg-row" onClick={() => { setQ(x.split(' — ')[0]); setSugg([]); }}>
+    {sugg.length > 0 && <div className="sugg-list" aria-label={t.search}
+      onKeyDown={(e) => { if (e.key === 'Escape') setSugg([]); }}>
+      {sugg.map((x) => <button type="button" key={x} className="sugg-row" onClick={() => { setQ(x.split(' — ')[0]); setSugg([]); }}>
         <Icon name="search" size={16} /><span>{x}</span></button>)}
     </div>}
     {deb && res.data && <>
@@ -876,51 +1166,49 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       <button aria-pressed={sort==='newest'} className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>{t.newest}</button>
     </div>}
       {explicit==='clean' && <p className="filter-note">{t.cleanNote}</p>}
-      {failedSources.length > 0 && !res.data.official.length && !res.data.more.length && !res.data.artists.length && !res.data.albums.length && !res.data.playlists.length && (
+      {failedSources.length > 0 && outcome === 'results' && (
         <p className="partial-banner" role="status">
           {t.partialResults}
-          <button type="button" className="partial-retry" onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
+          <button type="button" className="partial-retry" disabled={res.loading}
+            onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
         </p>)}
     {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{t.didYouMean}: <button className="link-btn" onClick={() => setQ(res.data!.correctedQuery!)}>{res.data.correctedQuery}</button></p>}
     {(cat==='all'||cat==='songs') && filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
       {cat==='all' && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {(cat==='all'||cat==='albums') && res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
-      {(cat==='all'||cat==='songs') && res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
+      {(cat==='all'||cat==='songs') && filt(res.data.more).length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
       {(cat==='all'||cat==='playlists') && res.data.playlists.length > 0 && <Section title={t.playlists} t={t}>
         <div className="shelf">{res.data.playlists.map((pl) => (
-          <button key={pl.id} className="card" onClick={() => void getPlaylistTracks(pl.id)
-            .then((tracks) => tracks.length && ctx.go({ name: 'shelf', title: pl.name, tracks })).catch(() => {})}>
+          <button key={pl.id} className="card" disabled={openingPlaylist === pl.id}
+            aria-busy={openingPlaylist === pl.id}
+            onClick={() => {
+              setOpeningPlaylist(pl.id);
+              void getPlaylistTracks(pl.id)
+                .then((tracks) => {
+                  if (tracks.length) ctx.go({ name: 'shelf', title: pl.name, tracks });
+                  else showToast(t.noResults);
+                })
+                .catch(() => showToast(t.error))
+                .finally(() => setOpeningPlaylist(null));
+            }}>
             <Cover src={pl.cover} alt={pl.name} className="card-art" />
             <span className="card-title">{pl.name}</span>
-            <span className="card-sub">{pl.songCount ? `${pl.songCount} ${t.tracks}` : t.playlists}</span>
+            <span className="card-sub">{openingPlaylist === pl.id ? t.loading
+              : pl.songCount ? `${pl.songCount} ${t.tracks}` : t.playlists}</span>
           </button>))}</div></Section>}
-      {!res.data.official.length && !res.data.more.length && !res.data.albums.length && (
-        failedSources.length >= 4 ? (
-          <div className="empty-state" role="alert">
-            <LottieView kind="empty" size={140} />
-            <h2>{t.searchError}</h2>
-            <button type="button" className="btn btn-primary" onClick={() => setRetryKey((k) => k + 1)}>
-              {t.retry}</button>
-          </div>
-        ) : (
-          <div className="empty-state">
-            <LottieView kind="empty" size={168} label={t.noResults} />
-            <h2>{t.noResults}</h2>
-            <p>{t.noResultsHint}</p>
-          </div>))}
+      {outcome === 'error' && (
+        <StateView kind="error" title={t.searchError}
+          actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />)}
+      {outcome === 'empty' && (
+        <StateView kind="empty" title={t.noResults} hint={t.noResultsHint}
+          actionLabel={rawTotal > 0 ? t.clearAll : undefined}
+          onAction={rawTotal > 0 ? clearFilters : undefined} />)}
     </>}
     {deb && res.err && !res.data && (
-      <div className="empty-state" role="alert">
-        <LottieView kind="empty" size={140} />
-        <h2>{t.searchError}</h2>
-        <button type="button" className="btn btn-primary" onClick={() => setRetryKey((k) => k + 1)}>
-          {t.retry}</button>
-      </div>)}
+      <StateView kind="error" title={t.searchError}
+        actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />)}
     {deb && !res.data && !res.err && (
-      <div aria-busy="true">
-        <div className="searching-row" role="status"><LottieView kind="music" size={72} label={t.searching} /><span>{t.searching}</span></div>
-        <div className="rows" aria-hidden="true">{[1,2,3,4,5].map((i) => <div key={i} className="row skeleton" />)}</div>
-      </div>)}
+      <StateView kind="loading" title={t.searching} />)}
   </div>;
 }
 
@@ -939,7 +1227,6 @@ function Library(ctx: Ctx) {
   }, [refresh], { key: 'library-playlists' });
   const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
   const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
   const items = [
     { icon: 'heart', label: t.favorites, go: () => ctx.go({ name: 'favorites' }) },
     { icon: 'download', label: t.downloads, go: () => ctx.go({ name: 'downloads' }) },
@@ -975,6 +1262,9 @@ function Library(ctx: Ctx) {
             <span className="card-sub">{p.tracks.length} {t.tracks}</span>
           </button>))}
       </div>
+      {playlists.loading && !playlists.data && <StateView kind="loading" title={t.loading} compact />}
+      {playlists.err && !playlists.data && <StateView kind="error" title={t.genericError} compact
+        actionLabel={t.retry} onAction={() => setRefresh((r) => r + 1)} />}
     </Section>
     {recent.data && recent.data.length > 0 && <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>}
     <Suspense fallback={null}><CollabSection lang={ctx.lang} /></Suspense>
@@ -982,22 +1272,101 @@ function Library(ctx: Ctx) {
       <LegalLinks t={t} go={(doc) => ctx.go({ name: 'legal', doc })} />
       <p className="credits-note">{t.creditsNote}</p>
     </footer>
-    {creating && <div className="sheet-backdrop" onClick={() => setCreating(false)}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={t.newPlaylist}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === 'Escape') setCreating(false); }}>
-        <h3>{t.newPlaylist}</h3>
-        <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus />
-        <button className="btn btn-primary" disabled={!name.trim()} onClick={async () => {
-          const { playlist, created } = await createPlaylist(name.trim());
-          scheduleLibrarySync();
-          setCreating(false); setName(''); setRefresh((r) => r + 1);
-          showToast(fillName(created ? t.playlistCreated : t.playlistExists, playlist.name));
-          if (!created && playlist.id != null) ctx.go({ name: 'playlist', id: playlist.id });
-        }}>{t.create}</button>
-        <button className="btn" onClick={() => setCreating(false)}>{t.cancel}</button>
-      </div></div>}
+    {creating && <CreatePlaylistSheet t={t} onClose={() => setCreating(false)}
+      onCreate={async (name) => {
+        const { playlist, created } = await createPlaylist(name);
+        scheduleLibrarySync();
+        setRefresh((r) => r + 1);
+        showToast(fillName(created ? t.playlistCreated : t.playlistExists, playlist.name));
+        if (!created && playlist.id != null) {
+          setCreating(false);
+          ctx.go({ name: 'playlist', id: playlist.id });
+          return true; // navigated: sheet entry was replaced by go()
+        }
+        return false;
+      }} />}
   </div>;
+}
+
+/** Create-playlist sheet: focus trap + return, Escape/backdrop/Android
+ *  back close, busy state while creating, error stays in the sheet. */
+function CreatePlaylistSheet({ t, onClose, onCreate }: {
+  t: Strings; onClose: () => void; onCreate: (name: string) => Promise<boolean>;
+}) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const close = useBackOverlay(true, onClose);
+  const ref = useFocusTrap<HTMLFormElement>(() => { if (!busy) close(); });
+  return <div className="sheet-backdrop" onClick={() => { if (!busy) close(); }}>
+    <form ref={ref} tabIndex={-1} className="sheet" role="dialog" aria-modal="true"
+      aria-label={t.newPlaylist} aria-busy={busy}
+      onClick={(e) => e.stopPropagation()}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy || !name.trim()) return;
+        setBusy(true); setErr('');
+        try {
+          const navigated = await onCreate(name.trim());
+          if (!navigated) close();
+        } catch { setErr(t.genericError); setBusy(false); }
+      }}>
+      <h3>{t.newPlaylist}</h3>
+      <input className="text-input" value={name} disabled={busy}
+        onChange={(e) => setName(e.target.value)} placeholder={t.name}
+        aria-label={t.playlistName} autoFocus />
+      {err && <p className="sheet-error" role="alert">{err}</p>}
+      <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
+        {busy ? <Spinner size={18} /> : null}{t.create}</button>
+      <button type="button" className="btn" disabled={busy} onClick={close}>{t.cancel}</button>
+    </form></div>;
+}
+
+/** Edit-cover sheet: same dialog contract, upload/apply busy + error. */
+function EditCoverSheet({ t, playlist, onClose, onApply }: {
+  t: Strings; playlist: Playlist; onClose: () => void;
+  onApply: (cover: string | undefined, source?: 'custom' | 'track') => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const close = useBackOverlay(true, onClose);
+  const ref = useFocusTrap<HTMLDivElement>(() => { if (!busy) close(); });
+  const apply = async (cover: string | undefined, source?: 'custom' | 'track') => {
+    if (busy) return;
+    setBusy(true); setErr('');
+    try { await onApply(cover, source); close(); }
+    catch { setErr(t.genericError); setBusy(false); }
+  };
+  return <div className="sheet-backdrop" onClick={() => { if (!busy) close(); }}>
+    <div ref={ref} tabIndex={-1} className="sheet" role="dialog" aria-modal="true"
+      aria-label={t.editCover} aria-busy={busy}
+      onClick={(e) => e.stopPropagation()}>
+      <h3>{t.editCover}</h3>
+      <label className="btn btn-primary file-btn" aria-disabled={busy}>
+        {busy ? <Spinner size={18} /> : null}{t.uploadCover}
+        <input type="file" accept="image/*" hidden disabled={busy} onChange={async (e) => {
+          const f = e.target.files?.[0]; e.target.value = '';
+          if (!f) return;
+          try { await apply(await fileToCoverDataUrl(f), 'custom'); }
+          catch { setErr(t.genericError); }
+        }} /></label>
+      {playlistCoverArtworks(playlist).length > 0 && <>
+        <p className="menu-label">{t.chooseFromSongs}</p>
+        <div className="cover-choices">
+          {[...new Set(playlist.tracks.map((tr) => tr.cover).filter(Boolean))].slice(0, 12).map((src) => (
+            <button key={src} type="button" disabled={busy}
+              aria-label={t.chooseFromSongs} aria-pressed={playlist.cover === src}
+              className={playlist.cover === src ? 'cover-choice selected' : 'cover-choice'}
+              onClick={() => void apply(src, 'track')}>
+              <Cover src={src} alt="" className="cover-choice-art" />
+              {playlist.cover === src && <span className="cover-choice-check"><Icon name="check" size={16} /></span>}
+            </button>))}
+        </div></>}
+      {err && <p className="sheet-error" role="alert">{err}</p>}
+      <button type="button" className="btn" disabled={busy} onClick={() => void apply(undefined)}>
+        {t.autoCover}</button>
+      <button type="button" className="btn" disabled={busy} onClick={close}>{t.cancel}</button>
+    </div></div>;
 }
 
 /* ---------- TuneMyMusic destination flow ---------- */
@@ -1072,9 +1441,11 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
 
 function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
   const { t } = ctx;
+  const [retryKey, setRetryKey] = useState(0);
   const data = useLive(async () => enrichArtwork(ctx.kind === 'favorites'
     ? (await db.favorites.orderBy('at').reverse().toArray()).map((r) => r.track)
-    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track)), [ctx.kind], { key: `collection:${ctx.kind}` });
+    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track)),
+    [ctx.kind, retryKey], { key: `collection:${ctx.kind}` });
   const play = usePlayer((s) => s.playTracks);
   const tracks = data.data || [];
   const [tmm, setTmm] = useState<string | null>(null);
@@ -1114,19 +1485,27 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
     {tmm && (tmm.startsWith('http')
       ? <TuneMyMusicPanel {...ctx} url={tmm} name={t.favorites} tracks={tracks} />
       : <p className="import-result" role="status">{tmm}</p>)}
-    {tracks.length ? <Rows tracks={tracks} ctx={ctx} /> : <p className="empty">{ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>}
+    {tracks.length ? <Rows tracks={tracks} ctx={ctx} />
+      : data.loading ? <StateView kind="loading" title={t.loading} compact />
+      : data.err ? <StateView kind="error" title={t.genericError} compact
+          actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />
+      : <StateView kind="empty" compact
+          title={ctx.kind === 'favorites' ? t.favorites : t.history}
+          hint={ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist} />}
   </div>;
 }
 /** Downscale an uploaded cover to a 600px JPEG data URL so it can
     live in IndexedDB and sync with the library JSON. */
 async function fileToCoverDataUrl(file: File): Promise<string> {
   const bmp = await createImageBitmap(file);
-  const size = Math.min(600, Math.max(bmp.width, bmp.height));
-  const scale = size / Math.max(bmp.width, bmp.height);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.85);
+  try {
+    const size = Math.min(600, Math.max(bmp.width, bmp.height));
+    const scale = size / Math.max(bmp.width, bmp.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  } finally { bmp.close(); }
 }
 function PlaylistView(ctx: Ctx & { id: number }) {
   const { t } = ctx;
@@ -1134,17 +1513,34 @@ function PlaylistView(ctx: Ctx & { id: number }) {
   const [tmm, setTmm] = useState<string | null>(null);
   const [tmmBusy, setTmmBusy] = useState(false);
   const [editingCover, setEditingCover] = useState(false);
-  useEffect(() => { void cleanupPlaylists().then(() => db.playlists.get(ctx.id))
-    .then(async (p) => setPl(p ? { ...p, tracks: await enrichArtwork(p.tracks) } : null)); }, [ctx.id]);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
+  const [retryKey, setRetryKey] = useState(0);
+  useEffect(() => {
+    let on = true; setLoadState('loading');
+    void cleanupPlaylists().then(() => db.playlists.get(ctx.id))
+      .then(async (p) => {
+        if (!on) return;
+        if (!p) { setPl(null); setLoadState('missing'); return; }
+        setPl({ ...p, tracks: await enrichArtwork(p.tracks) });
+        setLoadState('ready');
+      })
+      .catch(() => { if (on) setLoadState('error'); });
+    return () => { on = false; };
+  }, [ctx.id, retryKey]);
   const applyCover = async (cover: string | undefined, source?: 'custom' | 'track') => {
     if (!pl?.id) return;
     const next = await setPlaylistCover(pl.id, cover, source);
     if (next) setPl({ ...next, tracks: pl.tracks });
-    scheduleLibrarySync(); setEditingCover(false);
+    scheduleLibrarySync();
     showToast(t.coverUpdated, cover);
   };
   const play = usePlayer((s) => s.playTracks);
-  if (!pl) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  if (!pl) return <div className="page">
+    {loadState === 'loading' && <StateView kind="loading" title={t.loading} />}
+    {loadState === 'missing' && <StateView kind="empty" title={t.noResults} hint={t.emptyPl} />}
+    {loadState === 'error' && <StateView kind="error" title={t.genericError}
+      actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
+  </div>;
   const move = async (i: number, d: number) => {
     const tracks = [...pl.tracks]; const j = i + d;
     if (j < 0 || j >= tracks.length) return;
@@ -1158,31 +1554,8 @@ function PlaylistView(ctx: Ctx & { id: number }) {
         <PlaylistCover playlist={pl} className="detail-art" />
         <span className="playlist-cover-edit"><Icon name="plus" size={15} />{t.editCover}</span>
       </button>
-      {editingCover && <div className="sheet-backdrop" onClick={() => setEditingCover(false)}>
-        <div className="sheet" role="dialog" aria-modal="true" aria-label={t.editCover}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => { if (e.key === 'Escape') setEditingCover(false); }}>
-          <h3>{t.editCover}</h3>
-          <label className="btn btn-primary file-btn">{t.uploadCover}
-            <input type="file" accept="image/*" hidden onChange={async (e) => {
-              const f = e.target.files?.[0]; if (!f) return;
-              try { await applyCover(await fileToCoverDataUrl(f), 'custom'); } catch { /* bad image */ }
-            }} /></label>
-          {playlistCoverArtworks(pl).length > 0 && <>
-            <p className="menu-label">{t.chooseFromSongs}</p>
-            <div className="cover-choices">
-              {[...new Set(pl.tracks.map((tr) => tr.cover).filter(Boolean))].slice(0, 12).map((src) => (
-                <button key={src} type="button" aria-label={t.chooseFromSongs}
-                  className={pl.cover === src ? 'cover-choice selected' : 'cover-choice'}
-                  onClick={() => void applyCover(src, 'track')}>
-                  <Cover src={src} alt="" className="cover-choice-art" />
-                  {pl.cover === src && <span className="cover-choice-check"><Icon name="check" size={16} /></span>}
-                </button>))}
-            </div></>}
-          <button type="button" className="btn" onClick={() => void applyCover(undefined)}>
-            {t.autoCover}</button>
-          <button type="button" className="btn" onClick={() => setEditingCover(false)}>{t.cancel}</button>
-        </div></div>}
+      {editingCover && <EditCoverSheet t={t} playlist={pl}
+        onClose={() => setEditingCover(false)} onApply={applyCover} />}
       <div className="detail-meta"><h1 className="detail-title">{decode(pl.name)}</h1>
         <p className="detail-sub">{pl.tracks.length} {t.tracks}</p>
         <div className="play-row">
@@ -1226,18 +1599,26 @@ function PlaylistView(ctx: Ctx & { id: number }) {
             <Icon name="trash" size={16} /></button>
         </span>
       </div>))}</div>
+    {!pl.tracks.length && <StateView kind="empty" compact title={decode(pl.name)} hint={t.emptyPl} />}
   </div>;
 }
 function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
-  const data = useLive(() => getArtist(ctx.id), [ctx.id], { key: `artist:${ctx.id}`, freshMs: 600_000 });
+  const [retryKey, setRetryKey] = useState(0);
+  const data = useLive(() => getArtist(ctx.id), [ctx.id, retryKey],
+    { key: `artist:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const [showAllTop, setShowAllTop] = useState(false);
   const [starred, setStarred] = useState(() => {
     try { return (JSON.parse(localStorage.getItem('mj-fav-artists') || '[]') as string[]).includes(ctx.id); }
     catch { return false; }
   });
-  if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  if (!data.data) return <div className="page">
+    {data.err
+      ? <StateView kind="error" title={t.genericError}
+          actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />
+      : <StateView kind="loading" title={t.loading} />}
+  </div>;
   const { artist, topSongs, topAlbums, singles, similar } = data.data;
   const latest = artist.latest || [...topAlbums, ...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0))[0];
   const toggleStar = () => {
@@ -1293,9 +1674,16 @@ function ArtistView(ctx: Ctx & { id: string }) {
 }
 function AlbumView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
-  const data = useLive(() => getAlbum(ctx.id), [ctx.id], { key: `album:${ctx.id}`, freshMs: 600_000 });
+  const [retryKey, setRetryKey] = useState(0);
+  const data = useLive(() => getAlbum(ctx.id), [ctx.id, retryKey],
+    { key: `album:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
-  if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
+  if (!data.data) return <div className="page">
+    {data.err
+      ? <StateView kind="error" title={t.genericError}
+          actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />
+      : <StateView kind="loading" title={t.loading} />}
+  </div>;
   const { album, songs, tracklist } = data.data;
   return <div className="page">
     <div className="detail-head">
@@ -1319,7 +1707,7 @@ function AlbumView(ctx: Ctx & { id: string }) {
               <span className="row-sub">{album.artist} · {t.error}</span></span>
             <span className="row-end">{fmtTime(tr.duration)}</span>
           </div>))}</div>
-        : <div className="empty-state"><strong>{t.noResults}</strong><span>{t.noResultsHint}</span></div>}
+        : <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint} />}
   </div>;
 }
 function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
@@ -1365,9 +1753,13 @@ function LocalView(ctx: Ctx) {
   const [total, setTotal] = useState(0);
   const play = usePlayer((s) => s.playTracks);
   const setRepeat = usePlayer((s) => s.setRepeat);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const load = useCallback(async () => {
-    setTracks(await listLocalTracks());
-    setTotal(await localFilesSize().catch(() => 0));
+    try {
+      setTracks(await listLocalTracks());
+      setTotal(await localFilesSize().catch(() => 0));
+      setLoadState('ready');
+    } catch { setLoadState('error'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -1411,9 +1803,12 @@ function LocalView(ctx: Ctx) {
             <Icon name="dots" size={16} /></button>
         </span>
       </div>))}</div>
-    {!tracks.length && <div className="empty-state">
-      <LottieView kind="empty" size={148} label={t.localFiles} />
-      <h2>{t.localFiles}</h2><p className="detail-sub">{t.localEmpty}</p></div>}
+    {!tracks.length && (loadState === 'loading'
+      ? <StateView kind="loading" title={t.loading} compact />
+      : loadState === 'error'
+        ? <StateView kind="error" title={t.genericError} compact
+            actionLabel={t.retry} onAction={() => void load()} />
+        : <StateView kind="empty" title={t.localFiles} hint={t.localEmpty} />)}
   </div>;
 }
 
@@ -1421,7 +1816,14 @@ function DownloadsView(ctx: Ctx) {
   const { t } = ctx;
   const quality = usePlayer((s) => s.quality);
   const [bulk, setBulk] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const downloadLibrary = async () => {
+    if (bulkBusy) return;
+    setBulkBusy(true);
+    try { await downloadLibraryInner(); } finally { setBulkBusy(false); }
+  };
+  const downloadLibraryInner = async () => {
     const [pls, favs, done] = await Promise.all([db.playlists.toArray(), db.favorites.toArray(), listDownloads().catch(() => [])]);
     const have = new Set(done.map((d) => d.track.id));
     const all = new Map<string, Track>();
@@ -1438,11 +1840,15 @@ function DownloadsView(ctx: Ctx) {
   };
   const [rows, setRows] = useState<{ track: Track; size: number }[]>([]);
   const [total, setTotal] = useState(0);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const load = useCallback(async () => {
-    const list = await listDownloads().catch(() => []);
-    const art = await enrichArtwork(list.map((d: { track: Track }) => d.track));
-    setRows(list.map((d: { track: Track; size: number }, i: number) => ({ track: art[i] || d.track, size: d.size })));
-    setTotal(await downloadsSize().catch(() => 0));
+    try {
+      const list = await listDownloads();
+      const art = await enrichArtwork(list.map((d: { track: Track }) => d.track));
+      setRows(list.map((d: { track: Track; size: number }, i: number) => ({ track: art[i] || d.track, size: d.size })));
+      setTotal(await downloadsSize().catch(() => 0));
+      setLoadState('ready');
+    } catch { setLoadState('error'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   const play = usePlayer((s) => s.playTracks);
@@ -1450,8 +1856,10 @@ function DownloadsView(ctx: Ctx) {
   return <div className="page">
     <h1 className="large-title">{t.downloads}</h1>
     <p className="detail-sub">{rows.length} {t.tracks} · {(total / 1048576).toFixed(1)} MB</p>
-    <div className="play-row"><button type="button" className="btn" disabled={!!bulk && bulk.includes('/')}
-      onClick={() => void downloadLibrary()}><Icon name="download" size={16} />
+    <div className="play-row"><button type="button" className="btn" disabled={bulkBusy}
+      aria-busy={bulkBusy}
+      onClick={() => void downloadLibrary()}>
+      {bulkBusy ? <Spinner size={16} /> : <Icon name="download" size={16} />}
       {t.downloadLibraryOffline}</button></div>
     {bulk && <p className="import-result" role="status">{bulk}</p>}
     {tracks.length > 0 && <div className="play-row">
@@ -1467,12 +1875,24 @@ function DownloadsView(ctx: Ctx) {
           <span className="row-main"><span className="row-title">{tr.title}</span>
             <span className="row-sub">{tr.artist} · {(size / 1048576).toFixed(1)} MB</span></span>
         </button>
-        <span className="row-end"><button className="icon-btn small" aria-label={t.delete}
-          onClick={async (e) => { e.stopPropagation(); await deleteDownload(tr.id); void load(); }}>
-          <Icon name="trash" size={16} /></button></span>
+        <span className="row-end"><button type="button" className="icon-btn small"
+          aria-label={`${t.delete}: ${tr.title}`} disabled={deletingId === tr.id}
+          aria-busy={deletingId === tr.id}
+          onClick={async (e) => {
+            e.stopPropagation();
+            setDeletingId(tr.id);
+            try { await deleteDownload(tr.id); await load(); }
+            catch { showToast(t.error); }
+            finally { setDeletingId(null); }
+          }}>
+          {deletingId === tr.id ? <Spinner size={16} /> : <Icon name="trash" size={16} />}</button></span>
       </div>))}</div>
-    {!rows.length && <div className="empty-state">
-      <LottieView kind="empty" size={148} label={t.downloads} /><h2>{t.downloads}</h2></div>}
+    {!rows.length && (loadState === 'loading'
+      ? <StateView kind="loading" title={t.loading} compact />
+      : loadState === 'error'
+        ? <StateView kind="error" title={t.genericError} compact
+            actionLabel={t.retry} onAction={() => void load()} />
+        : <StateView kind="empty" title={t.downloads} hint={t.emptyPl} />)}
   </div>;
 }
 
@@ -1579,13 +1999,15 @@ function SettingsNavRow({ to, icon, tone, label, value, onOpen }: {
     <Icon name="chevR" size={16} className="rtl-flip settings-nav-chev" />
   </button>;
 }
-type SettingsScreen = 'main' | 'account' | 'profile' | 'appearance'
-  | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about';
-
-function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (v: Lang) => void; onExit: () => void }) {
+function SettingsView(ctx: Ctx & {
+  theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (v: Lang) => void;
+  screen: SettingsScreen; onOpenScreen: (s: SettingsScreen) => void; onExit: () => void;
+}) {
   const { t } = ctx;
-  const [screen, setScreen] = useState<SettingsScreen>('main');
-  const open = (next: SettingsScreen) => { setScreen(next); window.scrollTo(0, 0); };
+  const screen = ctx.screen;
+  const open = ctx.onOpenScreen;
+  const [settingsQ, setSettingsQ] = useState('');
+  const settingsInput = useRef<HTMLInputElement>(null);
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
   const eqCustom = usePlayer((s) => s.eqCustom); const setEqBand = usePlayer((s) => s.setEqBand);
@@ -1596,15 +2018,24 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
   });
   const [backupMsg, setBackupMsg] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   useEffect(() => { void fetchMyProfile().then((p) => setIsAdmin(p?.role === 'admin')).catch(() => {}); }, []);
   const exportBackup = async () => {
-    const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
-      playlists: await db.playlists.toArray(), favorites: await db.favorites.toArray(),
-      history: await db.history.toArray() };
-    downloadText('mj-music-backup.json', JSON.stringify(data));
+    if (backupBusy) return;
+    setBackupBusy(true); setBackupMsg('');
+    try {
+      const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
+        playlists: await db.playlists.toArray(), favorites: await db.favorites.toArray(),
+        history: await db.history.toArray() };
+      downloadText('mj-music-backup.json', JSON.stringify(data));
+    } catch { setBackupMsg(t.genericError); }
+    setBackupBusy(false);
   };
   const importBackup = async (f: File) => {
+    if (backupBusy) return;
+    setBackupBusy(true); setBackupMsg('');
     try {
       const data = JSON.parse(await f.text());
       if (data?.app !== 'mj-music' || data?.kind !== 'backup') throw new Error('bad');
@@ -1616,6 +2047,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       scheduleLibrarySync();
       setBackupMsg(t.backupDone);
     } catch { setBackupMsg(t.backupBad); }
+    setBackupBusy(false);
   };
   const [size, setSize] = useState(0);
   useEffect(() => { void Promise.all([downloadsSize().catch(() => 0), localFilesSize().catch(() => 0)])
@@ -1632,6 +2064,44 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     playback: t.playbackSection, lyrics: t.lyrics, downloads: t.downloads,
     library: t.librarySection, about: t.aboutSection,
   };
+  /* Discoverability: every setting is findable by its localized label
+     (plus a few English synonyms) without opening each sub-screen. */
+  const searchIndex: { screen: Exclude<SettingsScreen, 'main'>; label: string; icon: string;
+    tone: 'red' | 'black' | 'gray'; keywords: string[] }[] = [
+    { screen: 'account', label: t.account, icon: 'user', tone: 'red',
+      keywords: [t.signIn, t.signOut, t.deleteAccount, t.changePhoto, t.uploadToAccount, t.pullLibraryLabel, 'account sync'] },
+    ...(isAdmin ? [{ screen: 'account' as const, label: t.adminLabel, icon: 'gear',
+      tone: 'red' as const, keywords: [t.users, t.announcement, 'admin'] }] : []),
+    { screen: 'profile', label: t.profileSection, icon: 'flag', tone: 'black',
+      keywords: [t.yourName, t.country, 'profile name country'] },
+    { screen: 'appearance', label: t.theme, icon: 'sun', tone: 'gray',
+      keywords: [t.appearanceSection, t.light, t.dark, 'dark mode theme appearance'] },
+    { screen: 'appearance', label: t.language, icon: 'globe', tone: 'gray',
+      keywords: [t.appearanceSection, ...LANGUAGES.map((l) => l.native), 'language'] },
+    { screen: 'playback', label: t.quality, icon: 'sliders', tone: 'red',
+      keywords: [t.playbackSection, '320kbps audio quality'] },
+    { screen: 'playback', label: t.equalizer, icon: 'sliders', tone: 'red',
+      keywords: [t.playbackSection, t.eqBands, 'equalizer eq bass'] },
+    { screen: 'lyrics', label: t.lyricsSize, icon: 'lyrics', tone: 'black',
+      keywords: [t.lyrics, 'lyrics size'] },
+    { screen: 'lyrics', label: t.lyricsSync, icon: 'lyrics', tone: 'black',
+      keywords: [t.lyrics, 'lyrics sync offset timing'] },
+    { screen: 'downloads', label: t.downloads, icon: 'download', tone: 'gray',
+      keywords: [t.storage, t.clear, 'offline storage'] },
+    { screen: 'library', label: t.backup, icon: 'backup', tone: 'black',
+      keywords: [t.librarySection, t.backupExport, t.backupImport, 'backup restore export'] },
+    { screen: 'library', label: t.importLib, icon: 'import', tone: 'red',
+      keywords: [t.librarySection, 'import transfer'] },
+    { screen: 'about', label: t.notifications, icon: 'bell', tone: 'gray',
+      keywords: [t.aboutSection, t.enableNotifications, 'notifications'] },
+    { screen: 'about', label: t.installApp, icon: 'download', tone: 'gray',
+      keywords: [t.aboutSection, 'install app'] },
+    { screen: 'about', label: t.terms, icon: 'info', tone: 'gray', keywords: [t.aboutSection, t.legal] },
+    { screen: 'about', label: t.privacy, icon: 'info', tone: 'gray', keywords: [t.aboutSection, t.legal] },
+  ];
+  const settingsResults = settingsQ.trim()
+    ? searchIndex.filter((x) => matchesQuery(settingsQ, [x.label, titles[x.screen], ...x.keywords]))
+    : [];
   const identity = (
     <button type="button" className="settings-identity" onClick={() => open('profile')}>
       <span className="settings-avatar" aria-hidden="true">
@@ -1650,6 +2120,36 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <Icon name="back" size={18} className="rtl-flip" />{t.back}
     </button>
     <h1 className="large-title settings-main-title">{t.settings}</h1>
+    <div className="searchbox settings-searchbox">
+      <Icon name="search" size={18} />
+      <input id="settings-search" ref={settingsInput} value={settingsQ} type="search"
+        enterKeyHint="search" placeholder={`${t.search} ${t.settings}`}
+        aria-label={`${t.search} ${t.settings}`}
+        onChange={(e) => setSettingsQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && settingsResults[0]) open(settingsResults[0].screen);
+          if (e.key === 'Escape') setSettingsQ('');
+        }} />
+      {settingsQ
+        ? <button type="button" className="icon-btn small" aria-label={t.clearSearch}
+            onClick={() => { setSettingsQ(''); settingsInput.current?.focus(); }}>
+            <Icon name="x" size={16} /></button>
+        : <kbd className="settings-kbd" aria-hidden="true">/</kbd>}
+    </div>
+    {settingsQ.trim() ? (
+      settingsResults.length ? (
+        <div className="settings-group settings-nav-group"
+          aria-label={`${t.search} ${t.settings}`}>
+          {settingsResults.map((x, i) => (
+            <SettingsNavRow key={`${x.screen}-${x.label}-${i}`} onOpen={open} to={x.screen}
+              icon={x.icon} tone={x.tone} label={x.label} value={titles[x.screen]} />
+          ))}
+        </div>
+      ) : (
+        <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint}
+          actionLabel={t.clearAll} onAction={() => setSettingsQ('')} />
+      )
+    ) : <>
     {identity}
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
@@ -1671,6 +2171,18 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="3.1.0" />
     </div>
+    <div className="settings-group settings-shortcuts" aria-label={t.settings}>
+      {([
+        [t.search, 'Ctrl K'], [t.search, '/'], [t.settings, 'Ctrl ,'],
+        [t.mainNavigation, 'Alt 1–4'], [t.close, 'Esc'],
+      ] as const).map(([label, keys], i) => (
+        <div key={i} className="settings-row shortcut-row">
+          <span>{label}</span>
+          <kbd className="settings-kbd" dir="ltr">{keys}</kbd>
+        </div>
+      ))}
+    </div>
+    </>}
   </div>;
 
   return <div className="page settings-page settings-sub" key={screen}>
@@ -1680,7 +2192,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <h1 className="large-title">{titles[screen]}</h1>
 
     {screen === 'account' && <>
-      <Suspense fallback={null}><AccountPanel lang={ctx.lang} name={name} country={country}
+      <Suspense fallback={<StateView kind="loading" title={t.loading} compact />}><AccountPanel lang={ctx.lang} name={name} country={country}
         onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} /></Suspense>
     </>}
 
@@ -1756,19 +2268,25 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         onClick={() => ctx.go({ name: 'downloads' })}>
         <span>{t.downloads}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
       {size > 0 && <button type="button" className="settings-row settings-link account-signout"
+        disabled={clearBusy} aria-busy={clearBusy}
         onClick={() => void (async () => {
-          for (const d of await listDownloads()) await deleteDownload(d.track.id);
-          setSize(0);
-        })()}><span>{t.clear} {t.downloads}</span></button>}
+          setClearBusy(true);
+          try {
+            for (const d of await listDownloads()) await deleteDownload(d.track.id);
+            setSize(0);
+          } catch { setBackupMsg(t.genericError); }
+          setClearBusy(false);
+        })()}><span>{clearBusy ? t.loading : `${t.clear} ${t.downloads}`}</span></button>}
     </div>}
 
     {screen === 'library' && <>
       <div className="settings-group"><div className="backup-row">
-        <button type="button" className="btn" onClick={() => void exportBackup()}>
-          <Icon name="backup" size={18} />{t.backupExport}</button>
-        <label className="btn file-btn">{t.backupImport}
-          <input type="file" accept=".json" hidden
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBackup(f); }} /></label>
+        <button type="button" className="btn" disabled={backupBusy} aria-busy={backupBusy}
+          onClick={() => void exportBackup()}>
+          {backupBusy ? <Spinner size={18} /> : <Icon name="backup" size={18} />}{t.backupExport}</button>
+        <label className="btn file-btn" aria-disabled={backupBusy}>{t.backupImport}
+          <input type="file" accept=".json" hidden disabled={backupBusy}
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importBackup(f); }} /></label>
       </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
       <div className="settings-group settings-nav-group">
         <button type="button" className="settings-nav-row" onClick={() => ctx.go({ name: 'import' })}>
@@ -1814,21 +2332,36 @@ function MiniPlayer({ t, onOpen }: { t: Strings; onOpen: () => void }) {
   const touchX = useRef<number | null>(null);
   const duration = usePlayer((s) => s.duration);
   if (!current) return null;
-  return <GlassSurface className="mini" contentClassName="mini-content" onClick={onOpen}
+  /* The transport buttons must never trigger the container's open or
+     swipe handlers: stop click AND touch propagation (a swipe starting
+     on Play used to skip tracks and toggle playback), and keep
+     keyboard activation (Enter/Space) from bubbling as a click on the
+     open button. The title/art area is a real button so the mini
+     player is keyboard reachable and focus can return to it. */
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+  return <GlassSurface className="mini" contentClassName="mini-content"
     onTouchStart={(e: React.TouchEvent) => { touchX.current = e.touches[0].clientX; }}
     onTouchEnd={(e: React.TouchEvent) => {
       if (touchX.current === null) return;
       const d = e.changedTouches[0].clientX - touchX.current; touchX.current = null;
       if (d < -48) next(); else if (d > 48) prev();
     }}>
-    <Cover src={current.cover} alt="" className="mini-art" />
-    <div className="mini-main"><span className="mini-title">{current.title}</span>
-      <span className="mini-sub">{current.artist}</span></div>
-    <button className="icon-btn" aria-label={playing ? t.pause : t.play} aria-pressed={playing}
-      onClick={(e) => { e.stopPropagation(); toggle(); }}><Icon name={playing ? 'pause' : 'play'} size={26} /></button>
-    <button className="icon-btn" aria-label={t.nextTrack}
-      onClick={(e) => { e.stopPropagation(); next(); }}><Icon name="next" size={24} /></button>
-    <span className="mini-progress" style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
+    <button type="button" className="mini-open" onClick={onOpen}
+      aria-label={`${current.title} — ${current.artist}`}>
+      <Cover src={current.cover} alt="" className="mini-art" />
+      <span className="mini-main"><span className="mini-title">{current.title}</span>
+        <span className="mini-sub">{current.artist}</span></span>
+    </button>
+    <button type="button" className="icon-btn" aria-label={playing ? t.pause : t.play} aria-pressed={playing}
+      onClick={(e) => { e.stopPropagation(); toggle(); }}
+      onTouchStart={stop} onTouchEnd={stop} onKeyDown={stop}>
+      <Icon name={playing ? 'pause' : 'play'} size={26} /></button>
+    <button type="button" className="icon-btn" aria-label={t.nextTrack}
+      onClick={(e) => { e.stopPropagation(); next(); }}
+      onTouchStart={stop} onTouchEnd={stop} onKeyDown={stop}>
+      <Icon name="next" size={24} /></button>
+    <span className="mini-progress" aria-hidden="true"
+      style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
   </GlassSurface>;
 }
 
@@ -1949,6 +2482,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [fav, setFav] = useState(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [copied, setCopied] = useState(false);
+  const trapRef = useFocusTrap<HTMLDivElement>(close);
   useEffect(() => { audio.volume = 1; }, []);
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
@@ -2001,8 +2535,17 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       else { await navigator.clipboard.writeText(`${data.text} ${data.url}`); setCopied(true); setTimeout(() => setCopied(false), 1800); }
     } catch { /* dismissed */ }
   };
-  return <div className={`np ${playing ? 'playing' : ''}`}
-    onTouchStart={(e) => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
+  return <div ref={trapRef} tabIndex={-1} role="dialog" aria-modal="true"
+    aria-label={`${current.title} — ${current.artist}`}
+    className={`np ${playing ? 'playing' : ''}`}
+    onTouchStart={(e) => {
+      // Swipes starting on a control (scrubber, buttons, lyrics) belong
+      // to that control, not to close/next/prev gestures.
+      if ((e.target as HTMLElement).closest('button, input, a, .lyrics, .queue-list')) {
+        touch.current = null; return;
+      }
+      touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }}
     onTouchEnd={(e) => {
       if (!touch.current || view !== 'art') return;
       const dx = e.changedTouches[0].clientX - touch.current.x;
@@ -2046,7 +2589,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       </div>}
       {view !== 'lyrics' && <div className="np-meta">
         <div className="np-meta-text"><h2 className="np-title" dir="auto">{current.title}</h2>
-          <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
+          <button className="np-artist" onClick={() => { if (current.artistId) go({ name: 'artist', id: current.artistId }); }}>
             <span dir="auto">{current.artist}</span><VerifiedBadge track={current} /></button></div>
         <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()}
           aria-label={t.favorite} aria-pressed={fav}>
@@ -2082,7 +2625,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   </div>;
 }
 
-function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: Route) => void; close: () => void }) {
+function TrackMenu({ t, track, go, close, onOpenLyrics }: { t: Strings; track: Track; go: (r: Route) => void; close: () => void; onOpenLyrics: () => void }) {
   const enqueueNext = usePlayer((s) => s.enqueueNext);
   const startRadio = usePlayer((s) => s.startRadio);
   const quality = usePlayer((s) => s.quality);
@@ -2103,11 +2646,7 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
   }); }, []);
   const item = (icon: string, label: string, fn: () => void) => (
     <button className="menu-item" onClick={() => { fn(); close(); }}><Icon name={icon} size={20} />{label}</button>);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [close]);
+  const trapRef = useFocusTrap<HTMLDivElement>(close);
   const addTo = async (p: Playlist) => {
     if (p.id == null || addState[p.id]) return; // double-tap guard
     setAddState((s) => ({ ...s, [p.id!]: 'busy' }));
@@ -2121,7 +2660,7 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
     } catch { setAddState((s) => { const n = { ...s }; delete n[p.id!]; return n; }); }
   };
   return <div className="sheet-backdrop" onClick={close}>
-    <div className="sheet menu" role="dialog" aria-modal="true"
+    <div ref={trapRef} tabIndex={-1} className="sheet menu" role="dialog" aria-modal="true"
       aria-label={`${track.title} — ${track.artist}`}
       onClick={(e) => e.stopPropagation()}>
       <div className="menu-head"><Cover src={track.cover} alt="" className="row-art" />
@@ -2145,8 +2684,9 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
       {track.source !== 'local' && item('share', t.share, () => { const d = { title: `${track.title} — ${track.artist}`, text: `${track.title} · ${track.artist}`, url: location.href };
         if (navigator.share) void navigator.share(d).catch(() => {});
         else void navigator.clipboard?.writeText(`${d.text} ${d.url}`).catch(() => {}); })}
-      {track.source !== 'local' && item('lyrics', t.lyrics, () => { usePlayer.getState().playTrack(track, [track]);
-        window.dispatchEvent(new CustomEvent('mj-open-lyrics')); })}
+      {track.source !== 'local' && item('lyrics', t.lyrics, () => {
+        usePlayer.getState().playTrack(track, [track]); onOpenLyrics();
+      })}
       <button className="menu-item" onClick={async () => {
         await db.favorites.put({ trackId: track.id, track, at: Date.now() });
         scheduleLibrarySync(); showToast(fillName(t.addedToPlaylist, t.favorites), track.cover); close();
@@ -2164,8 +2704,8 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
                 const { playlist, created } = await createPlaylist(newName.trim(), [track]);
                 scheduleLibrarySync();
                 showToast(fillName(created ? t.playlistCreated : t.addedToPlaylist, playlist.name), track.cover);
-                close();
                 if (playlist.id != null) go({ name: 'playlist', id: playlist.id });
+                else close();
               }}>{t.create}</button>
           </div>}
       {track.source === 'local' && !renaming && <button className="menu-item" onClick={() => setRenaming(true)}>

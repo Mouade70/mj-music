@@ -15,6 +15,7 @@ const ART = `${VERSION}-art`;
 const API = `${VERSION}-api`;
 
 const manifest = self.__WB_MANIFEST || [];
+let clearGeneration = 0; // bumped on MJ_CLEAR_RUNTIME
 const precacheUrls = [...new Set([
   '/',
   '/index.html',
@@ -54,6 +55,7 @@ self.addEventListener('message', (event) => {
   const type = (event.data as { type?: string })?.type;
   if (type === 'SKIP_WAITING') void self.skipWaiting();
   if (type === 'MJ_CLEAR_RUNTIME') {
+    clearGeneration++;
     event.waitUntil(Promise.all([caches.delete(RUNTIME), caches.delete(API)]));
   }
 });
@@ -69,21 +71,23 @@ async function trimCache(name: string, max: number) {
 }
 
 async function cacheFirst(req: Request, cacheName: string, max: number) {
+  const gen = clearGeneration;
   const cache = await caches.open(cacheName);
   const hit = await cache.match(req, { ignoreVary: true });
   if (hit) return hit;
   const res = await fetch(req);
-  if (res.ok || res.type === 'opaque') {
+  if ((res.ok || res.type === 'opaque') && gen === clearGeneration) {
     void cache.put(req, res.clone()).then(() => trimCache(cacheName, max));
   }
   return res;
 }
 
 async function staleWhileRevalidate(req: Request, cacheName: string, max: number) {
+  const gen = clearGeneration;
   const cache = await caches.open(cacheName);
   const hit = await cache.match(req, { ignoreVary: true });
   const network = fetch(req).then(async (res) => {
-    if (res.ok) {
+    if (res.ok && gen === clearGeneration) {
       await cache.put(req, res.clone());
       void trimCache(cacheName, max);
     }

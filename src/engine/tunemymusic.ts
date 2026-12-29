@@ -27,6 +27,7 @@
 // back conversation_ref as the schema instructs.
 
 import type { Track } from '../types';
+import { fetchWithTimeout } from './timeout';
 
 const MCP_URL = 'https://api.tunemymusic.com/v2/mcp';
 const REF_KEY = 'mj-tmm-conversation-ref';
@@ -61,7 +62,7 @@ async function mcpCall(args: Record<string, unknown>): Promise<string> {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
   // Official MCP handshake (best effort — server also accepts direct calls).
   try {
-    await fetch(MCP_URL, {
+    await fetchWithTimeout(MCP_URL, {
       method: 'POST', headers,
       body: JSON.stringify({
         jsonrpc: '2.0', id: 0, method: 'initialize',
@@ -70,15 +71,15 @@ async function mcpCall(args: Record<string, unknown>): Promise<string> {
           clientInfo: { name: 'MJ Music', version: '1.0' },
         },
       }),
-    });
-    await fetch(MCP_URL, {
+    }, 10_000);
+    await fetchWithTimeout(MCP_URL, {
       method: 'POST', headers,
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
     });
   } catch { /* handshake is best effort */ }
 
   const ref = (() => { try { return localStorage.getItem(REF_KEY); } catch { return null; } })();
-  const res = await fetch(MCP_URL, {
+  const res = await fetchWithTimeout(MCP_URL, {
     method: 'POST', headers,
     body: JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call',

@@ -1,6 +1,7 @@
 import { db, type Playlist } from '../db';
 import { decode, type Track } from '../types';
 import { stripYouTubeThumb } from './artwork';
+import { canonicalTrackKey } from './text';
 
 /* Playlist identity + deduplication.
    Root cause of the "many identical playlists" report: pullLibrary
@@ -17,12 +18,8 @@ import { stripYouTubeThumb } from './artwork';
 export const normalizePlaylistName = (name: string) =>
   decode(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
-const normText = (s: string) =>
-  decode(s || '').toLowerCase().replace(/\(feat\.[^)]*\)/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-
 export const trackKey = (t: Track) =>
-  t.id || (t.isrc ? `isrc:${t.isrc.toLowerCase()}` : `${normText(t.title)}|${normText(t.artist)}`);
+  t.id || (t.isrc ? `isrc:${t.isrc.toLowerCase()}` : canonicalTrackKey(t.title, t.artist));
 
 export function dedupeTracks(tracks: Track[] = []): Track[] {
   const seen = new Set<string>(); const out: Track[] = [];
@@ -30,6 +27,14 @@ export function dedupeTracks(tracks: Track[] = []): Track[] {
     if (!t || !t.title) continue;
     const k = trackKey(t);
     if (seen.has(k)) continue;
+    // Same recording re-imported from another source / script
+    // (Arabic vs Latin spelling): identical canonical title+artist
+    // and compatible duration is one song, not two playlist rows.
+    const canon = canonicalTrackKey(t.title, t.artist);
+    const dup = out.some((o) => canonicalTrackKey(o.title, o.artist) === canon
+      && (!o.duration || !t.duration || Math.abs(o.duration - t.duration) <= 20)
+      && !/\blive\b/i.test(o.title) === !/\blive\b/i.test(t.title));
+    if (dup) continue;
     seen.add(k); out.push(t);
   }
   return out;

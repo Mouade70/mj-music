@@ -18,6 +18,7 @@ import { buildTaste } from './recommend';
 import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
 import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
 import { detectDevice, type DeviceType } from './device';
+import { fetchWithTimeout } from './timeout';
 
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
@@ -70,12 +71,12 @@ export const currentSession = () => loadSession();
 async function authFetch(path: string, body: unknown, method = 'POST', token?: string): Promise<Record<string, unknown>> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
-  const res = await fetch(`${cfg.url}/auth/v1${path}`, {
+  const res = await fetchWithTimeout(`${cfg.url}/auth/v1${path}`, {
     method,
     headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
-  });
+  }, 15_000);
   const data = await res.json().catch(() => ({})) as Record<string, unknown>;
   if (!res.ok) {
     const err = new Error(String(data.msg || data.message || data.error_description || res.status));
@@ -257,12 +258,13 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
 export async function signOut() {
   const cfg = loadSupabaseConfig(); const s = loadSession();
   if (cfg && s) {
-    await fetch(`${cfg.url}/auth/v1/logout`, {
+    await fetchWithTimeout(`${cfg.url}/auth/v1/logout`, {
       method: 'POST',
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${s.accessToken}` },
-    }).catch(() => {});
+    }, 8_000).catch(() => {});
   }
-  saveSession(null);
+  // A newer sign-in during the logout round-trip must not be erased.
+  if (!s || loadSession()?.accessToken === s.accessToken) saveSession(null);
 }
 
 /**
@@ -286,16 +288,19 @@ let refreshTokenInFlight = '';
 function refreshSession(): Promise<Session> {
   const s = loadSession();
   if (!s?.refreshToken) return Promise.reject(new Error('signed-out'));
-  // Join the in-flight refresh for this token instead of racing it.
   if (refreshInflight && refreshTokenInFlight === s.refreshToken) return refreshInflight;
   const token = s.refreshToken;
   refreshTokenInFlight = token;
-  refreshInflight = (async () => {
+  const doRefresh = async (): Promise<Session> => {
+    // Cross-tab: another tab may already have rotated this token
+    // while we waited for the lock — use its session, never replay
+    // the old refresh token (replay can invalidate the winner).
+    const before = loadSession();
+    if (before && before.refreshToken !== token) return before;
+    if (!before) throw new Error('signed-out');
     const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: token });
     const parsed = sessionFrom(data);
     const current = loadSession();
-    // Signed out (or signed in as someone else) while refreshing:
-    // never resurrect/overwrite that newer state.
     if (!current || current.refreshToken !== token) {
       if (current) return current;
       throw new Error('signed-out');
@@ -303,6 +308,12 @@ function refreshSession(): Promise<Session> {
     const next = { ...current, ...parsed, userId: current.userId || parsed.userId, email: current.email || parsed.email };
     saveSession(next);
     return next;
+  };
+  refreshInflight = (async () => {
+    const locks = (globalThis.navigator as Navigator & {
+      locks?: { request: <T>(n: string, fn: () => Promise<T>) => Promise<T> };
+    })?.locks;
+    return locks ? locks.request('mj-supabase-refresh', doRefresh) : doRefresh();
   })().finally(() => {
     if (refreshTokenInFlight === token) { refreshInflight = null; refreshTokenInFlight = ''; }
   });
@@ -311,6 +322,12 @@ function refreshSession(): Promise<Session> {
 
 async function forceRefresh(): Promise<Session> {
   return refreshSession();
+}
+/** The one session owner: collab/other modules must get tokens here,
+ *  never refresh on their own (a second refresher rotates the token
+ *  out from under the persisted session). */
+export async function freshAccessToken(): Promise<string> {
+  return (await freshToken()).accessToken;
 }
 async function freshToken(): Promise<Session> {
   const s = loadSession();
@@ -324,7 +341,7 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
   const s = await freshToken();
-  const res = await fetch(`${cfg.url}/rest/v1${path}`, {
+  const res = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
     ...init,
     headers: {
       apikey: cfg.anonKey,
@@ -333,15 +350,16 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
       Prefer: 'return=representation',
       ...(init.headers || {}),
     },
-  });
+  }, 20_000);
   const data = await res.json().catch(() => null);
-  if (res.status === 401 && loadSession()?.refreshToken) {
+  if (res.status === 401 && loadSession()?.refreshToken && loadSession()?.userId === s.userId) {
     const next = await forceRefresh();
-    const retry = await fetch(`${cfg.url}/rest/v1${path}`, {
+    if (next.userId !== s.userId) throw new Error('session-changed');
+    const retry = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
       ...init,
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${next.accessToken}`,
         'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) },
-    });
+    }, 20_000);
     const retryData = await retry.json().catch(() => null);
     if (!retry.ok) throw new Error(String((retryData as { message?: string })?.message || retry.status));
     return retryData as T;
@@ -366,9 +384,9 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
   // also repairs sessions saved before metadata was stored (avatar was
   // missing, so the UI fell back to initials) and expired-token sessions.
   if (cfg) {
-    const getUser = async (token: string) => fetch(`${cfg.url}/auth/v1/user`, {
+    const getUser = async (token: string) => fetchWithTimeout(`${cfg.url}/auth/v1/user`, {
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
-    }).catch(() => null);
+    }, 12_000).catch(() => null);
     let res = await getUser(s.accessToken);
     if (res?.status === 401 && s.refreshToken) {
       s = await forceRefresh().catch(() => initial);
@@ -380,7 +398,7 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
       s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email),
         name: String(meta.full_name || meta.name || s.name || ''),
         avatarUrl: String(meta.avatar_url || meta.picture || s.avatarUrl || '') };
-      saveSession(s);
+      if (loadSession()?.userId === initial.userId) saveSession(s);
     }
   }
   if (!s?.userId) return null;
@@ -441,14 +459,14 @@ export async function uploadAvatar(file: File): Promise<string> {
   if (!file.type.startsWith('image/') || file.size > 2_000_000) throw new Error('avatar-too-big');
   const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
   const path = `${s.userId}/avatar.${ext}`;
-  const res = await fetch(`${cfg.url}/storage/v1/object/avatars/${path}`, {
+  const res = await fetchWithTimeout(`${cfg.url}/storage/v1/object/avatars/${path}`, {
     method: 'POST',
     headers: {
       apikey: cfg.anonKey, Authorization: `Bearer ${s.accessToken}`,
       'Content-Type': file.type, 'x-upsert': 'true',
     },
     body: file,
-  });
+  }, 30_000);
   if (!res.ok) throw new Error(String(res.status));
   const url = `${cfg.url}/storage/v1/object/public/avatars/${path}?v=${Date.now()}`;
   await updateMyProfile({ avatarUrl: url });
@@ -456,9 +474,43 @@ export async function uploadAvatar(file: File): Promise<string> {
 }
 
 /* ---------- library + taste sync (only this, nothing else) ---------- */
-export async function pushLibrary(): Promise<{ playlists: number; favorites: number; history: number }> {
+/** Last remote `updated_at` this device has seen per account. If the
+ *  server row is newer (another session/device pushed since), a push
+ *  must merge-pull first instead of blindly overwriting it — the old
+ *  last-write-wins upsert silently erased the other session's library. */
+const SYNC_BASE_KEY = 'mj-library-sync-base';
+function syncBase(userId: string): string {
+  try { return JSON.parse(localStorage.getItem(SYNC_BASE_KEY) || '{}')[userId] || ''; }
+  catch { return ''; }
+}
+function setSyncBase(userId: string, updatedAt: string) {
+  try {
+    const all = JSON.parse(localStorage.getItem(SYNC_BASE_KEY) || '{}');
+    all[userId] = updatedAt;
+    localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(all));
+  } catch { /* private mode: conflict check degrades to merge-pull */ }
+}
+export function librarySyncConflict(remoteUpdatedAt: string, base: string): boolean {
+  if (!remoteUpdatedAt) return false;
+  if (!base) return true; // never synced here: remote may hold another session's work
+  return Date.parse(remoteUpdatedAt) > Date.parse(base);
+}
+const stripDataCover = (cover?: string) =>
+  !cover || cover.startsWith('data:') || cover.startsWith('blob:') || cover.length > 2048 ? '' : cover;
+
+export async function pushLibrary(merged = false): Promise<{ playlists: number; favorites: number; history: number }> {
   const s = loadSession();
-  if (!s) throw new Error('signed-out');
+  if (!s?.userId) throw new Error('signed-out');
+  if (!merged) {
+    const remote = await rest<{ updated_at: string }[]>(
+      `/libraries?user_id=eq.${encodeURIComponent(s.userId)}&select=updated_at`).catch(() => []);
+    if (loadSession()?.userId !== s.userId) throw new Error('session-changed');
+    if (remote[0] && librarySyncConflict(remote[0].updated_at, syncBase(s.userId))) {
+      await pullLibrary();
+      if (loadSession()?.userId !== s.userId) throw new Error('session-changed');
+      return pushLibrary(true);
+    }
+  }
   const [playlists, favorites, history, events] = await Promise.all([
     cleanupPlaylists(), db.favorites.toArray(),
     db.history.orderBy('at').reverse().limit(200).toArray(),
@@ -468,13 +520,16 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
   // Local files stay on the device: sync only their metadata, never
   // the embedded cover data URL (it can be hundreds of KB per file).
   const stripLocal = <T extends { track?: { source?: string; cover?: string } }>(rows: T[]): T[] =>
-    rows.map((r) => (r.track?.source === 'local'
-      ? { ...r, track: { ...r.track, cover: '' } } : r));
+    rows.map((r) => (r.track
+      ? { ...r, track: { ...r.track, cover: r.track.source === 'local' ? '' : stripDataCover(r.track.cover) } } : r));
   const syncPlaylists = playlists.map((pl) => ({
     ...pl,
-    tracks: pl.tracks.map((tr) => (tr.source === 'local' ? { ...tr, cover: '' } : tr)),
+    cover: stripDataCover(pl.cover) || undefined,
+    tracks: pl.tracks.map((tr) => ({ ...tr, cover: tr.source === 'local' ? '' : stripDataCover(tr.cover) })),
   }));
-  const written = await rest<{ user_id: string }[]>('/libraries?on_conflict=user_id', {
+  if (loadSession()?.userId !== s.userId) throw new Error('session-changed');
+  const stamp = new Date().toISOString();
+  const written = await rest<{ user_id: string; updated_at?: string }[]>('/libraries?on_conflict=user_id', {
     method: 'POST',
     headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
     body: JSON.stringify({
@@ -484,10 +539,11 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
         artists: taste.artists.slice(0, 30), languages: taste.languages,
         searches: taste.searches, strength: taste.strength,
       },
-      updated_at: new Date().toISOString(),
+      updated_at: stamp,
     }),
   });
   if (!written?.[0]) throw new Error('library-not-saved');
+  setSyncBase(s.userId, written[0].updated_at || stamp);
   clearLibraryPending();
   return { playlists: playlists.length, favorites: favorites.length, history: history.length };
 }
@@ -537,7 +593,10 @@ export async function runLibrarySync(): Promise<boolean> {
   } catch (e) {
     setSyncStatus({ state: 'error', at: Date.now(), error: e instanceof Error ? e.message : 'sync' });
     // One delayed retry (token refresh / network blip), then stop.
-    setTimeout(() => { void runLibrarySync(); }, 8000);
+    // Session changes are not retryable: the new session syncs itself.
+    const msg = e instanceof Error ? e.message : '';
+    if (msg !== 'session-changed' && msg !== 'signed-out')
+      setTimeout(() => { void runLibrarySync(); }, 8000);
     return false;
   } finally {
     syncInFlight = false;
@@ -547,10 +606,11 @@ export async function runLibrarySync(): Promise<boolean> {
 export async function pullLibrary(): Promise<boolean> {
   const s = loadSession();
   if (!s) throw new Error('signed-out');
-  const rows = await rest<{ playlists: unknown[]; favorites: { trackId: string }[]; history: { trackId: string }[] }[]>(
-    `/libraries?user_id=eq.${s.userId}&select=playlists,favorites,history`);
+  const rows = await rest<{ playlists: unknown[]; favorites: { trackId: string }[]; history: { trackId: string }[]; updated_at?: string }[]>(
+    `/libraries?user_id=eq.${encodeURIComponent(s.userId)}&select=playlists,favorites,history,updated_at`);
   const row = rows[0];
   if (!row) return false;
+  if (loadSession()?.userId !== s.userId) throw new Error('session-changed');
   // Merge by stable uid/sourceKey/name+overlap, union by track id.
   // The old lookup used
   // db.playlists.where('name') — `name` is not an index, so it always
@@ -560,6 +620,7 @@ export async function pullLibrary(): Promise<boolean> {
     for (const f of row.favorites || []) await db.favorites.put(f as never);
     for (const h of row.history || []) await db.history.put(h as never);
   });
+  if (row.updated_at) setSyncBase(s.userId, row.updated_at);
   return true;
 }
 
@@ -568,9 +629,9 @@ export async function fetchAppConfig(): Promise<AppConfig | null> {
   const cfg = loadSupabaseConfig();
   if (!cfg) return null;
   try {
-    const res = await fetch(`${cfg.url}/rest/v1/app_config?id=eq.1&select=announcement,flags`, {
+    const res = await fetchWithTimeout(`${cfg.url}/rest/v1/app_config?id=eq.1&select=announcement,flags`, {
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${cfg.anonKey}` },
-    });
+    }, 10_000);
     if (!res.ok) return null;
     const rows = await res.json() as { announcement?: string; flags?: Record<string, boolean> }[];
     return rows[0] ? { announcement: rows[0].announcement || '', flags: rows[0].flags || {} } : null;

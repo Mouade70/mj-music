@@ -27,6 +27,7 @@ const MAX_ENTRY_CHARS = 300_000;
 const mem = new Map<string, Entry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
 let loaded = false;
+let generation = 0; // bumped by swrClear: in-flight loads must not resurrect cleared entries
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function load(): void {
@@ -60,7 +61,9 @@ function prune(): void {
 
 function scheduleSave(): void {
   if (typeof localStorage === 'undefined' || saveTimer) return;
+  const gen = generation;
   const save = () => {
+    if (gen !== generation) return; // cleared after scheduling
     saveTimer = null;
     try {
       prune();
@@ -96,7 +99,8 @@ export function swrIsFresh(hit: Entry<unknown> | null, freshMs: number, now: num
 }
 
 /** Store a value (memory now, localStorage at idle). Oversize = memory only. */
-export function swrWrite<T>(key: string, data: T): void {
+export function swrWrite<T>(key: string, data: T, gen: number = generation): void {
+  if (gen !== generation) return; // cleared while this load was in flight
   load();
   if (data === null || data === undefined) return;
   if (Array.isArray(data) && data.length === 0) return; // never cache empties: they block retries
@@ -144,6 +148,7 @@ export async function swrRevalidate<T>(
   key: string, fn: () => Promise<T>,
   opts?: { freshMs?: number; maxStaleMs?: number },
 ): Promise<SwrResult<T>> {
+  const gen = generation;
   const hit = swrPeek<T>(key, opts?.maxStaleMs);
   if (swrIsFresh(hit, opts?.freshMs ?? 0))
     return { data: hit!.data, fromCache: true, stale: false, changed: false };
@@ -154,6 +159,7 @@ export async function swrRevalidate<T>(
     if (hit) return { data: hit.data, fromCache: true, stale: true, changed: false };
     throw e;
   }
+  if (gen !== generation) return { data, fromCache: false, stale: false, changed: false };
   if (Array.isArray(data) && data.length === 0) {
     // A real empty answer is a data change: evict the stale copy so
     // it cannot resurrect on the next peek. (Empties themselves are
@@ -166,7 +172,7 @@ export async function swrRevalidate<T>(
     try { changed = JSON.stringify(hit.data) !== JSON.stringify(data); }
     catch { changed = true; }
   }
-  swrWrite(key, data);
+  swrWrite(key, data, gen);
   return { data, fromCache: false, stale: false, changed };
 }
 
@@ -177,7 +183,9 @@ export function swrWarm<T>(key: string, freshMs: number, fn: () => Promise<T>): 
 
 /** Test hook / settings "clear cache" support. */
 export function swrClear(): void {
+  generation++;
   mem.clear();
   inflight.clear();
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
 }

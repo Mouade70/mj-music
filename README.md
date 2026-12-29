@@ -33,7 +33,7 @@ instead of playing a clip and pretending.
   queue view, shuffle, repeat (all/one), favorites, share
 - **Radio** seeded from any song, topping itself up as it plays
 - **Local-first library** — favorites, playlists and history in
-  IndexedDB (Dexie); nothing leaves the device
+  IndexedDB (Dexie); local by default; optional account sync below
 - **Liquid Glass** floating mini player and tab bar, light and dark
   themes, English and Arabic (full RTL)
 - **Media Session** integration (lock-screen / headset controls) and an
@@ -65,8 +65,7 @@ a limitation of the upstream catalogue, not something the UI hides.
 ## Tech
 
 React + TypeScript + Vite, Zustand for player state, Dexie for the local
-library, vite-plugin-pwa for the service worker. No backend of its own:
-the browser talks directly to the music APIs.
+library, vite-plugin-pwa for the service worker. Music APIs are contacted directly. Optional Supabase accounts sync only profile, library metadata, taste signals, shared playlists and device type for Admin; local files/downloads stay on device. Banned accounts are blocked by RLS. See in-app Privacy.
 
 ## Run it
 

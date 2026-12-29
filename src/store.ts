@@ -141,10 +141,10 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   committedTrackId = track.id;
   committedSrc = audio.src;
   updateMediaSession(track);
-  addHistory(track); logEvent('play', track);
   try {
     await playWithRetry(track, url, req);
     if (stale()) return; // a newer request owns state now
+    addHistory(track); logEvent('play', track);
     set({ playing: true, loading: false }); failures = 0;
     setMediaPlaybackState('playing'); updatePositionState();
     preloadNext(get);
@@ -258,6 +258,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   playTracks: (tracks, start = 0, shuffle = false) => {
     if (!tracks.length) return;
     radioGuard.invalidate(); // pending radio work belongs to the old queue
+    preloadedFor = '';
     const clean = tracks.map((t) => ({ ...t, cover: stripYouTubeThumb(t.cover) }));
     set({ queue: clean, index: start, shuffle, radio: false });
     rebuildOrder(get); void loadAndPlay(get, set);
@@ -265,7 +266,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       if (get().queue !== clean) return;
       set({ queue: art });
       const cur = art[get().index];
-      if (cur) updateMediaSession(cur);
+      if (cur && cur.id === current(get())?.id) updateMediaSession(cur);
     }).catch(() => {});
   },
   playTrack: (t, context) => {
@@ -315,6 +316,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   next: (auto = false) => {
     const s = get(); if (!s.queue.length) return;
+    if (order.length !== s.queue.length || !order.includes(s.index)) rebuildOrder(get);
     if (!auto && audio.currentTime < 30 && audio.currentTime > 2) logEvent('skip', current(s));
     if (auto && s.repeat === 'one') { audio.currentTime = 0; void audio.play().catch(() => {}); return; }
     const pos = order.indexOf(s.index);
@@ -327,6 +329,8 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   prev: () => {
     const s = get();
+    if (!s.queue.length) return;
+    if (order.length !== s.queue.length || !order.includes(s.index)) rebuildOrder(get);
     if (!s.loading && committedTrackId === current(s)?.id && audio.currentTime > 4) {
       audio.currentTime = 0; return;
     }
@@ -334,7 +338,12 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const prevIdx = order[pos - 1] ?? order[order.length - 1];
     set({ index: prevIdx }); void loadAndPlay(get, set);
   },
-  seek: (sec) => { audio.currentTime = sec; set({ position: sec }); updatePositionState(); },
+  seek: (sec) => {
+    if (!Number.isFinite(sec)) return;
+    const max = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sec;
+    const at = Math.min(Math.max(0, sec), max);
+    audio.currentTime = at; set({ position: at }); updatePositionState();
+  },
   setShuffle: (v) => { set({ shuffle: v }); rebuildOrder(get); },
   cycleRepeat: () => set({ repeat: get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off' }),
   setRepeat: (r) => set({ repeat: r }),
@@ -348,10 +357,21 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (track && committedTrackId === track.id) {
       const url = streamFor(track, q);
       if (url && url !== audio.src) {
+        // Take a new generation so events/errors from the old src
+        // cannot mutate state, and restore position only once the
+        // new resource has metadata (setting currentTime pre-metadata
+        // is dropped by some browsers, restarting the song).
+        committedToken = playbackGuard.next();
+        const req = committedToken;
         audio.src = url;
         committedSrc = audio.src;
-        audio.currentTime = at;
-        if (was) void audio.play().catch(() => {});
+        const restore = () => {
+          if (!playbackGuard.isCurrent(req) || current(get())?.id !== track.id) return;
+          try { audio.currentTime = at; } catch { /* best effort */ }
+          if (was && intendedPlaying) void audio.play().catch(() => {});
+        };
+        if (audio.readyState >= 1) restore();
+        else audio.addEventListener('loadedmetadata', restore, { once: true });
       }
     }
   },
@@ -361,11 +381,14 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const q = [...s.queue]; q.splice(s.index + 1, 0, t);
     set({ queue: q }); rebuildOrder(get);
   },
-  jumpTo: (i) => { set({ index: i }); rebuildOrder(get); void loadAndPlay(get, set); },
+  jumpTo: (i) => {
+    if (!Number.isInteger(i) || i < 0 || i >= get().queue.length) return;
+    set({ index: i }); rebuildOrder(get); void loadAndPlay(get, set);
+  },
   startRadio: async (t) => {
     const radioReq = radioGuard.next();
     set({ queue: [{ ...t, cover: stripYouTubeThumb(t.cover) }], index: 0, radio: true, shuffle: false });
-    void enrichArtwork([t]).then((art) => { if (get().radio && art[0]) set({ queue: [art[0], ...get().queue.slice(1)] }); }).catch(() => {});
+    void enrichArtwork([t]).then((art) => { if (radioGuard.current === radioReq && get().radio && art[0] && get().queue[0]?.id === t.id) set({ queue: [art[0], ...get().queue.slice(1)] }); }).catch(() => {});
     rebuildOrder(get); void loadAndPlay(get, set);
     try {
       const more = await suggestions(t, 24);
@@ -414,8 +437,11 @@ audio.addEventListener('pause', () => {
 });
 audio.addEventListener('waiting', () => { if (isCommitted()) usePlayer.setState({ loading: true }); });
 audio.addEventListener('playing', () => { if (isCommitted()) usePlayer.setState({ loading: false }); });
+let endedForToken = 0;
 audio.addEventListener('ended', () => {
   if (!isCommitted() || usePlayer.getState().loading) return;
+  if (endedForToken === committedToken) return; // duplicate ended must not skip two tracks
+  endedForToken = committedToken;
   const s = usePlayer.getState();
   const pos = order.indexOf(s.index);
   if (order[pos + 1] == null && s.repeat !== 'all' && !s.radio) {

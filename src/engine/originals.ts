@@ -21,15 +21,15 @@ export const isYouTubeLike = (t: { title?: string; artist?: string; cover?: stri
 
 export type NonOriginalReason = 'ai' | 'cover' | 'tribute-artist' | 'youtube';
 export function nonOriginalReason(
-  t: Pick<Track, 'title' | 'artist' | 'album'> & { cover?: string; verified?: boolean; official?: boolean },
+  t: Pick<Track, 'title' | 'artist' | 'album'> & { cover?: string; verified?: boolean; verifiedBy?: string[]; official?: boolean },
   query = '',
 ): NonOriginalReason | null {
   if (query && QUERY_ASKS_RE.test(query)) return null;
   const title = t.title || ''; const artist = t.artist || ''; const album = t.album || '';
   if (AI_RE.test(`${title} ${artist} ${album}`)) return 'ai';
   if (ARTIST_JUNK_RE.test(artist)) return 'tribute-artist';
-  if (!t.verified && !t.official && COVER_RE.test(`${title} ${album}`)) return 'cover';
-  if (!t.verified && !t.official && isYouTubeLike(t)) return 'youtube';
+  if (!hasRecordingProof(t) && COVER_RE.test(`${title} ${album}`)) return 'cover';
+  if (!hasRecordingProof(t) && isYouTubeLike(t)) return 'youtube';
   return null;
 }
 export const isOriginal = (t: Track, query = '') => !nonOriginalReason(t, query);
@@ -38,11 +38,22 @@ export const isOriginal = (t: Track, query = '') => !nonOriginalReason(t, query)
 export function keepOriginals<T extends Track>(tracks: T[], query = ''): T[] {
   const kept = tracks.filter((t) => isOriginal(t, query));
   if (kept.length) return kept;
-  return tracks.filter((t) => t.verified || t.official);
+  return tracks.filter((t) => hasRecordingProof(t));
 }
-/** Blue verified badge = official-catalogue match (iTunes/Deezer ref or
- *  chart match), like TikTok's verified artist tick. Not popularity. */
+/** Catalogues whose exact-recording match counts as badge proof. */
+export const BADGE_PROOF_SOURCES = new Set(['itunes', 'deezer', 'musicbrainz', 'listenbrainz', 'chart']);
+export const hasRecordingProof = (t: { verified?: boolean; verifiedBy?: string[] }): boolean =>
+  !!t.verified && (t.verifiedBy || []).some((x) => BADGE_PROOF_SOURCES.has(x));
+export const hasArtistProof = (t: { artistVerified?: boolean; artistSources?: string[] }): boolean =>
+  !!t.artistVerified && (t.artistSources || []).filter((x) => BADGE_PROOF_SOURCES.has(x)).length >= 1
+  && ((t.artistSources || []).length >= 2 || (t.artistSources || []).includes('deezer'));
+
+/** Blue verified badge requires PROOF, not a flag: either this exact
+ *  recording matched an official catalogue (verifiedBy), or the artist
+ *  passed the registry with named sources. The heuristic `official`
+ *  shelf flag, a bare persisted `verified`, fan counts, and a verified
+ *  Audius account are explicitly not proof. */
 export const isVerifiedArtist = (t: {
-  verified?: boolean; official?: boolean; artistVerified?: boolean; artistFans?: number;
-}) => !!((t.verified || t.official) ||
-  (t.artistVerified && (t.artistFans === undefined || t.artistFans >= 1000)));
+  verified?: boolean; verifiedBy?: string[]; official?: boolean;
+  artistVerified?: boolean; artistSources?: string[]; artistFans?: number;
+}) => hasRecordingProof(t) || hasArtistProof(t);

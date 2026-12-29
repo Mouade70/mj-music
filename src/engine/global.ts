@@ -182,7 +182,7 @@ export async function matchChartEntries(entries: ChartEntry[], limit = entries.l
         const gotArtist = new Set(fold(best?.artist || ''));
         const artistOk = !wantArtist.length || wantArtist.some((w) => gotArtist.has(w));
         if (best && bestScore >= 7 && artistOk) {
-          matched[i] = { ...best, cover: e.artwork || best.cover, verified: true, official: true, artistVerified: true };
+          matched[i] = { ...best, cover: e.artwork || best.cover, verified: true, verifiedBy: ['chart'], official: true };
         }
       } catch { /* one row failing must not sink the chart */ }
     }

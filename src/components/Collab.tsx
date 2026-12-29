@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Spinner } from './anim';
+import { StateView } from './ui';
 import { Icon } from '../icons';
 import { db } from '../db';
 import { usePlayer } from '../store';
@@ -21,14 +23,26 @@ export function CollabSection({ lang }: { lang: Lang }) {
   const t = { ...base, title: base.sharedPlaylists, namePh: base.playlistName, codePh: base.inviteCode, invite: base.inviteCode, empty: base.noShared, recent: base.recently, del: base.delete, confirmDelete: base.confirmDeleteShared, confirmLeave: base.confirmLeaveShared, errCode: base.errInviteCode, errNotFound: base.errInviteNotFound, errSignIn: base.errSignInJoin, errSetup: base.errSharedSetup, errGeneric: base.genericError };
   const playTracks = usePlayer((s) => s.playTracks);
   const [lists, setLists] = useState<SharedPlaylist[] | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
+  /* Per-operation state: the button that was pressed shows the spinner
+     and only that operation is labelled busy, instead of one global
+     flag freezing the whole section with no explanation. */
+  const [op, setOp] = useState<string | null>(null);
+  const opRef = useRef<string | null>(null);
+  const busy = op !== null;
+  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
-  const [sourceId, setSourceId] = useState('');
+  const [sourceByPlaylist, setSourceByPlaylist] = useState<Record<string, string>>({});
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true); const off = () => setOnline(false);
+    window.addEventListener('online', on); window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
 
   const errText = useCallback((e: unknown) => {
     const m = e instanceof Error ? e.message : '';
@@ -43,9 +57,11 @@ export function CollabSection({ lang }: { lang: Lang }) {
     try {
       const r = await listSharedPlaylists();
       setLists(await Promise.all(r.playlists.map(async (pl) => ({ ...pl, tracks: await enrichArtwork(pl.tracks) }))));
+      setLoadErr('');
     } catch (e) {
-      setLists([]);
-      setMsg(errText(e));
+      // Keep whatever we already have: a failed refresh is an error
+      // state with retry, not an empty library.
+      setLoadErr(errText(e));
     }
   }, [errText]);
 
@@ -73,71 +89,90 @@ export function CollabSection({ lang }: { lang: Lang }) {
         ...playlists.map((p) => ({ id: `pl:${p.id}`, label: p.name, tracks: p.tracks })),
       ].filter((s) => s.tracks.length > 0);
       setSources(next);
-      setSourceId((cur) => cur || next[0]?.id || '');
     })();
   }, [t.favorites, t.recent]);
 
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true); setMsg('');
-    try { await fn(); } catch (e) { setMsg(errText(e)); }
-    setBusy(false);
+  const run = async (key: string, fn: () => Promise<void>) => {
+    if (opRef.current) return; // double-submit / double-tap guard
+    opRef.current = key; setOp(key); setMsg(null);
+    try { await fn(); }
+    catch (e) { setMsg({ text: errText(e), kind: 'error' }); }
+    opRef.current = null; setOp(null);
   };
+  const ok = (text: string) => setMsg({ text, kind: 'ok' });
   const replace = (pl: SharedPlaylist) =>
     setLists((cur) => (cur || []).map((p) => (p.id === pl.id ? pl : p)));
 
-  const shareCode = async (pl: SharedPlaylist) => {
+  const shareCode = (pl: SharedPlaylist) => run(`share:${pl.id}`, async () => {
     const text = `${pl.name} · MJ Music · ${pl.inviteCode}`;
-    try {
-      if (navigator.share) { await navigator.share({ title: pl.name, text }); return; }
-      throw new Error('no-share');
-    } catch {
-      try { await navigator.clipboard.writeText(pl.inviteCode); setMsg(t.copied); }
-      catch { setMsg(pl.inviteCode); }
+    if (navigator.share) {
+      try { await navigator.share({ title: pl.name, text }); return; }
+      catch (e) {
+        // User dismissed the share sheet: that is not a failure and
+        // must not silently copy the code instead.
+        if (e instanceof DOMException && e.name === 'AbortError') return;
+        throw e;
+      }
     }
-  };
+    try { await navigator.clipboard.writeText(pl.inviteCode); ok(t.copied); }
+    catch { ok(pl.inviteCode); }
+  });
 
   return (
     <section className="section collab" aria-label={t.title}>
       <div className="section-head"><h2>{t.title}</h2></div>
 
       <div className="collab-forms">
-        <form className="collab-form" onSubmit={(e) => { e.preventDefault();
-          void run(async () => {
+        <form className="collab-form" aria-busy={op === 'create'} onSubmit={(e) => { e.preventDefault();
+          void run('create', async () => {
             const pl = await createSharedPlaylist(name);
             setName(''); setOpenId(pl.id); await refresh();
+            ok(base.playlistCreated.replace('{name}', pl.name));
           }); }}>
-          <input className="text-input" value={name} maxLength={80}
+          <input className="text-input" value={name} maxLength={80} disabled={op === 'create'}
             onChange={(e) => setName(e.target.value)} placeholder={t.namePh}
             aria-label={t.namePh} />
           <button className="btn btn-primary" type="submit" disabled={busy || !name.trim()}>
-            <Icon name="plus" size={18} />{t.create}</button>
+            {op === 'create' ? <Spinner size={18} /> : <Icon name="plus" size={18} />}{t.create}</button>
         </form>
-        <form className="collab-form" onSubmit={(e) => { e.preventDefault();
-          void run(async () => {
+        <form className="collab-form" aria-busy={op === 'join'} onSubmit={(e) => { e.preventDefault();
+          void run('join', async () => {
             const pl = await joinSharedPlaylist(code);
             setCode(''); setOpenId(pl.id); await refresh();
+            ok(`${t.title}: ${pl.name}`);
           }); }}>
-          <input className="text-input" value={code} dir="ltr" maxLength={12}
+          <input className="text-input" value={code} dir="ltr" maxLength={12} disabled={op === 'join'}
             autoCapitalize="characters" autoCorrect="off" spellCheck={false}
             onChange={(e) => setCode(normalizeInviteCode(e.target.value))}
             placeholder={t.codePh} aria-label={t.codePh} />
           <button className="btn" type="submit" disabled={busy || code.length < 6}>
-            {t.join}</button>
+            {op === 'join' ? <Spinner size={18} /> : null}{t.join}</button>
         </form>
       </div>
 
-      {msg && <p className="collab-msg" role="status">{msg}</p>}
-      {lists === null && <p className="dim" role="status">{t.loading}</p>}
-      {lists !== null && lists.length === 0 && <p className="dim">{t.empty}</p>}
+      {!online && <p className="collab-msg" role="status">{base.networkError}</p>}
+      {msg && <p className={`collab-msg${msg.kind === 'error' ? ' collab-msg-error' : ''}`}
+        role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</p>}
+      {lists === null && !loadErr && <StateView kind="loading" title={t.loading} compact />}
+      {loadErr && lists === null && <StateView kind="error" title={loadErr} compact
+        actionLabel={base.retry} onAction={() => void run('refresh', refresh)} />}
+      {loadErr && lists !== null && (
+        <p className="partial-banner" role="alert">{loadErr}
+          <button type="button" className="partial-retry" disabled={busy}
+            onClick={() => void run('refresh', refresh)}>{base.retry}</button>
+        </p>)}
+      {lists !== null && lists.length === 0 && !loadErr && (
+        <StateView kind="empty" title={t.title} hint={t.empty} compact />)}
 
       <div className="rows">
         {(lists || []).map((pl) => {
           const open = openId === pl.id;
-          const source = sources.find((s) => s.id === sourceId);
+          const source = sources.find((s) => s.id === (sourceByPlaylist[pl.id] || sources[0]?.id));
           return (
             <div key={pl.id} className="collab-item">
               <div className="row">
                 <button type="button" className="row-hit" aria-expanded={open}
+                  aria-controls={`collab-detail-${pl.id}`}
                   onClick={() => setOpenId(open ? null : pl.id)}>
                   <span className="row-icon"><Icon name="share" size={20} /></span>
                   <span className="row-main">
@@ -160,29 +195,33 @@ export function CollabSection({ lang }: { lang: Lang }) {
               </div>
 
               {open && (
-                <div className="collab-detail">
+                <div className="collab-detail" id={`collab-detail-${pl.id}`}>
                   <div className="collab-invite">
                     <span className="dim">{t.invite}</span>
                     <strong dir="ltr">{pl.inviteCode}</strong>
-                    <button type="button" className="chip" onClick={() => void shareCode(pl)}>
-                      <Icon name="share" size={14} />{t.share}</button>
+                    <button type="button" className="chip" disabled={busy}
+                      aria-busy={op === `share:${pl.id}`}
+                      onClick={() => void shareCode(pl)}>
+                      {op === `share:${pl.id}` ? <Spinner size={14} /> : <Icon name="share" size={14} />}{t.share}</button>
                   </div>
 
                   {sources.length > 0 && (
                     <div className="collab-add">
                       <label className="dim" htmlFor={`collab-src-${pl.id}`}>{t.addFrom}</label>
                       <select id={`collab-src-${pl.id}`} className="text-input"
-                        value={sourceId} onChange={(e) => setSourceId(e.target.value)}>
+                        value={source?.id || ''}
+                        onChange={(e) => setSourceByPlaylist((m) => ({ ...m, [pl.id]: e.target.value }))}>
                         {sources.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.label} ({s.tracks.length})</option>
                         ))}
                       </select>
                       <button type="button" className="btn" disabled={busy || !source}
-                        onClick={() => void run(async () => {
+                        aria-busy={op === `add:${pl.id}`}
+                        onClick={() => void run(`add:${pl.id}`, async () => {
                           replace(await addToSharedPlaylist(pl, source?.tracks || []));
-                          setMsg(t.added);
-                        })}>{t.add}</button>
+                          ok(t.added);
+                        })}>{op === `add:${pl.id}` ? <Spinner size={16} /> : null}{t.add}</button>
                     </div>
                   )}
 
@@ -203,24 +242,34 @@ export function CollabSection({ lang }: { lang: Lang }) {
                         <span className="row-end">{fmtTime(tr.duration)}
                           <button type="button" className="icon-btn small"
                             aria-label={`${t.remove}: ${tr.title}`} disabled={busy}
-                            onClick={() => void run(async () =>
-                              replace(await removeFromSharedPlaylist(pl, tr.id)))}>
-                            <Icon name="x" size={16} /></button>
+                            aria-busy={op === `remove:${pl.id}:${tr.id}`}
+                            onClick={() => void run(`remove:${pl.id}:${tr.id}`, async () => {
+                              replace(await removeFromSharedPlaylist(pl, tr.id));
+                              ok(`${t.remove}: ${tr.title}`);
+                            })}>
+                            {op === `remove:${pl.id}:${tr.id}`
+                              ? <Spinner size={16} /> : <Icon name="x" size={16} />}</button>
                         </span>
                       </div>
                     ))}
                   </div>
 
                   {confirmId === pl.id ? (
-                    <div className="collab-confirm" role="alert">
+                    <div className="collab-confirm" role="alertdialog"
+                      aria-label={pl.role === 'owner' || pl.source === 'local'
+                        ? t.confirmDelete : t.confirmLeave}
+                      onKeyDown={(e) => { if (e.key === 'Escape') setConfirmId(null); }}>
                       <span>{pl.role === 'owner' || pl.source === 'local'
                         ? t.confirmDelete : t.confirmLeave}</span>
                       <button type="button" className="btn" disabled={busy}
-                        onClick={() => void run(async () => {
+                        aria-busy={op === `delete:${pl.id}`}
+                        onClick={() => void run(`delete:${pl.id}`, async () => {
                           await deleteOrLeaveSharedPlaylist(pl);
                           setConfirmId(null); setOpenId(null); await refresh();
-                        })}>{pl.role === 'owner' || pl.source === 'local' ? t.del : t.leave}</button>
-                      <button type="button" className="btn btn-ghost"
+                          ok(`${pl.role === 'owner' || pl.source === 'local' ? t.del : t.leave}: ${pl.name}`);
+                        })}>{op === `delete:${pl.id}` ? <Spinner size={16} /> : null}
+                        {pl.role === 'owner' || pl.source === 'local' ? t.del : t.leave}</button>
+                      <button type="button" className="btn btn-ghost" autoFocus disabled={busy}
                         onClick={() => setConfirmId(null)}>{t.cancel}</button>
                     </div>
                   ) : (

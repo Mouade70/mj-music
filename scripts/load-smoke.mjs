@@ -1,0 +1,1 @@
+const url=process.argv[2]||'https://mj-music-zeta.vercel.app/'; const n=20; const t=Date.now(); const r=await Promise.all(Array.from({length:n},()=>fetch(url))); console.log(n, r.map(x=>x.status).join(','), Date.now()-t+'ms'); if(r.some(x=>!x.ok))process.exit(1);

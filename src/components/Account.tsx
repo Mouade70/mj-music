@@ -9,6 +9,7 @@ import {
   type AccountProfile, type AdminUser,
 } from '../engine/supabase';
 import { countryName, flagUrl } from '../engine/profile';
+import { useBackOverlay, useFocusTrap } from './ui';
 
 
 export function AccountPanel({ lang, name, country, onProfile }: {
@@ -20,7 +21,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [me, setMe] = useState<AccountProfile | null>(null);
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null);
   const [busy, setBusy] = useState(false);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcement, setAnnouncement] = useState('');
@@ -59,8 +60,10 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   }, [refresh]);
 
   const run = async (fn: () => Promise<string>) => {
-    setBusy(true); setMsg('');
-    try { setMsg(await fn()); } catch (e) { setMsg(localizeError(e, base)); }
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try { const text = await fn(); if (text) setMsg({ text, kind: 'ok' }); }
+    catch (e) { setMsg({ text: localizeError(e, base), kind: 'error' }); }
     setBusy(false);
     void refresh();
   };
@@ -94,7 +97,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
           onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); await runLibrarySync().catch(() => false); return t.synced; })}>
           {t.signIn}</button>
         <button type="button" className="btn account-secondary" disabled={busy}
-          onClick={() => { void signInWithGoogle().catch((e) => setMsg(localizeError(e, base))); }}>
+          onClick={() => { void signInWithGoogle().catch((e) => setMsg({ text: localizeError(e, base), kind: 'error' })); }}>
           {t.continueGoogle}</button>
         <button type="button" className="account-text-btn" disabled={busy || !email || password.length < 6}
           onClick={() => void run(async () =>
@@ -157,7 +160,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         : sync.state === 'ok' ? `${base.librarySaved} ✓`
         : sync.state === 'error' ? base.libraryUploadFailed
         : ''}</p>}
-      {msg && <p className="account-msg" role="status">{msg}</p>}
+      {msg && <p className="account-msg" role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</p>}
     </div>
     {session && <p className="settings-footnote">{t.localOnly}</p>}
 
@@ -223,10 +226,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
  *  nothing otherwise. Cancelling clears the local intent; the
  *  server request simply expires unused. */
 export function DeleteAccountGate({ lang }: { lang: Lang }) {
-  const base = T[lang];
   const [, setTick] = useState(0);
-  const [understand, setUnderstand] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   useEffect(() => {
     const on = () => setTick((v) => v + 1);
@@ -236,15 +236,29 @@ export function DeleteAccountGate({ lang }: { lang: Lang }) {
   }, []);
   const intent = deletionReadyToConfirm();
   if (!intent && !msg) return null;
+  return <DeleteAccountDialog lang={lang} email={intent?.email || ''}
+    msg={msg} setMsg={setMsg} onCancel={() => { clearDeleteIntent(); setTick((v) => v + 1); }} />;
+}
+
+function DeleteAccountDialog({ lang, email, msg, setMsg, onCancel }: {
+  lang: Lang; email: string; msg: string;
+  setMsg: (m: string) => void; onCancel: () => void;
+}) {
+  const base = T[lang];
+  const [understand, setUnderstand] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const close = useBackOverlay(true, onCancel);
+  const ref = useFocusTrap<HTMLDivElement>(() => { if (!busy && !msg) close(); });
   return (
-    <div className="sheet-backdrop delete-gate-backdrop" role="alertdialog" aria-modal="true"
-      aria-label={base.deleteAccount}>
-      <div className="sheet delete-gate">
+    <div className="sheet-backdrop delete-gate-backdrop">
+      <div ref={ref} tabIndex={-1} className="sheet delete-gate"
+        role="alertdialog" aria-modal="true" aria-label={base.deleteAccount}
+        aria-busy={busy} onClick={(e) => e.stopPropagation()}>
         <h2>{base.deleteAccount}</h2>
         {msg
           ? <p role="status">{msg}</p>
           : <>
-            <p>{base.deleteAccountBody.replace('{email}', intent!.email)}</p>
+            <p>{base.deleteAccountBody.replace('{email}', email)}</p>
             <label className="account-delete-check">
               <input type="checkbox" checked={understand}
                 onChange={(e) => setUnderstand(e.target.checked)} />
@@ -256,9 +270,9 @@ export function DeleteAccountGate({ lang }: { lang: Lang }) {
                 void deleteMyAccount()
                   .then(() => { setMsg(base.deleteAccountDone); setTimeout(() => location.reload(), 1600); })
                   .catch((e) => { setMsg(localizeError(e, base)); setBusy(false); });
-              }}>{base.deleteAccountConfirm}</button>
-            <button type="button" className="btn btn-ghost" disabled={busy}
-              onClick={() => { clearDeleteIntent(); setTick((v) => v + 1); }}>
+              }}>{busy ? base.loading : base.deleteAccountConfirm}</button>
+            <button type="button" className="btn btn-ghost" disabled={busy} data-autofocus
+              onClick={close}>
               {base.cancel}</button>
           </>}
       </div>

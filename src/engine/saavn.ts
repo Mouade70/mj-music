@@ -3,7 +3,7 @@
 import type { Track, Album, Artist, ArtistPage, AlbumPage, ExplicitState } from '../types';
 import { decode } from '../types';
 import { LruCache } from './cache';
-import { cleanArtistName, coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
+import { canonicalTrackKey, cleanArtistName, coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
 import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
@@ -118,12 +118,10 @@ export const mapArtist = (r: any): Artist => ({
 export function dedupe(tracks: Track[]): Track[] {
   const kept: Track[] = [];
   for (const t of tracks) {
-    const title = coreTitle(t.title);
-    const artist = primaryArtist(t.artist);
+    const key = canonicalTrackKey(t.title, t.artist);
     const dup = kept.findIndex(
       (k) =>
-        coreTitle(k.title) === title &&
-        primaryArtist(k.artist) === artist &&
+        canonicalTrackKey(k.title, k.artist) === key &&
         Math.abs(k.duration - t.duration) <= 3,
     );
     if (dup === -1) kept.push(t);
@@ -164,7 +162,7 @@ export async function searchAlbums(query: string, limit = 20): Promise<Album[]> 
   const data = await api<any>(`/api/search/albums?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);
   const seen = new Set<string>();
   return (data.results || []).map(mapAlbum).filter((a: Album) => {
-    const k = a.name.toLowerCase() + a.artist.toLowerCase();
+    const k = canonicalTrackKey(a.name, a.artist);
     if (seen.has(k) || !a.cover) return false; seen.add(k); return true;
   });
 }

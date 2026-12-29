@@ -82,9 +82,13 @@ export function wavHeader(dataBytes: number, sampleRate: number, channels: numbe
 export function wavBlob(parts: Int16Array[], sampleRate: number, channels: number): Blob {
   const dataBytes = parts.reduce((n, p) => n + p.byteLength, 0);
   return new Blob([wavHeader(dataBytes, sampleRate, channels),
-    ...parts.map((p) => p.buffer as ArrayBuffer)], { type: 'audio/wav' });
+    ...parts.map((p) => p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength) as ArrayBuffer)],
+  { type: 'audio/wav' });
 }
 export const WAV_FLUSH_BYTES = 4 * 1024 * 1024;
+export const FLAC_MAX_INPUT_BYTES = 250 * 1024 * 1024;
+export const FLAC_MAX_OUTPUT_BYTES = 350 * 1024 * 1024;
+export const FLAC_MAX_SECONDS = 30 * 60;
 /** Streaming WAV sink: PCM flushes out of JS heap (OPFS seekable file,
  *  else incremental disk-backed Blob composition). Retained PCM is
  *  bounded by one flush buffer however long the FLAC is. */
@@ -111,6 +115,8 @@ export class StreamingWavWriter {
   }
   async write(pcm: Int16Array): Promise<void> {
     if (!pcm.length) return;
+    if (this.dataBytes + pcm.byteLength > FLAC_MAX_OUTPUT_BYTES)
+      throw new Error('flac-too-large');
     this.pending.push(pcm); this.pendingBytes += pcm.byteLength;
     this.dataBytes += pcm.byteLength;
     if (this.pendingBytes >= WAV_FLUSH_BYTES) await this.flush();
@@ -126,12 +132,20 @@ export class StreamingWavWriter {
     const header = wavHeader(this.dataBytes, sampleRate, channels);
     if (this.opfs) {
       const { writable, handle, name } = this.opfs; this.opfs = null;
-      await writable.write({ type: 'write', position: 0, data: header });
-      await writable.close();
-      const file = await handle.getFile();
-      const owned = new Blob([file.slice(0, file.size)], { type: 'audio/wav' });
-      try { const root = await (navigator as any).storage.getDirectory(); await root.removeEntry(name); } catch { /* temp */ }
-      return owned;
+      try {
+        await writable.write({ type: 'write', position: 0, data: header });
+        await writable.close();
+        const file = await handle.getFile();
+        // Blob composition references the file bytes; no whole-WAV
+        // ArrayBuffer copy is materialised in JS heap.
+        const owned = new Blob([file], { type: 'audio/wav' });
+        try { const root = await (navigator as any).storage.getDirectory(); await root.removeEntry(name); } catch { /* temp */ }
+        return owned;
+      } catch (e) {
+        try { await writable.abort(); } catch { /* gone */ }
+        try { const root = await (navigator as any).storage.getDirectory(); await root.removeEntry(name); } catch { /* temp */ }
+        throw e;
+      }
     }
     return new Blob([header, this.blob!], { type: 'audio/wav' });
   }
@@ -144,6 +158,7 @@ export class StreamingWavWriter {
 /** Decode a FLAC blob to a playable WAV blob, streaming the input in
  *  chunks so peak memory stays bounded on a phone. */
 export async function transcodeFlacToWav(blob: Blob): Promise<Blob> {
+  if (blob.size > FLAC_MAX_INPUT_BYTES) throw new Error('flac-too-large');
   const { FLACDecoder } = await import('@wasm-audio-decoders/flac');
   const decoder = new FLACDecoder();
   const writer = await StreamingWavWriter.create();
@@ -159,9 +174,13 @@ export async function transcodeFlacToWav(blob: Blob): Promise<Blob> {
       }
       const out = pcm16Chunk(decoded.channelData, step, phase);
       phase = out.phase;
-      if (out.pcm.length) { frames += out.pcm.length / channels; await writer.write(out.pcm); }
+      if (out.pcm.length) {
+        frames += out.pcm.length / channels;
+        if (frames / (sampleRate / step) > FLAC_MAX_SECONDS) throw new Error('flac-too-large');
+        await writer.write(out.pcm);
+      }
     };
-    const CHUNK = 2 * 1024 * 1024;
+    const CHUNK = 512 * 1024;
     for (let o = 0; o < blob.size; o += CHUNK) {
       const bytes = new Uint8Array(await blob.slice(o, o + CHUNK).arrayBuffer());
       await consume(await decoder.decode(bytes));

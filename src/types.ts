@@ -30,8 +30,12 @@ export interface Track {
   playCount?: number;
   isrc?: string; // recording identity, carried from Spotify/Deezer imports
   verified?: boolean; // official-catalogue match (blue badge)
+  /** Proof for `verified`: which official catalogues matched this exact
+   *  recording ('itunes'|'deezer'|'musicbrainz'|'listenbrainz'|'chart').
+   *  A bare persisted/heuristic `verified`/`official` flag is NOT proof. */
+  verifiedBy?: string[];
   artistVerified?: boolean; // artist in verified registry (iTunes/Deezer/MusicBrainz)
-  artistSources?: string[];
+  artistSources?: string[]; // registry proof: catalogues that verified the artist
   artistFans?: number;
   official?: boolean;
   loop?: boolean; // local long files (rain/study): repeat-one on play

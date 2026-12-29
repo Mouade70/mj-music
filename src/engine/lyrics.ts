@@ -71,8 +71,15 @@ interface LrclibRow {
 
 const BASE = 'https://lrclib.net/api';
 // MM007: bounded (100 entries, 30 min TTL). Negative results are cached too.
+export const LYRICS_MAX_LINES = 600;
+export const LYRICS_MAX_CHARS = 200_000;
+export const LYRICS_MAX_WORDS_PER_LINE = 80;
+const LYRICS_MAX_PERSISTED = 40;
+const LYRICS_MAX_PERSISTED_CHARS = 900_000;
+// Each entry carries lines+word timings; 150 of them is tens of MB on
+// a phone. 60 is plenty for a listening session.
 const cache = new LruCache<string, LyricsResult | null>({
-  maxEntries: 150,
+  maxEntries: 60,
   ttlMs: 24 * 60 * 60_000,
 });
 // Persist across reloads (bounded, idle-written): lyrics for a song
@@ -87,7 +94,8 @@ function loadLyricsCache(): void {
     const now = Date.now();
     for (const [k, e] of Object.entries(raw)) {
       const ttl = e?.v ? 14 * 24 * 3600_000 : 24 * 3600_000;
-      if (e && now - e.at < ttl) cache.set(k, e.v);
+      if (e && now - e.at < ttl && (!e.v || (Array.isArray(e.v.lines) && e.v.lines.length <= LYRICS_MAX_LINES)))
+        cache.set(k, e.v);
     }
   } catch { /* miss */ }
 }
@@ -99,8 +107,15 @@ function saveLyricsCache(key: string, value: LyricsResult | null): void {
     try {
       const raw = JSON.parse(localStorage.getItem(LYR_LS) || '{}');
       raw[key] = { at: Date.now(), v: value };
-      const entries = Object.entries(raw).sort((a: any, b: any) => a[1].at - b[1].at).slice(-60);
-      localStorage.setItem(LYR_LS, JSON.stringify(Object.fromEntries(entries)));
+      let entries = Object.entries(raw)
+        .sort((a: any, b: any) => a[1].at - b[1].at).slice(-LYRICS_MAX_PERSISTED);
+      // Byte cap, not just entry cap: evict oldest until it fits.
+      let json = JSON.stringify(Object.fromEntries(entries));
+      while (json.length > LYRICS_MAX_PERSISTED_CHARS && entries.length > 1) {
+        entries = entries.slice(1);
+        json = JSON.stringify(Object.fromEntries(entries));
+      }
+      if (json.length <= LYRICS_MAX_PERSISTED_CHARS) localStorage.setItem(LYR_LS, json);
     } catch { /* quota: memory cache still works */ }
   }, 600);
 }
@@ -113,6 +128,7 @@ export function clearLyricsCache(): void {
   generation++;
   cache.clear();
   inflight.clear();
+  if (lyrSaveTimer) { clearTimeout(lyrSaveTimer); lyrSaveTimer = null; }
   try { localStorage.removeItem(LYR_LS); } catch { /* ignore */ }
 }
 
@@ -304,7 +320,7 @@ const WORD_TAG = /<(\d+):(\d+(?:\.\d+)?)>/g;
  * Honest estimation — `exact:false` marks every estimated word.
  */
 export function estimateWords(text: string, start: number, end: number): LyricWord[] {
-  const tokens = text.split(/\s+/).filter(Boolean);
+  const tokens = text.split(/\s+/).filter(Boolean).slice(0, LYRICS_MAX_WORDS_PER_LINE);
   if (!tokens.length || end <= start) return [];
   // Balanced weights: sqrt keeps repeated words ("love love love") even —
   // linear length made short words flash and long words crawl.
@@ -357,9 +373,11 @@ function finishLines(lines: LyricLine[]): LyricLine[] {
  */
 export function parseLyrics(raw?: string | null): LyricLine[] | null {
   if (!raw?.trim()) return null;
+  if (raw.length > LYRICS_MAX_CHARS) raw = raw.slice(0, LYRICS_MAX_CHARS);
   const lines: LyricLine[] = [];
   let offsetMs = 0;
   for (const rawLine of raw.split('\n')) {
+    if (lines.length >= LYRICS_MAX_LINES) break;
     const off = rawLine.trim().match(/^\[offset:\s*([+-]?\d+)\]/i);
     if (off) { offsetMs = Number(off[1]); continue; }
     let line = rawLine.trimEnd();
@@ -380,8 +398,8 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
           const segEnd = wordTags[i + 1]?.index ?? body.length;
           const seg = body.slice(segStart, segEnd).trim();
           const start = Number(m[1]) * 60 + Number(m[2]);
-          for (const w of seg.split(/\s+/).filter(Boolean)) {
-            words!.push({ text: w, start, end: start, exact: true,
+          for (const w of seg.split(/\s+/).filter(Boolean).slice(0, LYRICS_MAX_WORDS_PER_LINE)) {
+            words!.push({ text: w.slice(0, 80), start, end: start, exact: true,
               background: /^\(.*\)$/.test(w) || undefined });
           }
         });

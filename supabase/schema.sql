@@ -44,7 +44,7 @@ alter table public.profiles add column if not exists banned_at timestamptz;
 -- Admin check without RLS recursion (security definer).
 create or replace function public.is_admin()
 returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin');
+  select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin' and not banned);
 $$;
 create or replace function public.is_banned()
 returns boolean language sql stable security definer set search_path = public as $$
@@ -101,7 +101,7 @@ create policy libraries_update_own on public.libraries
   for update using (auth.uid() = user_id and not public.is_banned()) with check (auth.uid() = user_id and not public.is_banned());
 drop policy if exists libraries_delete_own on public.libraries;
 create policy libraries_delete_own on public.libraries
-  for delete using (auth.uid() = user_id);
+  for delete using (auth.uid() = user_id and not public.is_banned());
 
 -- app_config: anyone may read (announcement), only admin writes.
 drop policy if exists app_config_read on public.app_config;
@@ -143,11 +143,22 @@ drop policy if exists avatars_write_own on storage.objects;
 create policy avatars_write_own on storage.objects
   for insert with check (
     bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.is_banned()
   );
 drop policy if exists avatars_update_own on storage.objects;
 create policy avatars_update_own on storage.objects
   for update using (
     bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.is_banned()
+  ) with check (
+    bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.is_banned()
+  );
+drop policy if exists avatars_delete_own on storage.objects;
+create policy avatars_delete_own on storage.objects
+  for delete using (
+    bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.is_banned()
   );
 
 -- ============================================================
@@ -202,10 +213,10 @@ create policy user_devices_admin_read on public.user_devices
   for select using (public.is_admin());
 drop policy if exists user_devices_insert_own on public.user_devices;
 create policy user_devices_insert_own on public.user_devices
-  for insert with check (auth.uid() = user_id);
+  for insert with check (auth.uid() = user_id and not public.is_banned());
 drop policy if exists user_devices_update_own on public.user_devices;
 create policy user_devices_update_own on public.user_devices
-  for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  for update using (auth.uid() = user_id and not public.is_banned()) with check (auth.uid() = user_id and not public.is_banned());
 -- No delete policy for users; rows cascade away with the account.
 
 -- ---------- account deletion requests ----------

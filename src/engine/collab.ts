@@ -13,7 +13,8 @@
 // while signed in — the UI labels it as on-device, never as synced.
 
 import type { Track } from '../types';
-import { currentSession, loadSupabaseConfig } from './supabase';
+import { currentSession, freshAccessToken, loadSupabaseConfig } from './supabase';
+import { fetchWithTimeout } from './timeout';
 
 export type SharedRole = 'owner' | 'editor' | 'local';
 export interface SharedPlaylist {
@@ -49,10 +50,17 @@ export const isInviteCode = (v: string) => /^[A-Z0-9]{6,12}$/.test(normalizeInvi
 
 /** What may leave the device for a shared track: metadata only. */
 export function sanitizeTrackForShare(tr: Track): Track {
+  // Base64/blob covers (local files, custom uploads) must never leave
+  // the device: they bloat the shared row/local store by hundreds of
+  // KB per track and leak embedded artwork. Only bounded http(s)
+  // cover URLs are shared; receivers re-resolve official artwork.
+  const cover = tr.cover && /^https?:\/\//i.test(tr.cover) && tr.cover.length <= 2048
+    ? tr.cover : '';
   return {
     id: tr.id, source: tr.source, sourceId: tr.sourceId,
-    title: tr.title, artist: tr.artist, album: tr.album, albumId: tr.albumId,
-    artistId: tr.artistId, cover: tr.cover, duration: tr.duration,
+    title: (tr.title || '').slice(0, 300), artist: (tr.artist || '').slice(0, 300),
+    album: tr.album?.slice(0, 300), albumId: tr.albumId,
+    artistId: tr.artistId, cover, duration: tr.duration,
     year: tr.year, language: tr.language, explicit: tr.explicit,
   };
 }
@@ -102,40 +110,33 @@ function mutateLocal(id: string, fn: (p: SharedPlaylist) => SharedPlaylist | nul
 export const collabOnline = () =>
   typeof navigator === 'undefined' || navigator.onLine !== false;
 export const collabSignedIn = () => !!currentSession()?.userId;
-const useCloud = () => collabSignedIn() && collabOnline() && !!loadSupabaseConfig();
+const cloudAvailable = () => collabSignedIn() && collabOnline() && !!loadSupabaseConfig();
 
-let refreshedToken = '';
 async function accessToken(): Promise<string> {
-  const cfg = loadSupabaseConfig();
-  const s = currentSession();
-  if (!cfg || !s) throw new Error('signed-out');
-  if (Date.now() < s.expiresAt - 60_000) return s.accessToken;
-  if (refreshedToken) return refreshedToken;
-  if (!s.refreshToken) return s.accessToken;
-  // Refresh for this session only; supabase.ts owns persisting sessions.
-  const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
-    method: 'POST',
-    headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: s.refreshToken }),
-  }).catch(() => null);
-  const data = res ? await res.json().catch(() => ({})) as { access_token?: string } : {};
-  refreshedToken = data.access_token || s.accessToken;
-  return refreshedToken;
+  // supabase.ts owns the session and its single-flight, cross-tab
+  // locked refresh. Collab used to refresh on its own and cache the
+  // token forever: that rotated the refresh token out from under the
+  // persisted session (breaking the other session) and then kept
+  // sending an expired token for a possibly different user.
+  return freshAccessToken();
 }
 
 async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
-  const res = await fetch(`${cfg.url}/rest/v1${path}`, {
+  const me = currentSession()?.userId;
+  const token = await accessToken();
+  if (currentSession()?.userId !== me) throw new Error('session-changed');
+  const res = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
     ...init,
     headers: {
       apikey: cfg.anonKey,
-      Authorization: `Bearer ${await accessToken()}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       Prefer: 'return=representation',
       ...(init.headers || {}),
     },
-  });
+  }, 20_000);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = String((data as { message?: string })?.message || res.status);
@@ -204,7 +205,7 @@ async function listCloud(): Promise<SharedPlaylist[]> {
 export interface SharedListResult { playlists: SharedPlaylist[]; mode: 'cloud' | 'local' }
 
 export async function listSharedPlaylists(): Promise<SharedListResult> {
-  if (!useCloud()) return { playlists: loadLocalShared(), mode: 'local' };
+  if (!cloudAvailable()) return { playlists: loadLocalShared(), mode: 'local' };
   // Signed in but the cloud read failed (e.g. collab.sql not run yet):
   // show the on-device lists rather than an empty screen, mode stays
   // honest via the thrown error the caller may surface. We rethrow only
@@ -224,7 +225,7 @@ export async function createSharedPlaylist(
 ): Promise<SharedPlaylist> {
   const cleanName = name.trim().slice(0, 80);
   if (!cleanName) throw new Error('name-required');
-  if (!useCloud()) return createLocal(cleanName, tracks);
+  if (!cloudAvailable()) return createLocal(cleanName, tracks);
   const me = currentSession()!.userId;
   // Invite-code collision is a unique-violation: retry with a fresh code.
   let row: PlaylistRow | undefined;
@@ -255,7 +256,7 @@ export async function createSharedPlaylist(
 export async function joinSharedPlaylist(code: string): Promise<SharedPlaylist> {
   const clean = normalizeInviteCode(code);
   if (!isInviteCode(clean)) throw new Error('invite-invalid');
-  if (!useCloud()) {
+  if (!cloudAvailable()) {
     const found = loadLocalShared().find((p) => p.inviteCode === clean);
     if (!found) throw new Error('invite-needs-signin');
     return found;
@@ -286,7 +287,7 @@ export async function addToSharedPlaylist(
   const fresh = dedupeTracks(tracks.map(sanitizeTrackForShare))
     .filter((tr) => !pl.tracks.some((x) => x.id === tr.id));
   if (!fresh.length) return pl;
-  if (pl.source === 'local' || !useCloud()) {
+  if (pl.source === 'local' || !cloudAvailable()) {
     const next = { ...pl, tracks: [...pl.tracks, ...fresh] };
     if (pl.source === 'local') mutateLocal(pl.id, () => next);
     return next;
@@ -299,7 +300,7 @@ export async function removeFromSharedPlaylist(
   pl: SharedPlaylist, trackId: string,
 ): Promise<SharedPlaylist> {
   const next = { ...pl, tracks: pl.tracks.filter((tr) => tr.id !== trackId) };
-  if (pl.source === 'local' || !useCloud()) {
+  if (pl.source === 'local' || !cloudAvailable()) {
     if (pl.source === 'local') mutateLocal(pl.id, () => next);
     return next;
   }
@@ -312,7 +313,7 @@ export async function removeFromSharedPlaylist(
 
 /** Owner deletes the list for everyone; an editor leaves it. */
 export async function deleteOrLeaveSharedPlaylist(pl: SharedPlaylist): Promise<void> {
-  if (pl.source === 'local' || !useCloud()) {
+  if (pl.source === 'local' || !cloudAvailable()) {
     if (pl.source === 'local') mutateLocal(pl.id, () => null);
     return;
   }

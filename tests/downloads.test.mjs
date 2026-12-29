@@ -40,5 +40,7 @@ test('download resume helpers still behave', () => {
   assert.equal(parseContentRange(null), null);
   assert.equal(resumeDecision(206, 100, 'bytes 100-199/1000'), 'append');
   assert.equal(resumeDecision(200, 100, null), 'restart');
-  assert.equal(resumeDecision(416, 100, null), 'fail');
+  assert.equal(resumeDecision(416, 100, null), 'restart'); // 416 without a stated total proves nothing
+  assert.equal(resumeDecision(416, 100, 'bytes */100'), 'append'); // stated total == held bytes: complete
+  assert.equal(resumeDecision(416, 100, 'bytes */1000'), 'restart'); // incomplete partial
 });

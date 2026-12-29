@@ -40,3 +40,7 @@ create policy libraries_update_own on public.libraries for update using (auth.ui
 -- Admin bans/unbans from the app (profiles_update_own admin branch). Banned
 -- users can still read their profile (to see the ban screen) but cannot
 -- write profile/library; the app blocks all use while banned.
+
+-- Full banned-write closure (shared playlists, devices, avatars,
+-- library delete, banned-admin) lives in banned-permissions.sql —
+-- run that file too; this file alone does not close those paths.

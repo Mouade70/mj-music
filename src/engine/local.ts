@@ -12,7 +12,7 @@ import type { Track } from '../types';
 
 export const AUDIO_EXTS = ['mp3', 'm4a', 'aac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'flac', 'webm', 'mp4'];
 export const AUDIO_ACCEPT =
-  'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.webm';
+  'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.webm,.mp4';
 
 export function isAudioFile(name: string, type = ''): boolean {
   if (type.startsWith('audio/')) return true;
@@ -336,12 +336,16 @@ async function pictureDataUrl(pic?: LocalMeta['picture']): Promise<string> {
     // Downscale big embedded covers so library rows stay light.
     if (typeof createImageBitmap === 'function') {
       const bmp = await createImageBitmap(new Blob([pic.data as BlobPart], { type: pic.mime }));
-      const scale = Math.min(1, 600 / Math.max(bmp.width, bmp.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bmp.width * scale));
-      canvas.height = Math.max(1, Math.round(bmp.height * scale));
-      canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.85);
+      try {
+        const scale = Math.min(1, 600 / Math.max(bmp.width, bmp.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bmp.width * scale));
+        canvas.height = Math.max(1, Math.round(bmp.height * scale));
+        canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.85);
+      } finally {
+        bmp.close(); // GPU/bitmap memory is not GC-managed on phones
+      }
     }
   } catch { /* fall through to raw */ }
   if (pic.data.length > 1024 * 1024) return '';

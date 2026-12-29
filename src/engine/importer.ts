@@ -7,6 +7,7 @@
 // password, and fall back to direct reads / export files when needed.
 
 import { decode } from '../types';
+import { fetchWithTimeout } from './timeout';
 
 export interface ImportItem {
   title: string;
@@ -333,7 +334,7 @@ export function parseAppleXML(text: string, name = 'Apple Music import'): Import
 export async function fetchViaImportApi(url: string): Promise<ImportedList> {
   let res: Response;
   try {
-    res = await fetch(`/api/import?url=${encodeURIComponent(url.trim())}`);
+    res = await fetchWithTimeout(`/api/import?url=${encodeURIComponent(url.trim())}`, {}, 45_000);
   } catch {
     throw new TypeError('import api unreachable');
   }
@@ -398,7 +399,7 @@ async function fetchDeezerPlaylistDirect(url: string): Promise<ImportedList> {
   const items: ImportItem[] = [];
   try {
     while (next) {
-      const res = await fetch(next);
+      const res = await fetchWithTimeout(next, {}, 15_000);
       if (!res.ok) throw new Error(`Deezer answered HTTP ${res.status}. The playlist may be private.`);
       const json: any = await res.json();
       if (json?.error) {
@@ -458,8 +459,9 @@ async function fetchSpotifyPlaylistDirect(url: string): Promise<ImportedList> {
 
   let name = 'Spotify playlist';
   try {
-    const oembed = await fetch(
+    const oembed = await fetchWithTimeout(
       `https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/playlist/${id}`)}`,
+      {}, 10_000,
     );
     if (oembed.ok) {
       const json: any = await oembed.json();
@@ -469,7 +471,7 @@ async function fetchSpotifyPlaylistDirect(url: string): Promise<ImportedList> {
 
   let html: string;
   try {
-    const res = await fetch(`https://open.spotify.com/embed/playlist/${id}`);
+    const res = await fetchWithTimeout(`https://open.spotify.com/embed/playlist/${id}`, {}, 15_000);
     if (!res.ok) throw exportNeeded;
     html = await res.text();
   } catch (e) {
