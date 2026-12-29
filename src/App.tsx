@@ -6,18 +6,13 @@ import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
 import { fetchLyrics, lyricIndexAt, leadFor, type LyricLine } from './engine/lyrics';
-import { alignLyricsForTrack } from './engine/align';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
-import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
-import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
-import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymusic';
+import type { ImportedList } from './engine/importer';
 import { countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize, formatBytes } from './engine/downloads';
-import { AUDIO_ACCEPT, importAudioFiles, listLocalTracks, localFilesSize, updateLocalTrack, deleteLocalTrack } from './engine/local';
 import { searchAll, searchSuggestions } from './engine/search';
 import { COUNTRIES, countryName, flagUrl, guessCountry, detectCountryByIp, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
-import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
 import { Logo } from './components/Logo';
@@ -42,6 +37,16 @@ import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, me
 import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
 import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
+
+/* Secondary engines load on first use, not on app open: import /
+   export / TuneMyMusic / local-file parsing / lyrics alignment are
+   ~90KB of the first-paint bundle nobody needs to see Home. */
+const AUDIO_ACCEPT = 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.webm,.mp4';
+const loadLocal = () => import('./engine/local');
+const loadMirror = () => import('./engine/mirror');
+const loadTmm = () => import('./engine/tunemymusic');
+const downloadTextLazy = (name: string, text: string) =>
+  void loadMirror().then((m) => m.downloadText(name, text));
 
 type SettingsScreen = 'main' | 'account' | 'profile' | 'appearance'
   | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about';
@@ -235,7 +240,7 @@ export default function App() {
     else if ((history.state as { mjNav?: number } | null)?.mjNav == null)
       history.replaceState({ mjNav: navId.current }, '', location.href);
     consumeLaunchedFiles((files) => {
-      void importAudioFiles(files).then((res) => {
+      void loadLocal().then((m) => m.importAudioFiles(files)).then((res) => {
         if (res.added.length) {
           navigateRef.current({ route: { name: 'local' }, stack: [routeRef.current] });
           scheduleLibrarySync();
@@ -1478,7 +1483,7 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
       <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
       {ctx.kind === 'favorites' && <button className="btn" disabled={tmmBusy}
         onClick={async () => { setTmmBusy(true); setTmm(null);
-          try { setTmm(await createTuneMyMusicLiked(tracks)); } catch { setTmm(t.error); }
+          try { setTmm(await (await loadTmm()).createTuneMyMusicLiked(tracks)); } catch { setTmm(t.error); }
           setTmmBusy(false); }}>
         {tmmBusy ? <Spinner size={16} /> : <BrandIcon id="tunemymusic" size={20} />}{tmmBusy ? t.tmmCreating : t.tmmSend}</button>}
     </div>}
@@ -1563,15 +1568,17 @@ function PlaylistView(ctx: Ctx & { id: number }) {
           <button className="btn" disabled={!pl.tracks.length} onClick={() => play(pl.tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
         </div>
         <div className="play-row export-row">
-          {([['CSV', exportCSV], ['JSON', exportJSON], ['M3U8', exportM3U8]] as const).map(([label, fn]) => (
+          {(['CSV', 'JSON', 'M3U8'] as const).map((label) => (
             <button key={label} className="btn btn-small" disabled={!pl.tracks.length}
-              onClick={() => { const f = fn(decode(pl.name), pl.tracks); downloadText(f.filename, f.text); }}>
+              onClick={async () => { const m = await loadMirror();
+                const fn = label === 'CSV' ? m.exportCSV : label === 'JSON' ? m.exportJSON : m.exportM3U8;
+                const file = fn(decode(pl.name), pl.tracks); m.downloadText(file.filename, file.text); }}>
               <Icon name="download" size={14} />{label}</button>
           ))}
           <button className="btn btn-small" disabled={!pl.tracks.length || tmmBusy}
             onClick={async () => {
               setTmmBusy(true); setTmm(null);
-              try { setTmm(await createTuneMyMusicLink(decode(pl.name), pl.tracks)); }
+              try { setTmm(await (await loadTmm()).createTuneMyMusicLink(decode(pl.name), pl.tracks)); }
               catch { setTmm(t.error); }
               setTmmBusy(false);
             }}>
@@ -1737,7 +1744,7 @@ function AudioImportButton({ t, onDone, primary }: {
         e.target.value = '';
         if (!files.length) return;
         setBusy(`${t.importing} 0/${files.length}`);
-        const { added, failed } = await importAudioFiles(files,
+        const { added, failed } = await (await loadLocal()).importAudioFiles(files,
           (done, total) => setBusy(`${t.importing} ${done}/${total}`));
         setBusy('');
         if (added.length) showToast(`${t.localImported} · ${added.length}`, added[0].cover);
@@ -1756,8 +1763,9 @@ function LocalView(ctx: Ctx) {
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const load = useCallback(async () => {
     try {
-      setTracks(await listLocalTracks());
-      setTotal(await localFilesSize().catch(() => 0));
+      const m = await loadLocal();
+      setTracks(await m.listLocalTracks());
+      setTotal(await m.localFilesSize().catch(() => 0));
       setLoadState('ready');
     } catch { setLoadState('error'); }
   }, []);
@@ -1769,7 +1777,7 @@ function LocalView(ctx: Ctx) {
   }, [load]);
   const toggleLoop = async (tr: Track) => {
     const next = { ...tr, loop: !tr.loop };
-    await updateLocalTrack(next);
+    await (await loadLocal()).updateLocalTrack(next);
     setTracks((list) => list.map((x) => (x.id === tr.id ? next : x)));
     if (next.loop) { play([next]); setRepeat('one'); }
     showToast(`${t.loopTrack} · ${next.title}`, next.cover);
@@ -1926,7 +1934,7 @@ function ImportView(ctx: Ctx) {
   useEffect(() => { sessionStorage.removeItem('mj-shared-url'); }, []);
   const runImport = async (list: ImportedList) => {
     setBusy(true); setResult(null); setSuccess(false);
-    const { tracks, missed } = await matchItems(list.items,
+    const { tracks, missed } = await (await import('./engine/match')).matchItems(list.items,
       (done, total) => setResult(`${t.importing} ${done}/${total}`));
     // Re-importing the same Spotify/Apple/... playlist updates it in
     // place (union by track id) instead of piling up duplicates.
@@ -1943,12 +1951,12 @@ function ImportView(ctx: Ctx) {
     setBusy(true); setResult(null);
     setSuccess(false);
     try {
-      const list = await fetchPlaylistFromUrl(url);
+      const list = await (await import('./engine/importer')).fetchPlaylistFromUrl(url);
       await runImport(list);
     } catch (e) { setBusy(false); setResult(localizeError(e, t)); }
   };
   const fromFile = async (f: File) => {
-    try { await runImport(detectAndParse(f.name, await f.text())); }
+    try { await runImport((await import('./engine/importer')).detectAndParse(f.name, await f.text())); }
     catch (e) { setBusy(false); setResult(localizeError(e, t)); }
   };
   return <div className="page">
@@ -2029,7 +2037,7 @@ function SettingsView(ctx: Ctx & {
       const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
         playlists: await db.playlists.toArray(), favorites: await db.favorites.toArray(),
         history: await db.history.toArray() };
-      downloadText('mj-music-backup.json', JSON.stringify(data));
+      downloadTextLazy('mj-music-backup.json', JSON.stringify(data));
     } catch { setBackupMsg(t.genericError); }
     setBackupBusy(false);
   };
@@ -2050,7 +2058,7 @@ function SettingsView(ctx: Ctx & {
     setBackupBusy(false);
   };
   const [size, setSize] = useState(0);
-  useEffect(() => { void Promise.all([downloadsSize().catch(() => 0), localFilesSize().catch(() => 0)])
+  useEffect(() => { void Promise.all([downloadsSize().catch(() => 0), loadLocal().then((m) => m.localFilesSize()).catch(() => 0)])
     .then(([a, b]) => setSize(a + b)); }, []);
   const name = ctx.profile?.name || '';
   const country = ctx.profile?.country || guessCountry();
@@ -2511,7 +2519,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
             const src = audio.src;
             if (!src && attempt < 20) { setTimeout(() => tryAlign(attempt + 1), 500); return; }
             if (!src) return;
-            void alignLyricsForTrack(id, src, l).then((aligned) => {
+            void import('./engine/align').then((m) => m.alignLyricsForTrack(id, src, l)).then((aligned) => {
               if (aligned && alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id) setLines(aligned);
             }).catch(() => {});
           };
@@ -2670,7 +2678,7 @@ function TrackMenu({ t, track, go, close, onOpenLyrics }: { t: Strings; track: T
       {track.source !== 'local' && item('radio', t.startRadio, () => void startRadio(track))}
       {track.source === 'local' && item('repeat', t.loopTrack, () => {
         const next = { ...track, loop: !track.loop };
-        void updateLocalTrack(next);
+        void loadLocal().then((m) => m.updateLocalTrack(next));
         if (next.loop) { usePlayer.getState().playTrack(next, [next]); usePlayer.getState().setRepeat('one'); }
         showToast(`${t.loopTrack} · ${next.title}`, next.cover);
       })}
@@ -2717,7 +2725,7 @@ function TrackMenu({ t, track, go, close, onOpenLyrics }: { t: Strings; track: T
           onChange={(e) => setRenameArtist(e.target.value)} placeholder={t.artistName} />
         <button className="btn btn-primary" disabled={!renameTitle.trim()} onClick={async () => {
           const next = { ...track, title: renameTitle.trim(), artist: renameArtist.trim() };
-          await updateLocalTrack(next);
+          await (await loadLocal()).updateLocalTrack(next);
           const q = usePlayer.getState();
           if (q.queue.some((x) => x.id === next.id))
             usePlayer.setState({ queue: q.queue.map((x) => (x.id === next.id ? next : x)) });
@@ -2727,7 +2735,7 @@ function TrackMenu({ t, track, go, close, onOpenLyrics }: { t: Strings; track: T
       </div>}
       {track.source === 'local' && <button className="menu-item" onClick={async () => {
         if (!window.confirm(`${t.delete}: ${track.title}`)) return;
-        await deleteLocalTrack(track.id); scheduleLibrarySync(); close();
+        await (await loadLocal()).deleteLocalTrack(track.id); scheduleLibrarySync(); close();
         window.dispatchEvent(new CustomEvent('mj-local-changed'));
       }}><Icon name="trash" size={20} />{t.delete}</button>}
       {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}

@@ -4,7 +4,10 @@ import { streamFor, suggestions, resolveSong } from './engine/saavn';
 import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
-import { localObjectUrlFor } from './engine/local';
+// Local-file engine (metadata parsers + FLAC) loads only when a
+// local track actually plays, not on app open.
+const localObjectUrlFor = (trackId: string, fresh = false, forceTranscode = false) =>
+  import('./engine/local').then((m) => m.localObjectUrlFor(trackId, fresh, forceTranscode));
 import { RequestGuard } from './engine/cache';
 import { enrichArtwork, stripYouTubeThumb } from './engine/artwork';
 

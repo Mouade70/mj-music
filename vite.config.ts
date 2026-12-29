@@ -11,7 +11,7 @@ export default defineConfig({
       filename: 'sw.ts',
       registerType: 'prompt',
       injectRegister: false,
-      manifestFilename: 'manifest-v6.webmanifest',
+      manifestFilename: 'manifest-v7.webmanifest',
       manifest: {
         id: '/',
         name: 'MJ Music',
@@ -32,7 +32,6 @@ export default defineConfig({
           {src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
           {src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
           {src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
-          {src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any'},
         ],
         shortcuts: [
           {name: 'Search', short_name: 'Search', url: '/?tab=search', icons: [{src: '/icons/icon-192.png', sizes: '192x192'}]},
@@ -69,4 +68,17 @@ export default defineConfig({
       devOptions: {enabled: false},
     }),
   ],
+  build: {
+    // Vendor code in its own long-cached chunk: app updates no longer
+    // re-download React/Dexie, and chunks parse in parallel on open.
+    rollupOptions: {
+      output: {
+        manualChunks: (id: string) => {
+          if (/node_modules\/(react|react-dom|scheduler|zustand)\//.test(id)) return 'vendor';
+          if (id.includes('node_modules/dexie/')) return 'data';
+          return undefined;
+        },
+      },
+    },
+  },
 })

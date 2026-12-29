@@ -3220,3 +3220,26 @@ html.is-standalone .dock{padding-bottom:env(safe-area-inset-bottom)}
   display:grid;place-items:center}
 .pick-card{flex-basis:min(80vw,400px)}
 .pick-shelf{gap:18px}
+
+/* ============================================================
+   Startup / fill fix (2026-12-29 phone screenshots): Top Picks
+   card did not fill the width and the next card's dark edge
+   showed as a black line at the right. The card now spans the
+   full shelf width (next card fully off-screen, no sliver),
+   shadow softened so nothing clips into a line.
+   ============================================================ */
+.page{width:100%}
+.pick-shelf{gap:12px}
+.pick-card,.pick-card.skeleton{flex-basis:100%;max-width:none;
+  box-shadow:0 10px 28px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.12)}
+@media (min-width:700px){
+  .pick-card,.pick-card.skeleton{flex-basis:calc(50% - 6px)}
+}
+@media (min-width:900px){
+  .pick-card,.pick-card.skeleton{flex-basis:calc(33.333% - 8px)}
+}
+@media (min-width:1280px){
+  .pick-card,.pick-card.skeleton{flex-basis:calc(25% - 9px)}
+}
+/* Pick shelf snaps fully: no half-clipped card at either edge. */
+.pick-shelf{scroll-snap-type:x mandatory}

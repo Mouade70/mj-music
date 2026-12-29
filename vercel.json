@@ -80,7 +80,7 @@
       ]
     },
     {
-      "source": "/manifest-v5.webmanifest",
+      "source": "/manifest-v7.webmanifest",
       "headers": [
         {
           "key": "Cache-Control",

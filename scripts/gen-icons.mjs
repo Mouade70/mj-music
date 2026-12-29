@@ -25,15 +25,17 @@ function png(size, rounded) {
   const raw = Buffer.alloc(size * (size * 4 + 1));
   const u = size / 512;
   const inBar = (x, y, bx, by, bw, bh) => {
-    const r = 26, cx = Math.max(bx + r, Math.min(x, bx + bw - r));
+    const r = Math.min(26, bw / 2), cx = Math.max(bx + r, Math.min(x, bx + bw - r));
     const cy = Math.max(by + r, Math.min(y, by + bh - r));
     return (x - cx) ** 2 + (y - cy) ** 2 <= r * r &&
       x >= bx && x <= bx + bw && y >= by && y <= by + bh;
   };
+  // Glyph inside the maskable safe zone: the old full-bleed glyph
+  // made Android's splash icon enormous.
   const glyph = (x, y) =>
-    inBar(x, y, 88, 138, 52, 236) || inBar(x, y, 164, 198, 52, 116) ||
-    inBar(x, y, 230, 138, 52, 236) || inBar(x, y, 296, 198, 52, 116) ||
-    inBar(x, y, 372, 138, 52, 236);
+    inBar(x, y, 128, 176, 40, 160) || inBar(x, y, 186, 216, 40, 80) ||
+    inBar(x, y, 244, 176, 40, 160) || inBar(x, y, 302, 216, 40, 80) ||
+    inBar(x, y, 360, 176, 40, 160);
   const c1 = [255, 92, 115], c2 = [250, 45, 72], c3 = [255, 122, 24];
   for (let py = 0; py < size; py++) {
     const row = py * (size * 4 + 1);
@@ -72,7 +74,7 @@ console.log('icons generated');
 // the wave-M glyph centered. Generated at build (text-only repo push).
 function splash(w, h) {
   const raw = Buffer.alloc(h * (w * 4 + 1));
-  const s = Math.min(w, h) * 0.34, ox = (w - s) / 2, oy = (h - s) / 2, u = s / 512;
+  const s = Math.min(w, h) * 0.22, ox = (w - s) / 2, oy = (h - s) / 2, u = s / 512;
   const inBar = (x, y, bx, by, bw, bh) => {
     const r = 26, cx = Math.max(bx + r, Math.min(x, bx + bw - r));
     const cy = Math.max(by + r, Math.min(y, by + bh - r));

@@ -19,7 +19,7 @@ let clearGeneration = 0; // bumped on MJ_CLEAR_RUNTIME
 const precacheUrls = [...new Set([
   '/',
   '/index.html',
-  '/manifest-v6.webmanifest',
+  '/manifest-v7.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/maskable-512.png',

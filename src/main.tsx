@@ -10,6 +10,14 @@ initPwa();
 createRoot(document.getElementById('root')!).render(
   <StrictMode><App /></StrictMode>,
 );
+// Fade the instant shell once React has painted underneath it.
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const shell = document.getElementById('mj-shell');
+  if (!shell) return;
+  shell.style.opacity = '0';
+  shell.style.pointerEvents = 'none';
+  setTimeout(() => shell.remove(), 300);
+}));
 
 if ('serviceWorker' in navigator) {
   let reloading = false;
