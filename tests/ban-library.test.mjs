@@ -37,3 +37,8 @@ test('ban screen copy, support mailto, all languages',()=>{
  assert.equal((i18n.match(/bannedTitle:/g)||[]).length,2);
  assert.equal((fr.match(/bannedTitle:/g)||[]).length,3);
  assert.equal((ru.match(/bannedTitle:/g)||[]).length,4);});
+test('ban title visible in light and dark themes',()=>{
+ const css=read('../src/styles.css');
+ assert.match(css,/\.ban-screen\{[^}]*background:var\(--bg\);color:var\(--label\)/);
+ assert.match(css,/\.ban-screen h1\{[^}]*color:var\(--label\)/);
+ assert.doesNotMatch(css,/\.ban-screen\{[^}]*var\(--text/);});
