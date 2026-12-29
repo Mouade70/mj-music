@@ -16,7 +16,7 @@ test('account photo from Google metadata, not initials', () => {
 });
 test('admin restored: role fetch retries auth, settings Admin row', () => {
   assert.match(supa, /forceRefresh/);
-  assert.match(app, /label="Admin"/);
+  assert.match(app, /label=\{t\.adminLabel\}/);
 });
 test('no red bottom bar: neutral theme/manifest', () => {
   assert.doesNotMatch(vite, /theme_color: '#FA2D48'/);

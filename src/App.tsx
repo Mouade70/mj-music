@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
-import { T, LANGUAGES, detectLang, isRtlLang, type Lang, type Strings } from './i18n';
+import { T, LANGUAGES, detectLang, isRtlLang, localizedTerm, localizeError, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
@@ -27,7 +27,7 @@ import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
 import { CollabSection } from './components/Collab';
-import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
+import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, libraryPending, pullLibrary, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
@@ -54,8 +54,7 @@ type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
 const homeLabel = (t: Strings) => t.home;
 const newLabel = (t: Strings) => t.new;
-const SHELF_AR: Record<string, string> = { 'Trending now': 'رائج الآن', 'Popular right now': 'الأكثر شعبية الآن', 'Chart toppers': 'متصدرو القوائم', 'Daily Mix': 'مزيج يومي', 'More like your favorites': 'يشبه مفضلاتك', 'Discover Weekly': 'اكتشاف الأسبوع' };
-const shelfTitle = (title: string, lang: Lang) => (lang === 'ar' ? SHELF_AR[title] || title : title);
+const shelfTitle = (title: string, lang: Lang) => localizedTerm(title, lang);
 
 
 export default function App() {
@@ -89,13 +88,15 @@ export default function App() {
           countrySet: local?.countrySet,
           avatarUrl: me?.avatarUrl || local?.avatarUrl,
         });
-        if (!local) await pullLibrary().catch(() => false);
-        scheduleLibrarySync(800); // upload existing local library
+        await pullLibrary().catch(() => false);
+        scheduleLibrarySync(800); // upload existing/imported local library
       }
     })();
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
     const onAccount = () => scheduleLibrarySync(800);
     window.addEventListener('mj-account', onAccount);
+    const onOnline = () => { if (libraryPending()) scheduleLibrarySync(600); };
+    window.addEventListener('online', onOnline);
     // Country auto-detect by IP until the user picks one themselves.
     const stored = loadProfile();
     if (stored && !stored.countrySet)
@@ -242,9 +243,9 @@ export default function App() {
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
       {!nowOpen && <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
-        {current && <MiniPlayer onOpen={() => setNowOpen(true)} />}
+        {current && <MiniPlayer t={t} onOpen={() => setNowOpen(true)} />}
         <div className="tabrow">
-          <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label="Main">
+          <GlassSurface as="nav" className="tabbar" contentClassName="tabbar-content" aria-label={t.mainNavigation}>
             <span className="tab-lens" aria-hidden="true"
               style={{ transform: `translateX(${(isRtlLang(lang) ? -1 : 1) * activeTab * 100}%)` }} />
             {tabs.map((x, i) => (
@@ -310,7 +311,8 @@ function Avatar({ profile, className = '' }: { profile: Profile | null; classNam
 const SEAL_PATH = "M22.65 12.00 L22.24 12.90 L21.38 13.65 L20.84 14.37 L20.95 15.26 L21.31 16.34 L21.22 17.32 L20.42 17.89 L19.30 18.12 L18.47 18.47 L18.12 19.30 L17.89 20.42 L17.33 21.22 L16.34 21.31 L15.26 20.95 L14.37 20.84 L13.65 21.38 L12.90 22.24 L12.00 22.65 L11.10 22.24 L10.35 21.38 L9.63 20.84 L8.74 20.95 L7.66 21.31 L6.68 21.22 L6.11 20.42 L5.88 19.30 L5.53 18.47 L4.70 18.12 L3.58 17.89 L2.78 17.33 L2.69 16.34 L3.05 15.26 L3.16 14.37 L2.62 13.65 L1.76 12.90 L1.35 12.00 L1.76 11.10 L2.62 10.35 L3.16 9.63 L3.05 8.74 L2.69 7.66 L2.78 6.67 L3.58 6.11 L4.70 5.88 L5.53 5.53 L5.88 4.70 L6.11 3.58 L6.67 2.78 L7.66 2.69 L8.74 3.05 L9.63 3.16 L10.35 2.62 L11.10 1.76 L12.00 1.35 L12.90 1.76 L13.65 2.62 L14.37 3.16 L15.26 3.05 L16.34 2.69 L17.32 2.78 L17.89 3.58 L18.12 4.70 L18.47 5.53 L19.30 5.88 L20.42 6.11 L21.22 6.68 L21.31 7.66 L20.95 8.74 L20.84 9.63 L21.38 10.35 L22.24 11.10 Z";
 function VerifiedBadge({ track }: { track: Track }) {
   if (!isVerifiedArtist(track)) return null;
-  return <span className="verified-badge" role="img" aria-label="Verified artist" title="Verified artist">
+  const label = T[detectLang()].verifiedArtist;
+  return <span className="verified-badge" role="img" aria-label={label} title={label}>
     <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
       <path fill="#1d9bf0" d={SEAL_PATH} />
       <path fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" d="M8.2 12.4l2.5 2.5 5-5.4" />
@@ -375,10 +377,10 @@ function NotificationsView(ctx: Ctx) {
       <div className="notif-card"><Icon name="bell" size={20} /><p dir="auto">{ctx.announcement}</p></div></section>}
     {sync.state === 'error' && <section className="section">
       <div className="notif-card"><Icon name="bell" size={20} />
-        <p>{ctx.lang === 'ar' ? 'مكتبتك ما ترفعتش للحساب. افتح الإعدادات واضغط مزامنة الآن.' : 'Your library did not upload. Open Settings and tap Sync Now.'}</p></div></section>}
+        <p>{t.libraryUploadFailed}</p></div></section>}
     {sync.state === 'ok' && currentSession() && <section className="section">
       <div className="notif-card"><Icon name="check" size={20} />
-        <p>{ctx.lang === 'ar' ? 'مكتبتك محفوظة في حسابك.' : 'Your library is saved to your account.'}</p></div></section>}
+        <p>{t.librarySaved}.</p></div></section>}
     {!!followed.data?.length && <section className="section"><h2 className="notif-heading">{t.followedArtists}</h2>
       <div className="notif-list">{followed.data.map((tr) => (
         <button key={tr.id} className="notif-row" onClick={() => play(tr, followed.data || [tr])}>
@@ -534,10 +536,10 @@ function Browse(ctx: Ctx) {
     <PageHeader ctx={ctx} title={newLabel(t)} />
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
     <Section title={t.genres} t={t}><div className="grid">
-      {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{g}</button>)}
+      {GENRES.map((g) => <button key={g} className="tile" onClick={() => ctx.go({ name: 'search', q: `${g} hits` })}>{localizedTerm(g, ctx.lang)}</button>)}
     </div></Section>
     <Section title={t.moods} t={t}><div className="chip-row">
-      {MOODS.map((m) => <button key={m} className="chip" onClick={() => ctx.go({ name: 'search', q: `${m} playlist` })}>{m}</button>)}
+      {MOODS.map((m) => <button key={m} className="chip" onClick={() => ctx.go({ name: 'search', q: `${m} playlist` })}>{localizedTerm(m, ctx.lang)}</button>)}
     </div></Section>
     <Section title={t.topCharts} t={t}>
       <div className="chip-row">{BROWSE_COUNTRIES.map((c) => (
@@ -552,7 +554,7 @@ function RadioView(ctx: Ctx) {
   const { t } = ctx;
   const recent = useLive(async () => { const tr = (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track; return tr ? (await enrichArtwork([tr]))[0] : tr; }, []);
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
-    name: `${g} ${t.radio}`, tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
+    name: `${localizedTerm(g, ctx.lang)} ${t.radio}`, tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
   }))), []);
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
@@ -623,7 +625,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
           <button key={tr.id} className="chip" onClick={() => setQ(`${tr.title} ${tr.artist}`)}>{tr.title}</button>))}</div>
       </Section>}
       <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
-        <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{g}</button>))}</div>
+        <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{localizedTerm(g, ctx.lang)}</button>))}</div>
       <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}><Rows tracks={browseQ.data || []} ctx={ctx} numbered /></Section>
     </>}
     {sugg.length > 0 && <div className="sugg-list" role="listbox" aria-label={t.search}>
@@ -651,11 +653,11 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       </Section>}
       {(cat==='all'||cat==='artists') && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {facets && <div className="chip-row">
-      <button aria-pressed={!genre} className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>All</button>
-      {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} aria-pressed={genre===g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{g} {n}</button>)}
+      <button aria-pressed={!genre} className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>{t.all}</button>
+      {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} aria-pressed={genre===g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{localizedTerm(g, ctx.lang)} {n}</button>)}
       <button aria-pressed={explicit==='clean'} className={'chip'+(explicit==='clean'?' active':'')} onClick={()=>setExplicit(explicit==='clean'?'all':'clean')}>{t.cleanOnly}</button>
-      <button aria-pressed={sort==='popularity'} className={'chip'+(sort==='popularity'?' active':'')} onClick={()=>setSort(sort==='popularity'?'relevance':'popularity')}>Popular</button>
-      <button aria-pressed={sort==='newest'} className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>Newest</button>
+      <button aria-pressed={sort==='popularity'} className={'chip'+(sort==='popularity'?' active':'')} onClick={()=>setSort(sort==='popularity'?'relevance':'popularity')}>{t.popular}</button>
+      <button aria-pressed={sort==='newest'} className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>{t.newest}</button>
     </div>}
       {explicit==='clean' && <p className="filter-note">{t.cleanNote}</p>}
       {failedSources.length > 0 && failedSources.length < 4 && (
@@ -738,6 +740,7 @@ function Library(ctx: Ctx) {
         <Icon name="chevR" size={16} className="rtl-flip dim" />
       </button>))}</div>
     <button className="btn library-import-btn" onClick={() => ctx.go({ name: 'import' })}><Icon name="import" size={18} />{t.importLib}</button>
+    <UploadLibraryButton t={t} />
     <Section title={t.playlists} t={t}>
       <div className="shelf">
         <button className="card" onClick={() => setCreating(true)}>
@@ -809,11 +812,10 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
     setBusy(true);
     const plName = `${name} · ${destName}`;
     const existing = (await db.playlists.toArray()).find((x) => x.name === plName);
-    if (existing) setSaved(`${t.tmmAlreadyMj} “${plName}”`);
-    else {
-      await db.playlists.add({ name: plName, createdAt: Date.now(), tracks }); scheduleLibrarySync();
-      setSaved(`${t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks}`);
-    }
+    if (!existing) await db.playlists.add({ name: plName, createdAt: Date.now(), tracks });
+    scheduleLibrarySync();
+    const uploaded = currentSession() ? await runLibrarySync() : false;
+    setSaved(`${existing ? t.tmmAlreadyMj : t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks} · ${uploaded ? t.librarySaved : currentSession() ? t.libraryUploadFailed : t.signInToUpload}`);
     localStorage.setItem('mj-tmm-last', JSON.stringify(
       { destination: dest, url, name, at: Date.now(), confirmed: true }));
     setBusy(false);
@@ -944,8 +946,8 @@ function PlaylistView(ctx: Ctx & { id: number }) {
             <span className="row-sub">{tr.artist}</span></span>
         </button>
         <span className="row-end">
-          <button className="icon-btn small" aria-label="Up" onClick={(e) => { e.stopPropagation(); void move(i, -1); }}>↑</button>
-          <button className="icon-btn small" aria-label="Down" onClick={(e) => { e.stopPropagation(); void move(i, 1); }}>↓</button>
+          <button className="icon-btn small" aria-label={t.moveUp} onClick={(e) => { e.stopPropagation(); void move(i, -1); }}>↑</button>
+          <button className="icon-btn small" aria-label={t.moveDown} onClick={(e) => { e.stopPropagation(); void move(i, 1); }}>↓</button>
           <button className="icon-btn small" aria-label={t.remove} onClick={async (e) => { e.stopPropagation();
             const next = { ...pl, tracks: pl.tracks.filter((_, x) => x !== i) }; setPl(next); await db.playlists.put(next); scheduleLibrarySync(); }}>
             <Icon name="trash" size={16} /></button>
@@ -1045,7 +1047,7 @@ function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
 
 /* ---------- Downloads / Import / Settings ---------- */
 function DownloadsView(ctx: Ctx) {
-  const { t, lang } = ctx;
+  const { t } = ctx;
   const quality = usePlayer((s) => s.quality);
   const [bulk, setBulk] = useState('');
   const downloadLibrary = async () => {
@@ -1057,10 +1059,10 @@ function DownloadsView(ctx: Ctx) {
     const list = [...all.values()];
     let ok = 0;
     for (let i = 0; i < list.length; i++) {
-      setBulk(`${lang === 'ar' ? 'تنزيل المكتبة' : 'Downloading library'} ${i + 1}/${list.length}`);
+      setBulk(`${t.downloadingLibrary} ${i + 1}/${list.length}`);
       try { await downloadTrack(list[i], quality); ok++; } catch { /* skip failed */ }
     }
-    setBulk(`${lang === 'ar' ? 'نزلت' : 'Downloaded'} ${ok}/${list.length}`);
+    setBulk(`${t.downloaded} ${ok}/${list.length}`);
     void load();
   };
   const [rows, setRows] = useState<{ track: Track; size: number }[]>([]);
@@ -1079,7 +1081,7 @@ function DownloadsView(ctx: Ctx) {
     <p className="detail-sub">{rows.length} {t.tracks} · {(total / 1048576).toFixed(1)} MB</p>
     <div className="play-row"><button type="button" className="btn" disabled={!!bulk && bulk.includes('/')}
       onClick={() => void downloadLibrary()}><Icon name="download" size={16} />
-      {lang === 'ar' ? 'تنزيل المكتبة للاستماع بلا نت' : 'Download library for offline'}</button></div>
+      {t.downloadLibraryOffline}</button></div>
     {bulk && <p className="import-result" role="status">{bulk}</p>}
     {tracks.length > 0 && <div className="play-row">
       <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
@@ -1103,6 +1105,27 @@ function DownloadsView(ctx: Ctx) {
   </div>;
 }
 
+/** Manual "Upload to Account" with live status (auto-upload also runs
+ *  on import/sign-in/reconnect; this is the visible retry). */
+function UploadLibraryButton({ t }: { t: Strings }) {
+  const [sync, setSync] = useState(syncStatus());
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => setSync((e as CustomEvent).detail);
+    window.addEventListener('mj-sync', on);
+    return () => window.removeEventListener('mj-sync', on);
+  }, []);
+  if (!currentSession()) return libraryPending()
+    ? <p className="import-result" role="status">{t.signInToUpload}</p> : null;
+  return <div className="play-row upload-library-row">
+    <button type="button" className="btn" disabled={busy || sync.state === 'syncing'}
+      onClick={() => { setBusy(true); void runLibrarySync().finally(() => setBusy(false)); }}>
+      <Icon name="backup" size={16} />{sync.state === 'syncing' || busy ? t.libraryUploading : t.uploadToAccount}
+    </button>
+    {sync.state === 'ok' && <span className="dim" role="status">{t.librarySaved} ✓</span>}
+    {sync.state === 'error' && <span className="dim" role="status">{t.libraryUploadFailed}</span>}
+  </div>;
+}
 function ImportView(ctx: Ctx) {
   const { t } = ctx;
   const [url, setUrl] = useState('');
@@ -1113,9 +1136,20 @@ function ImportView(ctx: Ctx) {
     setBusy(true); setResult(null); setSuccess(false);
     const { tracks, missed } = await matchItems(list.items,
       (done, total) => setResult(`${t.importing} ${done}/${total}`));
-    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks }); scheduleLibrarySync();
+    // Re-importing the same Spotify/Apple/... playlist updates it in
+    // place (union by track id) instead of piling up duplicates.
+    const name = list.name || t.importLib;
+    const existing = (await db.playlists.toArray()).find((x) => x.name === name);
+    if (existing) {
+      const have = new Set(existing.tracks.map((x) => x.id));
+      await db.playlists.put({ ...existing, tracks: [...existing.tracks, ...tracks.filter((x) => !have.has(x.id))] });
+    } else await db.playlists.add({ name, createdAt: Date.now(), tracks });
+    scheduleLibrarySync();
+    // Upload the transferred library to the account right now and say
+    // so; as guest it stays pending and uploads after sign-in.
+    const uploaded = currentSession() ? await runLibrarySync() : false;
     setBusy(false); setSuccess(true);
-    setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched}`);
+    setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched} · ${uploaded ? t.importSavedToAccount : currentSession() ? t.libraryUploadFailed : t.signInToUpload}`);
   };
   const fromUrl = async () => {
     setBusy(true); setResult(null);
@@ -1123,11 +1157,11 @@ function ImportView(ctx: Ctx) {
     try {
       const list = await fetchPlaylistFromUrl(url);
       await runImport(list);
-    } catch (e) { setBusy(false); setResult(e instanceof Error ? e.message : t.error); }
+    } catch (e) { setBusy(false); setResult(localizeError(e, t)); }
   };
   const fromFile = async (f: File) => {
     try { await runImport(detectAndParse(f.name, await f.text())); }
-    catch (e) { setBusy(false); setResult(e instanceof Error ? e.message : t.error); }
+    catch (e) { setBusy(false); setResult(localizeError(e, t)); }
   };
   return <div className="page">
     <h1 className="large-title">{t.importLib}</h1>
@@ -1147,6 +1181,7 @@ function ImportView(ctx: Ctx) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
     {result && !success && <p className="import-result" role="status">{result}</p>}
+    <UploadLibraryButton t={t} />
     <TuneMyMusicWizard t={t} lang={ctx.lang} url={url} setUrl={setUrl} busy={busy}
       result={result} success={success}
       onImportUrl={() => void fromUrl()} onImportFile={(f) => void fromFile(f)}
@@ -1240,7 +1275,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     {identity}
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
-      {isAdmin && <SettingsNavRow onOpen={open} to="account" icon="gear" tone="red" label="Admin" value={t.account} />}
+      {isAdmin && <SettingsNavRow onOpen={open} to="account" icon="gear" tone="red" label={t.adminLabel} value={t.account} />}
       <SettingsNavRow onOpen={open} to="profile" icon="flag" tone="black" label={t.profileSection}
         value={<><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</>} />
     </div>
@@ -1292,7 +1327,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
             className={`country-row ${country === c.code ? 'active' : ''}`}
             onClick={() => ctx.setProfile({ name, country: c.code, countrySet: true, avatarUrl: ctx.profile?.avatarUrl })}>
             <CountryFlag code={c.code} className="flag-img flag-row" />
-            <span className="settings-nav-label">{ctx.lang === 'ar' ? c.ar : c.en}</span>
+            <span className="settings-nav-label">{countryName(c.code, ctx.lang)}</span>
             {country === c.code && <Icon name="check" size={18} className="country-check" />}
           </button>))}
       </div>
@@ -1308,7 +1343,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
 
     {screen === 'playback' && <div className="settings-group">
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
-      <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
+      <Row label={t.equalizer}><Seg value={eq} options={[['flat', t.eqFlat], ['bass', t.eqBass], ['vocal', t.eqVocal], ['treble', t.eqTreble], ['night', t.eqNight], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
       {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
         {[60, 230, 910, 3600, 14000].map((f, i) => (
           <label key={f} className="eq-band">
@@ -1383,7 +1418,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
 }
 
 /* ---------- Player ---------- */
-function MiniPlayer({ onOpen }: { onOpen: () => void }) {
+function MiniPlayer({ t, onOpen }: { t: Strings; onOpen: () => void }) {
   const current = useCurrent();
   const playing = usePlayer((s) => s.playing); const toggle = usePlayer((s) => s.toggle);
   const next = usePlayer((s) => s.next); const prev = usePlayer((s) => s.prev);
@@ -1401,9 +1436,9 @@ function MiniPlayer({ onOpen }: { onOpen: () => void }) {
     <Cover src={current.cover} alt="" className="mini-art" />
     <div className="mini-main"><span className="mini-title">{current.title}</span>
       <span className="mini-sub">{current.artist}</span></div>
-    <button className="icon-btn" aria-label={playing ? 'Pause' : 'Play'} aria-pressed={playing}
+    <button className="icon-btn" aria-label={playing ? t.pause : t.play} aria-pressed={playing}
       onClick={(e) => { e.stopPropagation(); toggle(); }}><Icon name={playing ? 'pause' : 'play'} size={26} /></button>
-    <button className="icon-btn" aria-label="Next"
+    <button className="icon-btn" aria-label={t.nextTrack}
       onClick={(e) => { e.stopPropagation(); next(); }}><Icon name="next" size={24} /></button>
     <span className="mini-progress" style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
   </GlassSurface>;
@@ -1599,7 +1634,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
         <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
           style={{ '--pct': `${duration ? Math.min(100, (position / duration) * 100) : 0}%` } as React.CSSProperties}
-          onChange={(e) => seek(Number(e.target.value))} aria-label="Seek"
+          onChange={(e) => seek(Number(e.target.value))} aria-label={t.seek}
           onPointerDown={() => setScrubbing(true)} onPointerUp={() => setScrubbing(false)}
           onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
         <div className="scrub-times" dir="ltr">
@@ -1609,10 +1644,10 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         </div>
       </div>
       <div className="controls">
-        <button className="icon-btn big" onClick={prev} aria-label="Previous"><Icon name="prev" size={34} /></button>
-        <button className="icon-btn play-btn" onClick={toggle} aria-pressed={playing} aria-label={playing ? 'Pause' : 'Play'}>
+        <button className="icon-btn big" onClick={prev} aria-label={t.previousTrack}><Icon name="prev" size={34} /></button>
+        <button className="icon-btn play-btn" onClick={toggle} aria-pressed={playing} aria-label={playing ? t.pause : t.play}>
           <Icon name={playing ? 'pause' : 'play'} size={52} /></button>
-        <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
+        <button className="icon-btn big" onClick={() => next()} aria-label={t.nextTrack}><Icon name="next" size={34} /></button>
       </div>
       <div className="np-dock">
         <div className="np-bottom">

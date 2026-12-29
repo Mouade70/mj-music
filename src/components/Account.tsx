@@ -1,41 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Lang } from '../i18n';
+import { T, localizeError, type Lang } from '../i18n';
 import {
   currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
-  pushLibrary, pullLibrary, syncStatus, fetchAppConfig, adminListUsers, adminSetRole,
+  pushLibrary, pullLibrary, runLibrarySync, syncStatus, fetchAppConfig, adminListUsers, adminSetRole,
   adminSaveConfig, adminSetBanned, type AccountProfile, type AdminUser,
 } from '../engine/supabase';
 import { countryName, flagUrl } from '../engine/profile';
 
-const L = {
-  en: {
-    account: 'Account', guest: 'Guest', guestSub: 'Sign in to sync your library and taste across devices.',
-    email: 'Email', password: 'Password', signIn: 'Sign In', signUp: 'Create Account', google: 'Continue with Google',
-    confirm: 'Check your email for the verification code, then sign in with it.', 
-    syncNow: 'Sync Now', pull: 'Download My Library', synced: 'Synced', pulled: 'Library downloaded',
-    signOut: 'Sign Out', avatar: 'Change Photo', admin: 'Admin', users: 'Users',
-    announcement: 'Announcement', save: 'Save', role: 'Role',
-    playlists: 'playlists', favorites: 'favorites', history: 'history', taste: 'taste',
-    ban: 'Ban', unban: 'Unban', banned: 'Banned', localOnly: 'Only your account, taste and library sync. Downloads stay on this device.',
-  },
-  ar: {
-    account: 'الحساب', guest: 'ضيف', guestSub: 'سجّل دخولك لمزامنة مكتبتك وذوقك بين أجهزتك.',
-    email: 'البريد الإلكتروني', password: 'كلمة السر', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', google: 'المتابعة بـGoogle',
-    confirm: 'تحقق من بريدك، وصلك رمز التحقق، ثم سجّل الدخول به.', 
-    syncNow: 'مزامنة الآن', pull: 'تنزيل مكتبتي', synced: 'تمت المزامنة', pulled: 'نزلت المكتبة',
-    signOut: 'تسجيل الخروج', avatar: 'تغيير الصورة', admin: 'Admin', users: 'المستخدمون',
-    announcement: 'إعلان', save: 'حفظ', role: 'الدور',
-    playlists: 'قوائم', favorites: 'مفضلة', history: 'سجل', taste: 'ذوق',
-    ban: 'حظر', unban: 'رفع الحظر', banned: 'محظور', localOnly: 'تتزامن فقط حسابك وذوقك ومكتبتك. التنزيلات تبقى على هذا الجهاز.',
-  },
-} as const;
 
 export function AccountPanel({ lang, name, country, onProfile }: {
   lang: Lang; name: string; country: string;
   onProfile: (name: string, country: string, avatarUrl?: string) => void;
 }) {
-  const t = lang === 'ar' ? L.ar : L.en;
+  const base = T[lang];
+  const t = { ...base, guestSub: base.guestSub, confirm: base.confirmEmailSignIn, pull: base.pullLibraryLabel, avatar: base.changePhoto, admin: base.adminLabel, localOnly: base.localOnly };
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [me, setMe] = useState<AccountProfile | null>(null);
@@ -60,11 +39,11 @@ export function AccountPanel({ lang, name, country, onProfile }: {
       if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country, p.avatarUrl || undefined);
       if (p?.role === 'admin') {
         try { setUsers(await adminListUsers()); setAdminErr(''); }
-        catch (e) { setAdminErr(e instanceof Error ? e.message : 'error'); }
+        catch (e) { setAdminErr(localizeError(e, base)); }
         const c = await fetchAppConfig().catch(() => null);
         setAnnouncement(c?.announcement || '');
       }
-    } catch (e) { setAdminErr(e instanceof Error ? e.message : 'error'); }
+    } catch (e) { setAdminErr(localizeError(e, base)); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -76,7 +55,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
 
   const run = async (fn: () => Promise<string>) => {
     setBusy(true); setMsg('');
-    try { setMsg(await fn()); } catch (e) { setMsg(e instanceof Error ? e.message : 'error'); }
+    try { setMsg(await fn()); } catch (e) { setMsg(localizeError(e, base)); }
     setBusy(false);
     void refresh();
   };
@@ -107,11 +86,11 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         <input className="account-input" value={password} onChange={(e) => setPassword(e.target.value)}
           placeholder={t.password} aria-label={t.password} type="password" autoComplete="current-password" dir="ltr" />
         <button type="button" className="btn btn-primary account-primary" disabled={busy || !email || !password}
-          onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); return t.synced; })}>
+          onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); await runLibrarySync().catch(() => false); return t.synced; })}>
           {t.signIn}</button>
         <button type="button" className="btn account-secondary" disabled={busy}
-          onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
-          {t.google}</button>
+          onClick={() => { void signInWithGoogle().catch((e) => setMsg(localizeError(e, base))); }}>
+          {t.continueGoogle}</button>
         <button type="button" className="account-text-btn" disabled={busy || !email || password.length < 6}
           onClick={() => void run(async () =>
             (await signUp(email, password, name, country)) === 'confirm-email' ? t.confirm : t.synced)}>
@@ -129,7 +108,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
             if (me) await updateMyProfile({ name, country });
             const r = await pushLibrary();
             return `${t.synced} · ${r.playlists} ${t.playlists} · ${r.favorites} ${t.favorites}`;
-          })}><span>{t.syncNow}</span></button>
+          })}><span>{base.uploadToAccount}</span></button>
         <button type="button" className="settings-row settings-link account-row" disabled={busy}
           onClick={() => void run(async () => { await pullLibrary(); return t.pulled; })}>
           <span>{t.pull}</span></button>
@@ -138,9 +117,9 @@ export function AccountPanel({ lang, name, country, onProfile }: {
           <span>{t.signOut}</span></button>
       </div>}
       {session && <p className="settings-footnote" role="status">{
-        sync.state === 'syncing' ? (lang === 'ar' ? 'جاري رفع مكتبتك…' : 'Uploading your library…')
-        : sync.state === 'ok' ? (lang === 'ar' ? 'مكتبتك محفوظة في حسابك ✓' : 'Library saved to your account ✓')
-        : sync.state === 'error' ? (lang === 'ar' ? 'الرفع فشل، اضغط مزامنة الآن' : 'Upload failed, tap Sync Now')
+        sync.state === 'syncing' ? base.libraryUploading
+        : sync.state === 'ok' ? `${base.librarySaved} ✓`
+        : sync.state === 'error' ? base.libraryUploadFailed
         : ''}</p>}
       {msg && <p className="account-msg" role="status">{msg}</p>}
     </div>
@@ -172,8 +151,8 @@ export function AccountPanel({ lang, name, country, onProfile }: {
                 setUsers(await adminListUsers());
                 return t.synced;
               })}>
-              <option value="user">user</option>
-              <option value="admin">admin</option>
+              <option value="user">{base.userLabel}</option>
+              <option value="admin">{base.adminLabel}</option>
             </select>
           </div>
         ))}

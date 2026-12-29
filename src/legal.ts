@@ -146,4 +146,5 @@ const ar: Record<'terms' | 'privacy', LegalDoc> = {
   },
 };
 
-export const LEGAL: Record<'en'|'ar', Record<'terms' | 'privacy', LegalDoc>> = { en, ar };
+import { fr, de, es, ru, uk, zh, ja } from './legal-locales';
+export const LEGAL: Record<string, Record<'terms' | 'privacy', LegalDoc>> = { en, ar, fr, de, es, ru, uk, zh, ja };

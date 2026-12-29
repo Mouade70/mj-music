@@ -2,7 +2,7 @@ import type { Lang, Strings } from '../i18n';
 import { LEGAL } from '../legal';
 
 export function LegalPage({ lang, doc }: { lang: Lang; doc: 'terms' | 'privacy' }) {
-  const d = LEGAL[lang === 'ar' ? 'ar' : 'en'][doc];
+  const d = (LEGAL[lang] || LEGAL.en)[doc];
   return (
     <div className="page legal-page">
       <h1 className="large-title">{d.title}</h1>

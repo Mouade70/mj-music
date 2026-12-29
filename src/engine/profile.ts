@@ -44,9 +44,19 @@ export const COUNTRIES: Country[] = [
   { code: 'ua', en: 'Ukraine', ar: 'أوكرانيا' },
   { code: 'cn', en: 'China', ar: 'الصين' },
 ];
+const GLOBAL_NAME: Record<string, string> = {
+  en: 'Global', ar: 'عالمي', fr: 'Mondial', de: 'Weltweit', es: 'Global',
+  ru: 'Весь мир', uk: 'Весь світ', zh: '全球', ja: 'グローバル',
+};
 export const countryName = (code: string, lang: string) => {
+  if (code === 'global') return GLOBAL_NAME[lang] || GLOBAL_NAME.en;
   const c = COUNTRIES.find((x) => x.code === code);
   if (!c) return code.toUpperCase();
+  // Real localized country names for every UI language (not ar/en only).
+  try {
+    const name = new Intl.DisplayNames([lang], { type: 'region' }).of(code.toUpperCase());
+    if (name) return name;
+  } catch { /* older engine: fall through */ }
   return lang === 'ar' ? c.ar : c.en;
 };
 

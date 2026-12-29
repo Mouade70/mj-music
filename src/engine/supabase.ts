@@ -425,6 +425,7 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
     }),
   });
   if (!written?.[0]) throw new Error('library-not-saved');
+  clearLibraryPending();
   return { playlists: playlists.length, favorites: favorites.length, history: history.length };
 }
 
@@ -437,6 +438,18 @@ function setSyncStatus(st: SyncStatus) {
   try { localStorage.setItem('mj-sync-status', JSON.stringify(st)); } catch { /* private mode */ }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mj-sync', { detail: st }));
 }
+/* Pending-upload flag: an import made as guest (or a failed upload)
+   must not be forgotten. It survives reloads and is flushed on
+   sign-in, startup and reconnect until a push actually lands. */
+export const libraryPending = () => {
+  try { return localStorage.getItem('mj-library-pending') === '1'; } catch { return false; }
+};
+export const markLibraryPending = () => {
+  try { localStorage.setItem('mj-library-pending', '1'); } catch { /* private mode */ }
+};
+export const clearLibraryPending = () => {
+  try { localStorage.removeItem('mj-library-pending'); } catch { /* private mode */ }
+};
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight = false; let syncAgain = false;
 /** Auto-upload the library to the account. Root cause of "never
@@ -445,7 +458,8 @@ let syncInFlight = false; let syncAgain = false;
  *  triggered it, and failures were swallowed. Now every mutation and
  *  sign-in/startup schedules it, status is visible, errors retry. */
 export function scheduleLibrarySync(delayMs = 1200) {
-  if (!loadSession()?.userId) return;
+  markLibraryPending();
+  if (!loadSession()?.userId) return; // guest: flushed after sign-in
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => { void runLibrarySync(); }, delayMs);
 }
@@ -460,9 +474,7 @@ export async function runLibrarySync(): Promise<boolean> {
   } catch (e) {
     setSyncStatus({ state: 'error', at: Date.now(), error: e instanceof Error ? e.message : 'sync' });
     // One delayed retry (token refresh / network blip), then stop.
-    setTimeout(() => { void pushLibrary()
-      .then(() => setSyncStatus({ state: 'ok', at: Date.now() }))
-      .catch(() => {}); }, 8000);
+    setTimeout(() => { void runLibrarySync(); }, 8000);
     return false;
   } finally {
     syncInFlight = false;
@@ -477,9 +489,18 @@ export async function pullLibrary(): Promise<boolean> {
   const row = rows[0];
   if (!row) return false;
   await db.transaction('rw', db.playlists, db.favorites, db.history, async () => {
-    for (const p of (row.playlists || []) as { name: string; createdAt?: number; tracks?: unknown[] }[]) {
+    for (const p of (row.playlists || []) as { name: string; createdAt?: number; tracks?: { id: string }[] }[]) {
       const existing = await db.playlists.where('name').equals(p.name).first().catch(() => undefined);
-      if (!existing) await db.playlists.add({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: (p.tracks || []) as never[] });
+      if (!existing) {
+        await db.playlists.add({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: (p.tracks || []) as never[] });
+      } else {
+        // Same-name playlist on both sides (e.g. Spotify import made as
+        // guest, older copy in the account): union by track id so the
+        // following push can never delete either side's songs.
+        const have = new Set((existing.tracks as { id: string }[]).map((x) => x.id));
+        const extra = (p.tracks || []).filter((x) => x?.id && !have.has(x.id));
+        if (extra.length) await db.playlists.put({ ...existing, tracks: [...existing.tracks, ...extra] as never[] });
+      }
     }
     for (const f of row.favorites || []) await db.favorites.put(f as never);
     for (const h of row.history || []) await db.history.put(h as never);

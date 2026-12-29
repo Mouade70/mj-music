@@ -25,6 +25,20 @@ interface PlayerState {
 }
 export const audio = new Audio();
 audio.preload = 'auto';
+audio.setAttribute('playsinline', '');
+// Keep the element in the DOM: detached media elements are throttled /
+// paused by some mobile browsers when the app leaves the foreground.
+if (typeof document !== 'undefined') {
+  audio.style.display = 'none';
+  (document.body || document.documentElement).appendChild(audio);
+}
+/** User intent: true from play until an explicit pause/stop. A pause
+ *  the user did not ask for (browser backgrounding, interruption,
+ *  network stall) is resumed on return/reconnect instead of leaving
+ *  the app silently stopped. Lock-screen/headset pause goes through
+ *  pause() below, so intent is honoured there too. */
+let intendedPlaying = false;
+export const isIntendedPlaying = () => intendedPlaying;
 let order: number[] = []; // shuffled play order of queue indices
 let failures = 0;
 
@@ -50,6 +64,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   const req = playbackGuard.next();
   const s = get(); const track = current(s);
   if (!track) return;
+  intendedPlaying = true;
   const stale = () => !playbackGuard.isCurrent(req);
   set({ loading: true, error: null, position: 0, duration: track.duration || 0 });
   let url: string | null | undefined = await objectUrlFor(track.id).catch(() => null);
@@ -68,7 +83,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
     if (stale()) return;
     if (alt) url = alt.streamUrl;
   }
-  if (!url) { set({ loading: false, playing: false, error: 'unavailable' }); return; }
+  if (!url) { intendedPlaying = false; set({ loading: false, playing: false, error: 'unavailable' }); setMediaPlaybackState('none'); return; }
   // MM003: restore the persisted EQ preset before assigning src, so the
   // graph/crossOrigin are in place for this resource from the first byte.
   if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
@@ -83,7 +98,8 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
     await audio.play();
     if (stale()) return; // a newer request owns state now
     set({ playing: true, loading: false }); failures = 0;
-    setMediaPlaybackState('playing');
+    setMediaPlaybackState('playing'); updatePositionState();
+    preloadNext(get);
   } catch {
     if (!stale()) set({ playing: false, loading: false });
   }
@@ -119,9 +135,13 @@ function setMediaPlaybackState(state: 'playing' | 'paused' | 'none') {
 }
 function updateMediaSession(track: Track) {
   if (!('mediaSession' in navigator)) return;
+  const art = (size: number) => track.cover
+    ? track.cover.replace(/\/\d+x\d+bb\./, `/${size}x${size}bb.`) : '';
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title, artist: track.artist, album: track.album || 'MJ Music',
-    artwork: track.cover ? [{ src: track.cover, sizes: '500x500', type: 'image/jpeg' }] : [],
+    artwork: track.cover ? [96, 192, 384, 512, 1000].map((size) => ({
+      src: art(size), sizes: `${size}x${size}`, type: 'image/jpeg',
+    })) : [],
   });
   const st = () => usePlayer.getState();
   // MM002: explicit actions. The old handlers both called toggle(), so a
@@ -132,8 +152,49 @@ function updateMediaSession(track: Track) {
   navigator.mediaSession.setActionHandler('nexttrack', () => st().next());
   navigator.mediaSession.setActionHandler('previoustrack', () => st().prev());
   navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) st().seek(d.seekTime); });
+  try {
+    navigator.mediaSession.setActionHandler('seekbackward', (d) =>
+      st().seek(Math.max(0, audio.currentTime - (d.seekOffset || 10))));
+    navigator.mediaSession.setActionHandler('seekforward', (d) =>
+      st().seek(Math.min(audio.duration || Infinity, audio.currentTime + (d.seekOffset || 10))));
+  } catch { /* older browser */ }
 }
 
+function updatePositionState() {
+  if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
+  const duration = audio.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration, playbackRate: audio.playbackRate || 1,
+      position: Math.min(audio.currentTime || 0, duration),
+    });
+  } catch { /* unsupported */ }
+}
+/* Preload the next track's stream while this one plays, so the
+   background/lock-screen transition to the next song is instant
+   instead of a network stall with the screen off. */
+let preloadedFor = '';
+const preloadAudio = typeof Audio !== 'undefined' ? new Audio() : null;
+if (preloadAudio) preloadAudio.preload = 'auto';
+function preloadNext(get: () => PlayerState) {
+  const s = get();
+  if (!preloadAudio || s.queue.length < 2) return;
+  const pos = order.indexOf(s.index);
+  let nextIdx = order[pos + 1];
+  if (nextIdx == null && (s.repeat === 'all' || s.radio)) nextIdx = order[0];
+  const next = nextIdx != null ? s.queue[nextIdx] : undefined;
+  if (!next || next.id === preloadedFor) return;
+  preloadedFor = next.id;
+  void (async () => {
+    let url: string | null | undefined = await objectUrlFor(next.id).catch(() => null);
+    if (!url) url = streamFor(next, get().quality);
+    if (url && preloadedFor === next.id && preloadAudio.src !== url) {
+      preloadAudio.src = url;
+      preloadAudio.load();
+    }
+  })().catch(() => {});
+}
 export const usePlayer = create<PlayerState>((set, get) => ({
   queue: [], index: -1, playing: false, loading: false, position: 0, duration: 0,
   shuffle: false, repeat: 'off',
@@ -158,6 +219,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     get().playTracks(list, i);
   },
   play: () => {
+    intendedPlaying = true;
     const track = current(get());
     if (!track) return;
     if (get().loading) return; // a load for the current track is in flight
@@ -178,6 +240,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       .catch(() => { if (playbackGuard.isCurrent(req)) set({ playing: false }); });
   },
   pause: () => {
+    intendedPlaying = false;
     // Invalidate any in-flight load so it cannot start playing after the
     // user (or MediaSession) asked for silence.
     playbackGuard.invalidate();
@@ -211,7 +274,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const prevIdx = order[pos - 1] ?? order[order.length - 1];
     set({ index: prevIdx }); void loadAndPlay(get, set);
   },
-  seek: (sec) => { audio.currentTime = sec; set({ position: sec }); },
+  seek: (sec) => { audio.currentTime = sec; set({ position: sec }); updatePositionState(); },
   setShuffle: (v) => { set({ shuffle: v }); rebuildOrder(get); },
   cycleRepeat: () => set({ repeat: get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off' }),
   setQuality: (q) => {
@@ -267,15 +330,56 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   clearError: () => set({ error: null }),
 }));
 
-audio.addEventListener('timeupdate', () => { if (isCommitted()) usePlayer.setState({ position: audio.currentTime }); });
+let lastPosSync = 0;
+audio.addEventListener('timeupdate', () => {
+  if (!isCommitted()) return;
+  usePlayer.setState({ position: audio.currentTime });
+  const now = Date.now();
+  if (now - lastPosSync > 4000) { lastPosSync = now; updatePositionState(); }
+  // Warm the next stream in the last 30s even if preload was skipped.
+  if (audio.duration && audio.duration - audio.currentTime < 30)
+    preloadNext(() => usePlayer.getState());
+});
 audio.addEventListener('loadedmetadata', () => { if (isCommitted()) usePlayer.setState({ duration: audio.duration || usePlayer.getState().duration }); });
-audio.addEventListener('play', () => { if (isCommitted()) usePlayer.setState({ playing: true, loading: false }); });
-audio.addEventListener('pause', () => { if (isCommitted()) usePlayer.setState({ playing: false }); });
+audio.addEventListener('play', () => {
+  if (!isCommitted()) return;
+  usePlayer.setState({ playing: true, loading: false });
+  setMediaPlaybackState('playing'); updatePositionState();
+});
+audio.addEventListener('pause', () => {
+  if (!isCommitted()) return;
+  usePlayer.setState({ playing: false });
+  if (!intendedPlaying) setMediaPlaybackState('paused');
+});
 audio.addEventListener('waiting', () => { if (isCommitted()) usePlayer.setState({ loading: true }); });
 audio.addEventListener('playing', () => { if (isCommitted()) usePlayer.setState({ loading: false }); });
 audio.addEventListener('ended', () => {
-  if (isCommitted() && !usePlayer.getState().loading) usePlayer.getState().next(true);
+  if (!isCommitted() || usePlayer.getState().loading) return;
+  const s = usePlayer.getState();
+  const pos = order.indexOf(s.index);
+  if (order[pos + 1] == null && s.repeat !== 'all' && !s.radio) {
+    intendedPlaying = false; setMediaPlaybackState('none');
+  }
+  s.next(true);
 });
+/* Leaving the app must not stop the music. Nothing here pauses on
+   visibilitychange; instead, if the browser/OS interrupted playback
+   while the user intended to listen, resume on return/reconnect and
+   wake the EQ graph (AudioContext suspends in background on Android). */
+const resumeIfIntended = () => {
+  if (!intendedPlaying || !audio.src || audio.ended) return;
+  if (eqCtx && eqCtx.state === 'suspended') void eqCtx.resume().catch(() => {});
+  if (audio.paused && isCommitted())
+    void audio.play().then(() => setMediaPlaybackState('playing')).catch(() => {});
+};
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resumeIfIntended();
+    else updatePositionState(); // lock screen shows exact position
+  });
+  window.addEventListener('online', resumeIfIntended);
+  window.addEventListener('focus', resumeIfIntended);
+}
 audio.addEventListener('error', () => {
   const s = usePlayer.getState();
   // Ignore errors from a superseded src (rapid switching / quality swap).

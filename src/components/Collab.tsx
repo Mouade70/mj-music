@@ -4,54 +4,21 @@ import { db } from '../db';
 import { usePlayer } from '../store';
 import { fmtTime, type Track } from '../types';
 import { enrichArtwork, stripYouTubeThumb } from '../engine/artwork';
-import type { Lang } from '../i18n';
+import { T, type Lang } from '../i18n';
 import {
   addToSharedPlaylist, collabOnline, collabSignedIn, createSharedPlaylist,
   deleteOrLeaveSharedPlaylist, joinSharedPlaylist, listSharedPlaylists,
   normalizeInviteCode, removeFromSharedPlaylist, type SharedPlaylist,
 } from '../engine/collab';
 
-const L = {
-  en: {
-    title: 'Shared Playlists', create: 'Create', namePh: 'Playlist name',
-    join: 'Join', codePh: 'Invite code', invite: 'Invite code',
-    copy: 'Copy', copied: 'Copied', share: 'Share', play: 'Play',
-    songs: 'songs', members: 'members', onDevice: 'On this device',
-    owner: 'Owner', editor: 'Editor', empty: 'No shared playlists yet.',
-    addFrom: 'Add songs from', favorites: 'Favorite Songs', recent: 'Recently Played',
-    add: 'Add', added: 'Added', remove: 'Remove', del: 'Delete', leave: 'Leave',
-    confirmDelete: 'Delete for everyone?', confirmLeave: 'Leave this playlist?',
-    cancel: 'Cancel', loading: 'Loading…',
-    errCode: 'That code is not valid.',
-    errNotFound: 'No playlist with that code.',
-    errSignIn: 'Sign in to join with a code.',
-    errSetup: 'Shared playlists are not set up yet.',
-    errGeneric: 'Something went wrong. Try again.',
-  },
-  ar: {
-    title: 'قوائم مشتركة', create: 'إنشاء', namePh: 'اسم القائمة',
-    join: 'انضم', codePh: 'رمز الدعوة', invite: 'رمز الدعوة',
-    copy: 'نسخ', copied: 'تم النسخ', share: 'مشاركة', play: 'تشغيل',
-    songs: 'أغنية', members: 'أعضاء', onDevice: 'على هذا الجهاز',
-    owner: 'المالك', editor: 'محرّر', empty: 'لا قوائم مشتركة بعد.',
-    addFrom: 'أضف أغاني من', favorites: 'الأغاني المفضلة', recent: 'استمعت مؤخراً',
-    add: 'أضف', added: 'تمت الإضافة', remove: 'حذف', del: 'حذف', leave: 'مغادرة',
-    confirmDelete: 'حذف للجميع؟', confirmLeave: 'مغادرة هذه القائمة؟',
-    cancel: 'إلغاء', loading: 'جارٍ التحميل…',
-    errCode: 'هذا الرمز غير صالح.',
-    errNotFound: 'لا قائمة بهذا الرمز.',
-    errSignIn: 'سجّل دخولك للانضمام برمز.',
-    errSetup: 'القوائم المشتركة غير مهيأة بعد.',
-    errGeneric: 'حدث خطأ. حاول مجدداً.',
-  },
-} as const;
 
 interface Source { id: string; label: string; tracks: Track[] }
 
 /** Collaborative playlists entry for the Library view. Cloud when signed
  *  in (Supabase + invite code), on-device list otherwise. */
 export function CollabSection({ lang }: { lang: Lang }) {
-  const t = lang === 'ar' ? L.ar : L.en;
+  const base = T[lang];
+  const t = { ...base, title: base.sharedPlaylists, namePh: base.playlistName, codePh: base.inviteCode, invite: base.inviteCode, empty: base.noShared, recent: base.recently, del: base.delete, confirmDelete: base.confirmDeleteShared, confirmLeave: base.confirmLeaveShared, errCode: base.errInviteCode, errNotFound: base.errInviteNotFound, errSignIn: base.errSignInJoin, errSetup: base.errSharedSetup, errGeneric: base.genericError };
   const playTracks = usePlayer((s) => s.playTracks);
   const [lists, setLists] = useState<SharedPlaylist[] | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);

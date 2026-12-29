@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { LogoMark } from './Logo';
-import { LANGUAGES, type Lang, type Strings } from '../i18n';
-import { COUNTRIES, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
+import { LANGUAGES, localizeError, type Lang, type Strings } from '../i18n';
+import { COUNTRIES, countryName, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
   currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
-  pullLibrary, requestPasswordReset, resendSignupCode, resetPasswordWithCode,
+  pullLibrary, requestPasswordReset, runLibrarySync, resendSignupCode, resetPasswordWithCode,
   signIn, signInWithGoogle, signUp, verifyEmailOtp,
 } from '../engine/supabase';
 
@@ -53,6 +53,8 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 
   const finish = async () => {
     await pullLibrary().catch(() => false);
+    // Library imported as guest uploads to the account now.
+    await runLibrarySync().catch(() => false);
     onDone({ name, country, countrySet: countryTouched.current });
   };
   // OAuth return (or an existing session): never show the login form again.
@@ -63,18 +65,19 @@ export function AuthGate({ t, lang, setLang, onDone }: {
       finished.current = true;
       const me = await fetchMyProfile().catch(() => null);
       await pullLibrary().catch(() => false);
+      await runLibrarySync().catch(() => false);
       const emailName = (currentSession()?.email || '').split('@')[0];
       onDone({ name: me?.name || emailName, country: me?.country && me.country !== 'global' ? me.country : guessCountry() });
     };
     void complete();
-    const on = () => { void complete(); const err = lastAuthError(); if (err) setMsg(err); };
+    const on = () => { void complete(); const err = lastAuthError(); if (err) setMsg(localizeError(err, t)); };
     window.addEventListener('mj-account', on);
     return () => window.removeEventListener('mj-account', on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setMsg('');
-    try { await fn(); } catch (e) { setMsg(e instanceof Error ? e.message : 'error'); }
+    try { await fn(); } catch (e) { setMsg(localizeError(e, t)); }
     setBusy(false);
   };
   const switchMode = (m: Mode) => { setMode(m); setMsg(''); };
@@ -187,7 +190,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
                 <select className="auth-input" value={country} aria-label={t.country}
                   onChange={(e) => { countryTouched.current = true; setCountry(e.target.value); }}>
                   {COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.code}>{lang === 'ar' ? c.ar : c.en}</option>
+                    <option key={c.code} value={c.code}>{countryName(c.code, lang)}</option>
                   ))}
                 </select>
               </label>
@@ -222,7 +225,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
                     // Resend gives a fresh code.
                     const m = e instanceof Error ? e.message : 'error';
                     if (/weak|password should|invalid.*email/i.test(m)) throw e;
-                    setCode(''); switchMode('confirm'); setMsg(m);
+                    setCode(''); switchMode('confirm'); setMsg(localizeError(m, t));
                   }
                 })}>{t.createAccount}</button>
             )}
@@ -235,7 +238,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
             )}
             <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
             <button className="auth-google" type="button" disabled={busy}
-              onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
+              onClick={() => { void signInWithGoogle().catch((e) => setMsg(localizeError(e, t))); }}>
               <GoogleG /><span>{t.continueGoogle}</span>
             </button>
           </form>
