@@ -58,3 +58,18 @@ Run `supabase/devices-account-deletion.sql` once in the SQL Editor
   tracks added to shared playlists, and the auth user — cascading
   profile, library, devices, owned shared playlists and memberships.
   No `service_role` key exists in the client or repo.
+
+### Deletion email must be a LINK, not a code (2026-12-29)
+`POST /auth/v1/otp` (deletion confirmation) uses the **Magic Link**
+template, which previously displayed `{{ .Token }}` — so deletion
+emails arrived as codes. Fix in the Dashboard (browser step):
+Authentication → Email Templates → **Magic Link**: subject
+`Confirm deleting your MJ Music account`, body =
+`docs/supabase-magic-link-deletion-template.html` (contains
+`{{ .ConfirmationURL }}`, no `{{ .Token }}`). Also add redirect URL
+`https://mj-music-zeta.vercel.app/?delete-account=1` under
+Authentication → URL Configuration. Leave Confirm-signup and
+Reset-password templates code-based. The app sends no PKCE verifier
+for deletion (link must work on any device) and rebuilds the local
+delete intent from the fresh session when the link is opened
+elsewhere; the RPC fresh-session proof remains the guard.

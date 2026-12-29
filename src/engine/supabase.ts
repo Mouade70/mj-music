@@ -229,7 +229,23 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
       });
     }
     localStorage.removeItem(VERIFIER_KEY);
+    // Deletion link opened on another device/browser has no local
+    // intent: rebuild it from the fresh session. The server RPC still
+    // verifies the real request row + fresh-session proof.
+    try {
+      if (new URL(location.href).searchParams.get('delete-account') === '1') {
+        const sess = loadSession();
+        const existing = deleteIntent();
+        if (sess?.email && existing?.email.toLowerCase() !== sess.email.toLowerCase()) {
+          const iat = sessionIssuedAt() || Date.now();
+          localStorage.setItem(DELETE_INTENT_KEY, JSON.stringify({
+            email: sess.email, requestedAt: iat - 1000, expiresAt: Date.now() + 30 * 60_000,
+          }));
+        }
+      }
+    } catch { /* gate simply stays hidden; RPC remains the guard */ }
     clean();
+    window.dispatchEvent(new CustomEvent('mj-account'));
     return 'signed-in';
   } catch (e) {
     try { sessionStorage.setItem(AUTH_ERROR_KEY, e instanceof Error ? e.message : 'oauth-failed'); } catch { /* ignore */ }
@@ -676,22 +692,18 @@ export async function requestAccountDeletion(): Promise<DeleteIntent> {
     expiresAt: expires ? Date.parse(expires) : Date.now() + 30 * 60_000,
   };
   try { localStorage.setItem(DELETE_INTENT_KEY, JSON.stringify(intent)); } catch { /* private mode */ }
-  // Email the single-use confirmation link. create_user:false — this
-  // must never create an account, only confirm the existing one.
-  // PKCE verifier stored like Google sign-in so the return exchanges
-  // ?code= for the fresh session.
-  const redirect = `${location.origin}${location.pathname}`;
+  // Email the single-use confirmation LINK. The Magic Link template
+  // is link-only (docs/supabase-magic-link-deletion-template.html):
+  // no code is shown or required. create_user:false — this must
+  // never create an account, only confirm the existing one.
+  // No PKCE here: the verifier would tie the link to this browser,
+  // and email links are often opened on another device. Implicit
+  // hash tokens work anywhere; the RPC fresh-session proof guards it.
+  const redirect = `${location.origin}${location.pathname}?delete-account=1`;
   const body: Record<string, unknown> = {
     email: s.email, create_user: false,
     options: { email_redirect_to: redirect },
   };
-  try {
-    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-    localStorage.setItem(VERIFIER_KEY, verifier);
-    body.code_challenge = base64Url(new Uint8Array(digest));
-    body.code_challenge_method = 's256';
-  } catch { /* implicit fallback: tokens arrive in the hash */ }
   await authFetch('/otp', body);
   window.dispatchEvent(new CustomEvent('mj-account'));
   return intent;

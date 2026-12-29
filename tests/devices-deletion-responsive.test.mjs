@@ -93,3 +93,14 @@ test('responsive: tablet/laptop use the screen, phone untouched', () => {
   // No phone-width rules in the new layer (min-width only).
   assert.doesNotMatch(layer, /@media \(max-width/);
 });
+
+test('deletion email: link flow, any device, template has no code', () => {
+  const supa = read('src/engine/supabase.ts');
+  const tpl = read('docs/supabase-magic-link-deletion-template.html');
+  assert.match(tpl, /\{\{ \.ConfirmationURL \}\}/);
+  assert.doesNotMatch(tpl.split('-->')[1], /\{\{ \.Token \}\}/);
+  assert.match(supa, /delete-account=1/);
+  const req = supa.slice(supa.indexOf('requestAccountDeletion'));
+  assert.doesNotMatch(req.slice(0, req.indexOf("authFetch('/otp'")), /code_challenge/);
+  assert.match(supa, /create_user: false/);
+});

@@ -10,7 +10,7 @@ export type OAuthCallback =
 const AUTH_PARAMS = [
   'access_token', 'refresh_token', 'expires_in', 'expires_at', 'token_type',
   'provider_token', 'provider_refresh_token', 'code', 'state',
-  'error', 'error_code', 'error_description',
+  'error', 'error_code', 'error_description', 'delete-account',
 ];
 
 export function parseOAuthCallback(href: string): OAuthCallback {

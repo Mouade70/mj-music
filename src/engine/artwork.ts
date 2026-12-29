@@ -25,7 +25,12 @@ export function sizedArt(url = '', px = 400): string {
   const n = Math.max(60, Math.min(1000, Math.round(px)));
   if (isAppleArt(url)) return url.replace(/\/\d+x\d+bb\.(jpg|png)/i, `/${n}x${n}bb.$1`);
   if (isDeezerArt(url)) return url.replace(/\/\d+x\d+-/, `/${n}x${n}-`);
-  if (/saavncdn\.com/i.test(url)) return url.replace(/-\d+x\d+\.(jpg|png)/i, `-${n}x${n}.$1`);
+  if (/saavncdn\.com/i.test(url)) {
+    // Saavn CDN only serves 50/150/500 — rewriting to 160/400/700 404s
+    // and the row shows a placeholder (the "some songs have no cover" bug).
+    const snap = n <= 100 ? 50 : n <= 300 ? 150 : 500;
+    return url.replace(/-\d+x\d+\.(jpg|png)/i, `-${snap}x${snap}.$1`);
+  }
   return url;
 }
 /** Strip a YouTube thumbnail immediately (placeholder beats wrong art). */
@@ -35,13 +40,22 @@ const cache = new LruCache<string, string | null>({ maxEntries: 800, ttlMs: 24 *
 // Persist resolved artwork URLs across reloads: re-resolving every
 // cover through iTunes/Deezer on each cold start was seconds of work
 // for URLs that never change.
-const ART_LS = 'mj-artwork-v1';
+const ART_LS = 'mj-artwork-v2';
+const ART_POS_TTL = 30 * 24 * 60 * 60_000;
+const ART_NEG_TTL = 6 * 60 * 60_000; // misses retry same day, never forever
+const artStamp = new Map<string, number>();
 let artLoaded = false; let artSaveTimer: ReturnType<typeof setTimeout> | null = null;
 function loadArtCache(): void {
   if (artLoaded) return; artLoaded = true;
   try {
-    const raw = JSON.parse(localStorage.getItem(ART_LS) || '{}') as Record<string, string | null>;
-    for (const [k, v] of Object.entries(raw)) cache.set(k, v);
+    const raw = JSON.parse(localStorage.getItem(ART_LS) || '{}') as Record<string, { v: string | null; at: number }>;
+    const now = Date.now();
+    for (const [k, e] of Object.entries(raw)) {
+      if (!e || typeof e.at !== 'number') continue;
+      if (now - e.at > (e.v ? ART_POS_TTL : ART_NEG_TTL)) continue; // expired: re-resolve
+      cache.set(k, e.v); artStamp.set(k, e.at);
+    }
+    try { localStorage.removeItem('mj-artwork-v1'); } catch { /* v1 negatives never expired */ }
   } catch { /* miss */ }
 }
 function saveArtCache(): void {
@@ -49,13 +63,13 @@ function saveArtCache(): void {
   artSaveTimer = setTimeout(() => {
     artSaveTimer = null;
     try {
-      localStorage.setItem(ART_LS, JSON.stringify(Object.fromEntries(cache.entries().slice(-500))));
+      localStorage.setItem(ART_LS, JSON.stringify(Object.fromEntries(cache.entries().slice(-500).map(([k, v]) => [k, { v, at: artStamp.get(k) ?? Date.now() }]))));
     } catch { /* quota: memory cache still works */ }
   }, 500);
 }
 const inflight = new Map<string, Promise<string | null>>();
 let generation = 0;
-export function clearArtworkCache(): void { generation++; cache.clear(); inflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
+export function clearArtworkCache(): void { generation++; cache.clear(); artStamp.clear(); inflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function fetchJson(url: string, ms = 8000): Promise<any> {
@@ -86,23 +100,38 @@ interface Want { title: string; artist: string; album?: string; duration?: numbe
 interface Row { title: string; artist: string; album?: string; art: string; duration?: number }
 
 /** Confidence a catalogue row is the same recording/album. -1 = no. */
+const HONORIFIC = new Set(['cheb', 'chaba', 'cheba', 'el', 'al', 'haj', 'hadj', 'dj', 'mc', 'the']);
+const translit = (t: string) => t.split(' ').map((w) =>
+  ['el', 'al', 'il', 'ul'].includes(w) ? 'al'
+  : w.replace(/ou/g, 'u').replace(/oo/g, 'u').replace(/ee/g, 'i')
+      .replace(/ph/g, 'f').replace(/q/g, 'k').replace(/(.)\1+/g, '$1')).join(' ');
+const artistTokens = (a: string) => primaryArtist(a).split(' ').filter((w) => w && !HONORIFIC.has(w));
 export function artworkMatchScore(want: Want, row: Row): number {
   if (!row.art || isYouTubeThumb(row.art)) return -1;
   const wt = coreTitle(want.title), gt = coreTitle(row.title);
   const wa = primaryArtist(want.artist), ga = primaryArtist(row.artist);
   if (!wt || !wa || !gt || !ga) return -1;
   let score = 0;
-  if (gt === wt) score += 50;
-  else if (gt.startsWith(wt) || wt.startsWith(gt)) score += 36;
+  if (gt === wt || translit(gt) === translit(wt)) score += 50;
+  else if (gt.startsWith(wt) || wt.startsWith(gt)) score += 38;
   else {
-    const sim = stringSimilarity(gt, wt);
-    // Transliteration variants (Tamally/Tamly Maak) with exact artist.
-    if (sim >= 0.82 && ga === wa) score += 34;
+    const sim = Math.max(stringSimilarity(gt, wt), stringSimilarity(translit(gt), translit(wt)));
+    // Transliteration variants (Tamally/Tamly, Nour/Noor El Ain).
+    // Artist check below still has to pass, so a similar title by
+    // someone else can never steal the cover.
+    if (sim >= 0.7) score += Math.round(40 * sim);
     else return -1;
   }
   if (ga === wa) score += 50;
-  else if (ga.includes(wa) || wa.includes(ga)) score += 34;
-  else return -1;
+  else {
+    const wTok = artistTokens(want.artist), gTok = artistTokens(row.artist);
+    const subset = (a: string[], b: string[]) => a.length > 0 && a.every((w) => b.includes(w));
+    // "Cheb Khaled" vs "Khaled", "Amr Diab" vs "Amr Diab & ..." credits.
+    if (subset(wTok, gTok) || subset(gTok, wTok)) score += 46;
+    else if (ga.includes(wa) || wa.includes(ga)) score += 36;
+    else if (stringSimilarity(ga, wa) >= 0.86) score += 34;
+    else return -1;
+  }
   if (want.album && row.album) {
     const a = coreTitle(want.album), b = coreTitle(row.album);
     if (a && a === b) score += 16;
@@ -111,9 +140,10 @@ export function artworkMatchScore(want: Want, row: Row): number {
   if (want.duration && row.duration) {
     const d = Math.abs(want.duration - row.duration);
     if (d <= 3) score += 10;
-    else if (d > 15) score -= 30;
+    else if (d > 60) score -= 25; // different recording (live/extended)
+    else if (d > 15) score -= 10; // version drift must not kill exact match
   }
-  return score >= 84 ? score : -1;
+  return score >= 80 ? score : -1;
 }
 const bestOf = (want: Want, rows: Row[]) => {
   let best: { score: number; art: string } | null = null;
@@ -125,58 +155,112 @@ const bestOf = (want: Want, rows: Row[]) => {
 };
 const cleanTerm = (s: string) => s.replace(/\([^)]*\)|\[[^\]]*\]/g, '').trim();
 
-async function itunesArt(want: Want): Promise<string | null> {
-  const term = `${cleanTerm(want.title)} ${want.artist.split(',')[0].trim()}`;
-  const json = await fetchJson('https://itunes.apple.com/search?' + new URLSearchParams({
-    term, media: 'music', entity: 'song', limit: '10',
-  }));
-  const rows: Row[] = (json.results || []).map((r: any) => ({
-    title: r.trackName || '', artist: r.artistName || '', album: r.collectionName,
+async function itunesSearch(term: string, entity: string, country?: string): Promise<Row[]> {
+  const params: Record<string, string> = { term, media: 'music', entity, limit: '25' };
+  if (country) params.country = country;
+  const json = await fetchJson('https://itunes.apple.com/search?' + new URLSearchParams(params));
+  return (json.results || []).map((r: any) => ({
+    title: entity === 'album' ? (r.collectionName || '') : (r.trackName || ''),
+    artist: r.artistName || '', album: r.collectionName,
     art: upscaleAppleArt(r.artworkUrl100 || ''),
     duration: r.trackTimeMillis ? r.trackTimeMillis / 1000 : undefined,
   }));
-  const hit = bestOf(want, rows);
-  if (hit) return hit;
-  // Album-level: title may be a transliteration variant, album is exact.
+}
+async function itunesArt(want: Want): Promise<string | null> {
+  const artist = want.artist.split(',')[0].trim();
+  const term = `${cleanTerm(want.title)} ${artist}`;
+  // US catalogue misses much Maghrebi/Arabic/French repertoire
+  // (Soolking, Khaled "C'est la vie"); FR covers it. EG for Arabic script.
+  const countries: (string | undefined)[] = [undefined, 'FR'];
+  if (/[\u0600-\u06FF]/.test(want.title + want.artist)) countries.push('EG', 'DZ');
+  for (const c of countries) {
+    const hit = bestOf(want, await itunesSearch(term, 'song', c));
+    if (hit) return hit;
+  }
   if (want.album) {
-    const aj = await fetchJson('https://itunes.apple.com/search?' + new URLSearchParams({
-      term: `${cleanTerm(want.album)} ${want.artist.split(',')[0].trim()}`,
-      media: 'music', entity: 'album', limit: '6',
-    }));
-    return bestOf({ title: want.album, artist: want.artist },
-      (aj.results || []).map((r: any) => ({
-        title: r.collectionName || '', artist: r.artistName || '',
-        art: upscaleAppleArt(r.artworkUrl100 || ''),
-      })));
+    for (const c of countries.slice(0, 2)) {
+      const hit = bestOf({ title: want.album, artist: want.artist },
+        await itunesSearch(`${cleanTerm(want.album)} ${artist}`, 'album', c));
+      if (hit) return hit;
+    }
   }
   return null;
 }
 async function deezerArt(want: Want): Promise<string | null> {
-  const q = `artist:"${want.artist.split(',')[0].trim()}" track:"${cleanTerm(want.title)}"`;
-  const json = await deezerGet(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=10`);
-  if (json?.error) return null;
-  return bestOf(want, (json.data || []).map((r: any) => ({
-    title: r.title || '', artist: r.artist?.name || '', album: r.album?.title,
-    art: r.album?.cover_xl || r.album?.cover_big || '', duration: r.duration,
-  })));
+  const artist = want.artist.split(',')[0].trim();
+  // Plain search first: field syntax artist:"" track:"" returns nothing
+  // for apostrophes/variants ("C'est la vie", Soolking "Dalida").
+  for (const q of [`${artist} ${cleanTerm(want.title)}`,
+    `artist:"${artist}" track:"${cleanTerm(want.title)}"`]) {
+    const json = await deezerGet(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=25`);
+    if (json?.error) continue;
+    const hit = bestOf(want, (json.data || []).map((r: any) => ({
+      title: r.title || '', artist: r.artist?.name || '', album: r.album?.title,
+      art: r.album?.cover_xl || r.album?.cover_big || '', duration: r.duration,
+    })));
+    if (hit) return hit;
+  }
+  if (want.album) {
+    const json = await deezerGet(
+      `https://api.deezer.com/search/album?q=${encodeURIComponent(`${artist} ${cleanTerm(want.album)}`)}&limit=10`);
+    if (!json?.error) return bestOf({ title: want.album, artist: want.artist },
+      (json.data || []).map((r: any) => ({
+        title: r.title || '', artist: r.artist?.name || '',
+        art: r.cover_xl || r.cover_big || '',
+      })));
+  }
+  return null;
+}
+const SAAVN_INSTANCES = ['https://saavn.vercel.app', 'https://saavnx.vercel.app'];
+/** Last resort when iTunes/Deezer have nothing and the track has no cover
+ *  at all: Saavn catalogue art (never YouTube). Placeholder only after this. */
+async function saavnArt(want: Want): Promise<string | null> {
+  const q = encodeURIComponent(`${cleanTerm(want.title)} ${want.artist.split(',')[0].trim()}`);
+  for (const base of SAAVN_INSTANCES) {
+    try {
+      const json = await fetchJson(`${base}/api/search/songs?query=${q}&limit=10`);
+      const rows: Row[] = (json?.data?.results || []).map((r: any) => ({
+        title: r.name || '', artist: (r.artists?.primary || []).map((a: any) => a.name).join(', '),
+        album: r.album?.name, duration: Number(r.duration) || undefined,
+        art: (r.image || []).slice(-1)[0]?.url || '',
+      }));
+      const hit = bestOf(want, rows);
+      if (hit) return hit;
+    } catch { /* next instance */ }
+  }
+  return null;
 }
 
-function lookup(want: Want): Promise<string | null> {
+function lookup(want: Want, needCover = false): Promise<string | null> {
   loadArtCache();
   const key = `${coreTitle(want.title)}|${primaryArtist(want.artist)}|${coreTitle(want.album || '')}`;
-  if (cache.has(key)) return Promise.resolve(cache.get(key) ?? null);
+  if (cache.has(key)) {
+    const hit = cache.get(key) ?? null;
+    if (hit || !needCover) return Promise.resolve(hit);
+    // Cached miss but this track has NO cover: one Saavn attempt.
+    return saavnArt(want).then((art) => {
+      if (art) { cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache(); }
+      return art;
+    }).catch(() => null);
+  }
   const pending = inflight.get(key);
   if (pending) return pending;
   const gen = generation;
   let job!: Promise<string | null>;
   job = (async () => {
-    try {
-      const art = (await itunesArt(want).catch(() => null)) ??
-        (await deezerArt(want).catch(() => null));
-      if (gen === generation) { cache.set(key, art); saveArtCache(); }
-      return art;
-    } finally { if (inflight.get(key) === job) inflight.delete(key); }
-  })();
+    let errors = 0;
+    const attempt = async (fn: () => Promise<string | null>) => {
+      try { return await fn(); } catch { errors++; return null; }
+    };
+    const art = (await attempt(() => itunesArt(want))) ??
+      (await attempt(() => deezerArt(want))) ??
+      (needCover ? await attempt(() => saavnArt(want)) : null);
+    // A network failure is not a catalogue miss: never cache it as one.
+    if (gen === generation && (art || errors === 0)) {
+      cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache();
+    }
+    return art;
+  })().finally(() => { if (inflight.get(key) === job) inflight.delete(key); });
   inflight.set(key, job);
   return job;
 }
@@ -199,7 +283,7 @@ export async function enrichArtwork<T extends Track>(tracks: T[]): Promise<T[]> 
     if (!t.title || !t.artist || t.source === 'local') return;
     if (isAppleArt(t.cover) && /1000x1000/.test(t.cover)) return;
     if (isAppleArt(t.cover)) { out[i] = { ...t, cover: upscaleAppleArt(t.cover) }; return; }
-    const art = await lookup(t);
+    const art = await lookup(t, !t.cover);
     if (art && art !== t.cover) out[i] = { ...t, cover: art };
   });
   return out;
@@ -212,7 +296,7 @@ export async function enrichAlbumArtwork<T extends Album>(albums: T[]): Promise<
     if (!a.name || !a.artist) return;
     if (isAppleArt(a.cover)) { out[i] = { ...a, cover: upscaleAppleArt(a.cover) }; return; }
     const want = { title: a.name, artist: a.artist, album: a.name };
-    const art = await lookup(want);
+    const art = await lookup(want, !a.cover);
     if (art) out[i] = { ...a, cover: art };
   });
   return out;
@@ -232,7 +316,7 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
       const hit = (json.data || []).find((r: any) =>
         r.name && primaryArtist(r.name) === primaryArtist(a.name));
       const art = hit?.picture_xl || hit?.picture_big || '';
-      if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; cache.set(akey, art); saveArtCache(); }
+      if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; cache.set(akey, art); artStamp.set(akey, Date.now()); saveArtCache(); }
     } catch { /* keep existing */ }
   });
   return out;

@@ -505,13 +505,17 @@ const ART_PX: [string, number][] = [
 ];
 const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
   const px = ART_PX.find(([c]) => className.includes(c))?.[1] ?? 400;
-  const src = sizedArt(stripYouTubeThumb(rawSrc || ''), px);
-  const [badFor, setBadFor] = useState('');
+  const original = stripYouTubeThumb(rawSrc || '');
+  const sized = sizedArt(original, px);
+  // A sized variant can 404 (CDN size rules); retry the original URL
+  // once before giving up to the placeholder.
+  const [failed, setFailed] = useState('');
+  const src = failed === sized && original !== sized ? original : sized;
   const hero = px >= 600;
-  return src && badFor !== src
+  return src && failed !== src
     ? <img className={className} src={src} alt={alt} decoding="async"
         loading={hero ? 'eager' : 'lazy'} fetchPriority={hero ? 'high' : 'auto'}
-        onError={() => setBadFor(src)} />
+        onError={() => setFailed(src)} />
     : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
 });
 /** Visible + haptic confirmation (add-to-playlist used to be silent,

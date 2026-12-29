@@ -41,7 +41,7 @@ test('sizedArt rewrites official CDN sizes, leaves others alone', () => {
     'https://e-cdns-images.dzcdn.net/images/cover/abc/400x400-000000-80-0-0.jpg');
   assert.equal(
     sizedArt('https://c.saavncdn.com/123/cover-500x500.jpg', 160),
-    'https://c.saavncdn.com/123/cover-160x160.jpg');
+    'https://c.saavncdn.com/123/cover-150x150.jpg');
   assert.equal(sizedArt('https://example.com/a.jpg', 160), 'https://example.com/a.jpg');
   assert.equal(sizedArt('', 160), '');
 });
