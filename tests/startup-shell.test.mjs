@@ -39,7 +39,7 @@ test('secondary engines are lazy, vendor chunk split', () => {
 });
 
 test('no white edge: dock fade, shelf scrollbar/shadow sliver removed', () => {
-  const css = read('src/styles.css');
+  const css = read('src/white-edge.css');
   assert.match(css, /\.dock::before\{display:none!important\}/);
   assert.match(css, /\.shelf::-webkit-scrollbar[\s\S]*?width:0!important;height:0!important/);
   assert.match(css, /\.pick-card,\.pick-card\.skeleton\{box-shadow:none\}/);
