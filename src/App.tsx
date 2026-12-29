@@ -5,7 +5,7 @@ import { T, LANGUAGES, detectLang, isRtlLang, type Lang, type Strings } from './
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
-import { fetchLyrics, lyricIndexAt, type LyricLine } from './engine/lyrics';
+import { fetchLyrics, lyricIndexAt, LYRICS_LEAD, type LyricLine } from './engine/lyrics';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
@@ -1252,7 +1252,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
       // line change added 50-90ms of visible lag behind the voice.
       // Lead-in + user offset live in lyricIndexAt; word sweep uses the
       // same shifted clock so words and lines never disagree.
-      const pos = audio.currentTime + 0.15 + syncOffset;
+      const pos = audio.currentTime + LYRICS_LEAD + syncOffset;
       const idx = lyricIndexAt(lines, audio.currentTime, syncOffset);
       if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); }
       const words = idx >= 0 ? lines[idx].words : undefined;

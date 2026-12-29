@@ -94,7 +94,7 @@ const base = {
     account: 'Account', profileSection: 'Profile', appearanceSection: 'Appearance & Language',
     playbackSection: 'Playback', librarySection: 'Library & Data', dataSection: 'Data',
     aboutSection: 'About', languageSection: 'Language', signOut: 'Sign Out', syncNow: 'Sync Now',
-    checkEmail: 'Check your email for the verification code.',
+    checkEmail: 'Check your email for the verification code.', forgotPassword: 'Forgot password?', resetPassword: 'Reset Password', newPassword: 'New password', sendResetCode: 'Send Reset Code', codeSent: 'Code sent. Check your email.', passwordUpdated: 'Password updated.',
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -167,7 +167,7 @@ const base = {
     account: 'الحساب', profileSection: 'الملف', appearanceSection: 'المظهر واللغة',
     playbackSection: 'التشغيل', librarySection: 'المكتبة والبيانات', dataSection: 'البيانات',
     aboutSection: 'حول', languageSection: 'اللغة', signOut: 'تسجيل الخروج', syncNow: 'مزامنة الآن',
-    checkEmail: 'تحقق من بريدك، وصلك رمز التحقق.',
+    checkEmail: 'تحقق من بريدك، وصلك رمز التحقق.', forgotPassword: 'نسيت كلمة السر؟', resetPassword: 'إعادة تعيين كلمة السر', newPassword: 'كلمة السر الجديدة', sendResetCode: 'إرسال رمز إعادة التعيين', codeSent: 'تبعث الرمز. تحقق من بريدك.', passwordUpdated: 'تبدّلت كلمة السر.',
   },
 } as const;
 export type Strings = { [K in keyof typeof base.en]: string };

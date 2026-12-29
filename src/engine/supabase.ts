@@ -65,18 +65,25 @@ function saveSession(s: Session | null) {
 }
 export const currentSession = () => loadSession();
 
-async function authFetch(path: string, body: unknown): Promise<Record<string, unknown>> {
+async function authFetch(path: string, body: unknown, method = 'POST', token?: string): Promise<Record<string, unknown>> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
   const res = await fetch(`${cfg.url}/auth/v1${path}`, {
-    method: 'POST',
-    headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
+    method,
+    headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({})) as Record<string, unknown>;
-  if (!res.ok) throw new Error(String(data.msg || data.message || data.error_description || res.status));
+  if (!res.ok) {
+    const err = new Error(String(data.msg || data.message || data.error_description || res.status));
+    (err as Error & { code?: string }).code = String(data.error_code || data.code || res.status);
+    throw err;
+  }
   return data;
 }
+export const authErrorCode = (e: unknown) =>
+  String((e as { code?: string })?.code || (e instanceof Error ? e.message : ''));
 
 function sessionFrom(data: Record<string, unknown>): Session {
   const user = (data.user || {}) as Record<string, unknown>;
@@ -89,13 +96,26 @@ function sessionFrom(data: Record<string, unknown>): Session {
   };
 }
 
+/** Classify a Supabase /signup response. Existing unconfirmed accounts
+ *  return a user with empty identities and NO session — that still means
+ *  "go to the code screen", never stay stranded on the form. */
+export function signupOutcome(data: Record<string, unknown>): 'signed-in' | 'confirm-email' {
+  return data.access_token ? 'signed-in' : 'confirm-email';
+}
 export async function signUp(email: string, password: string, name: string, country: string) {
   const data = await authFetch('/signup', {
-    email, password, data: { name, country },
+    email: email.trim(), password, data: { name, country },
   });
-  // With email confirmation on, signup returns no session yet.
-  if (data.access_token) { saveSession(sessionFrom(data)); return 'signed-in' as const; }
-  return 'confirm-email' as const;
+  const outcome = signupOutcome(data);
+  if (outcome === 'signed-in') saveSession(sessionFrom(data));
+  return outcome;
+}
+/** Resend the SIGNUP confirmation code (correct endpoint; /otp creates a
+ *  different magic-link token that signup verification rejects). */
+export async function resendSignupCode(email: string) {
+  if (!isValidEmail(email)) throw new Error('invalid-email');
+  await authFetch('/resend', { type: 'signup', email: email.trim() });
+  return 'code-sent' as const;
 }
 export const isValidEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 export const normalizeOtp = (v: string) => v.replace(/\D/g, '').slice(0, 8);
@@ -108,9 +128,32 @@ export async function sendEmailOtp(email: string, name = '', country = 'global')
 export async function verifyEmailOtp(email: string, code: string) {
   const token = normalizeOtp(code);
   if (token.length < 6) throw new Error('invalid-code');
-  const data = await authFetch('/verify', { type: 'email', email: email.trim(), token });
+  // Signup codes verify as type 'signup'; OTP/magic codes as 'email'.
+  // Trying only 'email' rejected every signup code — try both.
+  let lastErr: unknown = null;
+  for (const type of ['signup', 'email'] as const) {
+    try {
+      const data = await authFetch('/verify', { type, email: email.trim(), token });
+      if (data.access_token) { saveSession(sessionFrom(data)); return 'signed-in' as const; }
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('invalid-code');
+}
+/* ---------- forgot password: reset code + new password ---------- */
+export async function requestPasswordReset(email: string) {
+  if (!isValidEmail(email)) throw new Error('invalid-email');
+  await authFetch('/recover', { email: email.trim() });
+  return 'code-sent' as const;
+}
+export async function resetPasswordWithCode(email: string, code: string, newPassword: string) {
+  const token = normalizeOtp(code);
+  if (token.length < 6) throw new Error('invalid-code');
+  if (newPassword.length < 6) throw new Error('weak-password');
+  const data = await authFetch('/verify', { type: 'recovery', email: email.trim(), token });
   if (!data.access_token) throw new Error('invalid-code');
-  saveSession(sessionFrom(data));
+  const session = sessionFrom(data);
+  await authFetch('/user', { password: newPassword }, 'PUT', session.accessToken);
+  saveSession(session);
   return 'signed-in' as const;
 }
 export async function signIn(email: string, password: string) {

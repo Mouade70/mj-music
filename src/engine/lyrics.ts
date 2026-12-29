@@ -117,7 +117,7 @@ function toResult(
   if (lines && duration > 0 && row.duration) {
     const delta = Math.abs(row.duration - duration);
     const ratio = duration / row.duration;
-    if (delta >= 1 && delta <= 8 && ratio >= 0.96 && ratio <= 1.04) {
+    if (delta >= 0.5 && delta <= 12 && ratio >= 0.94 && ratio <= 1.06) {
       for (const l of lines) {
         if (l.time >= 0) l.time *= ratio;
         if (l.end) l.end *= ratio;
@@ -381,11 +381,14 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
   return lines;
 }
 
-/** Active line index at a playback position, with a perceptual lead-in
- *  (Apple Music highlights ~150ms early so the eye lands with the voice)
+/** Perceptual lead: LRCLIB tags land on/after the vocal onset and audio
+ *  output adds latency, so highlight 350ms early — words then start WITH
+ *  the singing instead of trailing it. User offset adds on top. */
+export const LYRICS_LEAD = 0.35;
+/** Active line index at a playback position, with perceptual lead-in
  *  plus the user's manual sync offset (positive = lyrics earlier). */
 export function lyricIndexAt(lines: LyricLine[], pos: number, userOffset = 0): number {
-  const p = pos + 0.15 + userOffset;
+  const p = pos + LYRICS_LEAD + userOffset;
   let lo = 0, hi = lines.length - 1, idx = -1;
   while (lo <= hi) { const mid = (lo + hi) >> 1;
     if (lines[mid].time >= 0 && p >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }

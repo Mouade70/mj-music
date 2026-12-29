@@ -4,10 +4,11 @@ import { LANGUAGES, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
   currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
-  pullLibrary, sendEmailOtp, signIn, signInWithGoogle, signUp, verifyEmailOtp,
+  pullLibrary, requestPasswordReset, resendSignupCode, resetPasswordWithCode,
+  signIn, signInWithGoogle, signUp, verifyEmailOtp,
 } from '../engine/supabase';
 
-type Mode = 'signin' | 'signup' | 'confirm';
+type Mode = 'signin' | 'signup' | 'confirm' | 'forgot' | 'reset';
 
 function GoogleG() {
   return (
@@ -32,6 +33,16 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  useEffect(() => {
+    if (!cooldown) return;
+    const id = setTimeout(() => setCooldown(cooldown - 1), 1000);
+    return () => clearTimeout(id);
+  }, [cooldown]);
+  const resend = () => void run(async () => {
+    await resendSignupCode(email); setCooldown(30); setMsg(t.codeSent);
+  });
 
   const finish = async () => {
     await pullLibrary().catch(() => false);
@@ -78,12 +89,15 @@ export function AuthGate({ t, lang, setLang, onDone }: {
           <LogoMark size={64} />
           <h1 className="auth-brand notranslate" translate="no">MJ Music</h1>
           <p className="auth-title">
-            {mode === 'confirm' ? t.verificationCode : mode === 'signup' ? t.createAccount : t.welcome}
+            {mode === 'confirm' ? t.verificationCode
+              : mode === 'signup' ? t.createAccount
+              : mode === 'forgot' || mode === 'reset' ? t.resetPassword : t.welcome}
           </p>
-          {mode === 'confirm' && <p className="auth-sub">{t.checkEmail}<br /><strong dir="ltr">{email}</strong></p>}
+          {(mode === 'confirm' || mode === 'reset') &&
+            <p className="auth-sub">{t.checkEmail}<br /><strong dir="ltr">{email}</strong></p>}
         </header>
 
-        {mode !== 'confirm' && (
+        {(mode === 'signin' || mode === 'signup') && (
           <div className="segmented auth-tabs" role="tablist" aria-label={t.account}>
             <button role="tab" aria-selected={mode === 'signin'} className={mode === 'signin' ? 'active' : ''}
               onClick={() => switchMode('signin')}>{t.signIn}</button>
@@ -103,10 +117,54 @@ export function AuthGate({ t, lang, setLang, onDone }: {
             <button className="btn btn-primary auth-primary" type="submit" disabled={busy || code.length < 6}>
               {t.verifyCode}</button>
             <div className="auth-links">
-              <button type="button" className="auth-link" disabled={busy}
-                onClick={() => void run(async () => { await sendEmailOtp(email, name, country); setMsg(t.checkEmail); })}>
-                {t.resendCode}</button>
+              <button type="button" className="auth-link" disabled={busy || cooldown > 0}
+                onClick={resend}>
+                {t.resendCode}{cooldown > 0 ? ` (${cooldown})` : ''}</button>
               <button type="button" className="auth-link" onClick={() => switchMode('signup')}>{t.back}</button>
+            </div>
+          </form>
+        ) : mode === 'forgot' ? (
+          <form className="auth-form" onSubmit={(e) => { e.preventDefault();
+            void run(async () => {
+              await requestPasswordReset(email);
+              setCode(''); setCooldown(30); switchMode('reset'); setMsg(t.codeSent);
+            }); }}>
+            <label className="auth-field"><span>{t.email}</span>
+              <input className="auth-input" value={email} type="email" autoComplete="email" dir="ltr"
+                inputMode="email" autoFocus onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com" />
+            </label>
+            <button className="btn btn-primary auth-primary" type="submit"
+              disabled={busy || !isValidEmail(email)}>{t.sendResetCode}</button>
+            <div className="auth-links">
+              <button type="button" className="auth-link" onClick={() => switchMode('signin')}>{t.back}</button>
+            </div>
+          </form>
+        ) : mode === 'reset' ? (
+          <form className="auth-form" onSubmit={(e) => { e.preventDefault();
+            void run(async () => {
+              await resetPasswordWithCode(email, code, newPassword);
+              setMsg(t.passwordUpdated); await finish();
+            }); }}>
+            <label className="auth-field"><span>{t.verificationCode}</span>
+              <input className="auth-input auth-code" value={code} inputMode="numeric" dir="ltr"
+                autoComplete="one-time-code" maxLength={8} autoFocus placeholder="123456"
+                onChange={(e) => setCode(normalizeOtp(e.target.value))} />
+            </label>
+            <label className="auth-field"><span>{t.newPassword}</span>
+              <input className="auth-input" value={newPassword} type="password" dir="ltr"
+                autoComplete="new-password" onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="••••••••" />
+            </label>
+            <button className="btn btn-primary auth-primary" type="submit"
+              disabled={busy || code.length < 6 || newPassword.length < 6}>{t.resetPassword}</button>
+            <div className="auth-links">
+              <button type="button" className="auth-link" disabled={busy || cooldown > 0}
+                onClick={() => void run(async () => {
+                  await requestPasswordReset(email); setCooldown(30); setMsg(t.codeSent);
+                })}>
+                {t.resendCode}{cooldown > 0 ? ` (${cooldown})` : ''}</button>
+              <button type="button" className="auth-link" onClick={() => switchMode('signin')}>{t.back}</button>
             </div>
           </form>
         ) : (
@@ -146,12 +204,28 @@ export function AuthGate({ t, lang, setLang, onDone }: {
               <button className="btn btn-primary auth-primary" type="submit"
                 disabled={busy || !isValidEmail(email) || password.length < 6}
                 onClick={() => void run(async () => {
-                  const r = await signUp(email, password, name, country);
-                  if (r === 'confirm-email') { setCode(''); switchMode('confirm'); }
-                  else await finish();
+                  try {
+                    const r = await signUp(email, password, name, country);
+                    if (r === 'confirm-email') {
+                      setCode(''); setCooldown(30); switchMode('confirm'); setMsg(t.checkEmail);
+                    } else await finish();
+                  } catch (e) {
+                    // Already-registered / email-send errors must not strand
+                    // the user: go to the code screen, show the error there,
+                    // Resend gives a fresh code.
+                    const m = e instanceof Error ? e.message : 'error';
+                    if (/weak|password should|invalid.*email/i.test(m)) throw e;
+                    setCode(''); switchMode('confirm'); setMsg(m);
+                  }
                 })}>{t.createAccount}</button>
             )}
 
+            {mode === 'signin' && (
+              <div className="auth-links">
+                <button type="button" className="auth-link"
+                  onClick={() => switchMode('forgot')}>{t.forgotPassword}</button>
+              </div>
+            )}
             <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
             <button className="auth-google" type="button" disabled={busy}
               onClick={() => { void signInWithGoogle().catch((e) => setMsg(String(e))); }}>
@@ -161,7 +235,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
         )}
 
         {msg && <p className="auth-msg" role="status">{msg}</p>}
-        {mode !== 'confirm' && (
+        {(mode === 'signin' || mode === 'signup') && (
           <button className="auth-guest" onClick={() => onDone({ name: '', country })}>
             {t.continueGuest}</button>
         )}
