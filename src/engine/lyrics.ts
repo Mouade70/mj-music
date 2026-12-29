@@ -38,6 +38,8 @@ export interface LyricLine {
   words?: LyricWord[];
   /** lead = main vocal, background = ad-lib/backing, duet = second voice. */
   vocal?: 'lead' | 'background' | 'duet';
+  /** True when timing was snapped to the audio by the align engine. */
+  aligned?: boolean;
 }
 
 export interface LyricsResult {
@@ -384,11 +386,15 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
 /** Perceptual lead: LRCLIB tags land on/after the vocal onset and audio
  *  output adds latency, so highlight 350ms early — words then start WITH
  *  the singing instead of trailing it. User offset adds on top. */
-export const LYRICS_LEAD = 0.35;
+export const LYRICS_LEAD = 0.55;
+/** Aligned lines already sit on the vocal onset: only output latency. */
+export const ALIGNED_LEAD = 0.45;
+export const leadFor = (lines: LyricLine[]): number =>
+  lines.some((l) => l.aligned) ? ALIGNED_LEAD : LYRICS_LEAD;
 /** Active line index at a playback position, with perceptual lead-in
  *  plus the user's manual sync offset (positive = lyrics earlier). */
 export function lyricIndexAt(lines: LyricLine[], pos: number, userOffset = 0): number {
-  const p = pos + LYRICS_LEAD + userOffset;
+  const p = pos + leadFor(lines) + userOffset;
   let lo = 0, hi = lines.length - 1, idx = -1;
   while (lo <= hi) { const mid = (lo + hi) >> 1;
     if (lines[mid].time >= 0 && p >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }

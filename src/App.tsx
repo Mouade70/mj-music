@@ -5,7 +5,8 @@ import { T, LANGUAGES, detectLang, isRtlLang, type Lang, type Strings } from './
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
-import { fetchLyrics, lyricIndexAt, LYRICS_LEAD, type LyricLine } from './engine/lyrics';
+import { fetchLyrics, lyricIndexAt, leadFor, type LyricLine } from './engine/lyrics';
+import { alignLyricsForTrack } from './engine/align';
 import { enrichArtwork } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
@@ -1252,7 +1253,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
       // line change added 50-90ms of visible lag behind the voice.
       // Lead-in + user offset live in lyricIndexAt; word sweep uses the
       // same shifted clock so words and lines never disagree.
-      const pos = audio.currentTime + LYRICS_LEAD + syncOffset;
+      const pos = audio.currentTime + leadFor(lines) + syncOffset;
       const idx = lyricIndexAt(lines, audio.currentTime, syncOffset);
       if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); }
       const words = idx >= 0 ? lines[idx].words : undefined;
@@ -1323,7 +1324,24 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     const id = current.id;
     setLines(undefined);
     void fetchLyrics(current.title, current.artist, current.duration)
-      .then((l) => { if (alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id) setLines(l); })
+      .then((l) => {
+        if (!alive || usePlayer.getState().queue[usePlayer.getState().index]?.id !== id) return;
+        setLines(l);
+        // Real alignment: snap LRCLIB timings to this stream's vocal
+        // onsets (worker, cached per track). Low confidence = keep l.
+        if (l?.some((x) => x.time >= 0 && x.text)) {
+          const tryAlign = (attempt: number) => {
+            if (!alive) return;
+            const src = audio.src;
+            if (!src && attempt < 20) { setTimeout(() => tryAlign(attempt + 1), 500); return; }
+            if (!src) return;
+            void alignLyricsForTrack(id, src, l).then((aligned) => {
+              if (aligned && alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id) setLines(aligned);
+            }).catch(() => {});
+          };
+          tryAlign(0);
+        }
+      })
       .catch(() => { if (alive) setLines(null); });
     void db.favorites.get(id).then((f) => { if (alive) setFav(!!f); });
     return () => { alive = false; };
