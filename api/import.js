@@ -18,16 +18,18 @@
 
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
-const MAX_ITEMS = 300;
+const MAX_ITEMS = 1000; // long YouTube playlists / mixes
 
 const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
 
-function toItem(title, artist, album) {
+function toItem(title, artist, album, duration) {
   const t = clean(title);
-  if (!t) return null;
+  if (!t || /^\[(deleted|private) video\]$/i.test(t)) return null;
   const item = { title: t, artist: clean(artist) || 'Unknown artist' };
   const a = clean(album);
   if (a) item.album = a;
+  const d = Number(duration);
+  if (Number.isFinite(d) && d > 0) item.duration = Math.round(d);
   return item;
 }
 
@@ -226,7 +228,7 @@ const INVIDIOUS_INSTANCES = [
 
 const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-function cleanVideoTitle(title, uploader) {
+export function cleanVideoTitle(title, uploader, duration) {
   let t = clean(title)
     .replace(/\s*[\[(][^\])]*\b(official|oficial|video|audio|lyrics?|visualizer|hd|4k)\b[^\])]*[\])]\s*/gi, ' ')
     .replace(/\s*\|\s*official.*$/i, '')
@@ -240,30 +242,60 @@ function cleanVideoTitle(title, uploader) {
     artist = dash[1].trim();
     t = dash[2].trim();
   }
-  return toItem(t, artist);
+  return toItem(t, artist, undefined, duration);
 }
 
 export async function importYouTubePlaylist(playlistId) {
   const errors = [];
+  // Piped first, following nextpage tokens so long playlists (the
+  // whole point for YouTube Music listeners) are not cut at page one.
   for (const base of PIPED_INSTANCES) {
     try {
-      const json = await fetchJson(`${base}/playlists/${encodeURIComponent(playlistId)}`, 8000);
-      const streams = json?.relatedStreams || [];
-      if (streams.length) {
-        return finish(json.name || 'YouTube playlist',
-          streams.map((v) => cleanVideoTitle(v.title, v.uploaderName)), 'YouTube');
+      const items = [];
+      let name = 'YouTube playlist';
+      let nextpage = null;
+      const seenTokens = new Set();
+      for (let page = 0; page < 20 && items.length < MAX_ITEMS; page++) {
+        const url = page === 0
+          ? `${base}/playlists/${encodeURIComponent(playlistId)}`
+          : `${base}/nextpage/playlists/${encodeURIComponent(playlistId)}?nextpage=${encodeURIComponent(nextpage)}`;
+        const json = await fetchJson(url, 10000);
+        if (page === 0 && json?.name) name = json.name;
+        const streams = json?.relatedStreams || [];
+        for (const v of streams) {
+          const item = cleanVideoTitle(v.title, v.uploaderName, v.duration);
+          if (item) items.push(item);
+        }
+        nextpage = json?.nextpage || null;
+        if (!streams.length || !nextpage || seenTokens.has(nextpage)) break;
+        seenTokens.add(nextpage);
       }
+      if (items.length) return finish(name, items, 'YouTube');
       errors.push(`${base}: empty`);
     } catch (e) { errors.push(`${base}: ${e.message}`); }
   }
+  // Invidious with continuation tokens, same idea.
   for (const base of INVIDIOUS_INSTANCES) {
     try {
-      const json = await fetchJson(`${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`, 8000);
-      const videos = json?.videos || [];
-      if (videos.length) {
-        return finish(json.title || 'YouTube playlist',
-          videos.map((v) => cleanVideoTitle(v.title, v.author)), 'YouTube');
+      const items = [];
+      let name = 'YouTube playlist';
+      let continuation = null;
+      const seenTokens = new Set();
+      for (let page = 0; page < 20 && items.length < MAX_ITEMS; page++) {
+        const url = `${base}/api/v1/playlists/${encodeURIComponent(playlistId)}` +
+          (continuation ? `?continuation=${encodeURIComponent(continuation)}` : '');
+        const json = await fetchJson(url, 10000);
+        if (page === 0 && json?.title) name = json.title;
+        const videos = json?.videos || [];
+        for (const v of videos) {
+          const item = cleanVideoTitle(v.title, v.author, v.lengthSeconds);
+          if (item) items.push(item);
+        }
+        continuation = json?.continuation || null;
+        if (!videos.length || !continuation || seenTokens.has(continuation)) break;
+        seenTokens.add(continuation);
       }
+      if (items.length) return finish(name, items, 'YouTube');
       errors.push(`${base}: empty`);
     } catch (e) { errors.push(`${base}: ${e.message}`); }
   }
@@ -273,6 +305,39 @@ export async function importYouTubePlaylist(playlistId) {
   );
   err.status = 502;
   err.detail = errors.join('; ');
+  throw err;
+}
+
+/** A single YouTube / YouTube Music video link (long mixes, rain
+ *  recordings): read title + channel via oEmbed, then Piped/Invidious. */
+export async function importYouTubeVideo(videoId) {
+  try {
+    const json = await fetchJson(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+      8000,
+    );
+    const item = cleanVideoTitle(json?.title, json?.author_name);
+    if (item) return finish(item.title, [item], 'YouTube');
+  } catch { /* fall through to reader instances */ }
+  for (const base of PIPED_INSTANCES) {
+    try {
+      const json = await fetchJson(`${base}/streams/${encodeURIComponent(videoId)}`, 8000);
+      const item = cleanVideoTitle(json?.title, json?.uploader, json?.duration);
+      if (item) return finish(item.title, [item], 'YouTube');
+    } catch { /* next instance */ }
+  }
+  for (const base of INVIDIOUS_INSTANCES) {
+    try {
+      const json = await fetchJson(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, 8000);
+      const item = cleanVideoTitle(json?.title, json?.author, json?.lengthSeconds);
+      if (item) return finish(item.title, [item], 'YouTube');
+    } catch { /* next instance */ }
+  }
+  const err = new Error(
+    'That YouTube video could not be read right now. ' +
+    'Download the recording and add it under Local Files instead.',
+  );
+  err.status = 502;
   throw err;
 }
 
@@ -342,9 +407,14 @@ export async function importFromUrl(rawUrl) {
   if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
     const list = url.searchParams.get('list');
     if (list) return importYouTubePlaylist(list);
+    const v = url.searchParams.get('v') ||
+      path.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{6,})/)?.[1];
+    if (v) return importYouTubeVideo(v);
   }
-  if (host === 'youtu.be' && url.searchParams.get('list')) {
-    return importYouTubePlaylist(url.searchParams.get('list'));
+  if (host === 'youtu.be') {
+    if (url.searchParams.get('list')) return importYouTubePlaylist(url.searchParams.get('list'));
+    const v = path.match(/^\/([A-Za-z0-9_-]{6,})/)?.[1];
+    if (v) return importYouTubeVideo(v);
   }
 
   const e = new Error(

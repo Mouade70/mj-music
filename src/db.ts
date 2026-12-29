@@ -12,16 +12,25 @@ export interface Playlist {
 export interface Fav { trackId: string; track: Track; at: number }
 export interface HistoryRow { trackId: string; track: Track; at: number }
 export interface TasteEvent { id?: number; kind: 'play'|'like'|'skip'|'search'|'complete'; track?: Track; query?: string; at: number }
+/** User-imported audio file (mp3/m4a/wav/ogg/flac…): blob + track meta.
+    Lives only on this device — never synced (the file itself is the
+    user's; only playlist/favorite metadata referencing it can sync). */
+export interface LocalFileRow {
+  id: string; // track id (local:…)
+  track: Track; blob: Blob; size: number; fileName: string; mime: string; at: number;
+}
 
 class MJDB extends Dexie {
   playlists!: Table<Playlist, number>;
   favorites!: Table<Fav, string>;
   history!: Table<HistoryRow, string>;
   events!: Table<TasteEvent, number>;
+  localFiles!: Table<LocalFileRow, string>;
   constructor() {
     super('mj-music');
     this.version(1).stores({ playlists: '++id, createdAt', favorites: 'trackId, at', history: 'trackId, at' });
     this.version(2).stores({ playlists: '++id, createdAt', favorites: 'trackId, at', history: 'trackId, at', events: '++id, at, kind' });
+    this.version(3).stores({ playlists: '++id, createdAt', favorites: 'trackId, at', history: 'trackId, at', events: '++id, at, kind', localFiles: 'id, at' });
   }
 }
 export const db = new MJDB();

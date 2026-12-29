@@ -4,6 +4,7 @@ import { streamFor, suggestions, resolveSong } from './engine/saavn';
 import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
+import { localObjectUrlFor } from './engine/local';
 import { RequestGuard } from './engine/cache';
 import { enrichArtwork, stripYouTubeThumb } from './engine/artwork';
 
@@ -16,7 +17,7 @@ interface PlayerState {
   playTrack: (t: Track, context?: Track[]) => void;
   play: () => void; pause: () => void;
   toggle: () => void; next: (auto?: boolean) => void; prev: () => void;
-  seek: (s: number) => void; setShuffle: (v: boolean) => void; cycleRepeat: () => void;
+  seek: (s: number) => void; setShuffle: (v: boolean) => void; cycleRepeat: () => void; setRepeat: (r: Repeat) => void;
   setQuality: (q: Quality) => void; enqueueNext: (t: Track) => void;
   jumpTo: (i: number) => void; startRadio: (t: Track) => Promise<void>;
   clearError: () => void; eq: string; setEq: (v: string) => void;
@@ -66,8 +67,10 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   if (!track) return;
   intendedPlaying = true;
   const stale = () => !playbackGuard.isCurrent(req);
-  set({ loading: true, error: null, position: 0, duration: track.duration || 0 });
-  let url: string | null | undefined = await objectUrlFor(track.id).catch(() => null);
+  set({ loading: true, error: null, position: 0, duration: track.duration || 0,
+    ...(track.loop ? { repeat: 'one' as Repeat } : {}) });
+  let url: string | null | undefined = await objectUrlFor(track.id).catch(() => null)
+    || await localObjectUrlFor(track.id).catch(() => null);
   if (stale()) return;
   // Quality is read at resolve time, not captured at request time, so a
   // quality switch during loading is honoured by this load (MM001).
@@ -78,7 +81,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
     if (stale()) return;
     if (fresh) { url = streamFor(fresh, get().quality); }
   }
-  if (!url) { // Audius confident-match fallback — never a preview
+  if (!url && track.source !== 'local') { // Audius confident-match fallback — never a preview
     const alt = await audiusMatch(track.title, track.artist).catch(() => null);
     if (stale()) return;
     if (alt) url = alt.streamUrl;
@@ -187,7 +190,8 @@ function preloadNext(get: () => PlayerState) {
   if (!next || next.id === preloadedFor) return;
   preloadedFor = next.id;
   void (async () => {
-    let url: string | null | undefined = await objectUrlFor(next.id).catch(() => null);
+    let url: string | null | undefined = await objectUrlFor(next.id).catch(() => null)
+      || await localObjectUrlFor(next.id).catch(() => null);
     if (!url) url = streamFor(next, get().quality);
     if (url && preloadedFor === next.id && preloadAudio.src !== url) {
       preloadAudio.src = url;
@@ -277,6 +281,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   seek: (sec) => { audio.currentTime = sec; set({ position: sec }); updatePositionState(); },
   setShuffle: (v) => { set({ shuffle: v }); rebuildOrder(get); },
   cycleRepeat: () => set({ repeat: get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off' }),
+  setRepeat: (r) => set({ repeat: r }),
   setQuality: (q) => {
     localStorage.setItem('mj-quality', q); set({ quality: q });
     // A load in flight re-reads quality when it resolves (MM001); swapping

@@ -13,7 +13,8 @@ import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engin
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
 import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymusic';
 import { countryChartTracks } from './engine/global';
-import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
+import { downloadTrack, listDownloads, deleteDownload, downloadsSize, formatBytes } from './engine/downloads';
+import { AUDIO_ACCEPT, importAudioFiles, listLocalTracks, localFilesSize, updateLocalTrack, deleteLocalTrack } from './engine/local';
 import { searchAll, searchSuggestions } from './engine/search';
 import { COUNTRIES, countryName, flagUrl, guessCountry, detectCountryByIp, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
 import { matchItems } from './engine/match';
@@ -42,7 +43,7 @@ type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
   | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
   | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' }
-  | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
+  | { name: 'downloads' } | { name: 'local' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
   | { name: 'legal'; doc: 'terms' | 'privacy' } | { name: 'notifications' };
 
 // Stale-while-revalidate data hook. With a cache key the view renders
@@ -310,6 +311,7 @@ export default function App() {
         {route.name === 'favorites' && <CollectionView {...ctx} kind="favorites" />}
         {route.name === 'history' && <CollectionView {...ctx} kind="history" />}
         {route.name === 'downloads' && <DownloadsView {...ctx} />}
+        {route.name === 'local' && <LocalView {...ctx} />}
         {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onExit={back} />}
         {route.name === 'import' && <ImportView {...ctx} />}
         {route.name === 'legal' && <Suspense fallback={<div className="page"><div className="skeleton hero-skel" /></div>}><LegalPage lang={lang} doc={route.doc} /></Suspense>}
@@ -857,6 +859,7 @@ function Library(ctx: Ctx) {
   const items = [
     { icon: 'heart', label: t.favorites, go: () => ctx.go({ name: 'favorites' }) },
     { icon: 'download', label: t.downloads, go: () => ctx.go({ name: 'downloads' }) },
+    { icon: 'folder', label: t.localFiles, go: () => ctx.go({ name: 'local' }) },
     { icon: 'clock', label: t.history, go: () => ctx.go({ name: 'history' }) },
   ];
   return <div className="page">
@@ -1232,6 +1235,90 @@ function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
 }
 
 /* ---------- Downloads / Import / Settings ---------- */
+
+/** Add-audio-files button: multi-select from the device, stored in
+    IndexedDB, with progress + toast. Used in Local Files and Import. */
+function AudioImportButton({ t, onDone, primary }: {
+  t: Strings; onDone?: () => void; primary?: boolean;
+}) {
+  const [busy, setBusy] = useState('');
+  return <label className={`btn file-btn ${primary ? 'btn-primary' : ''}`}>
+    {busy ? <Spinner size={16} /> : <Icon name="folder" size={18} />}
+    {busy || t.importAudio}
+    <input type="file" accept={AUDIO_ACCEPT} multiple hidden disabled={!!busy}
+      onChange={async (e) => {
+        const files = [...(e.target.files || [])];
+        e.target.value = '';
+        if (!files.length) return;
+        setBusy(`${t.importing} 0/${files.length}`);
+        const { added, failed } = await importAudioFiles(files,
+          (done, total) => setBusy(`${t.importing} ${done}/${total}`));
+        setBusy('');
+        if (added.length) showToast(`${t.localImported} · ${added.length}`, added[0].cover);
+        if (failed.length) showToast(`${t.localFailed} · ${failed.length}`);
+        onDone?.();
+      }} /></label>;
+}
+
+/* ---------- Local Files (user's own audio, offline) ---------- */
+function LocalView(ctx: Ctx) {
+  const { t } = ctx;
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [total, setTotal] = useState(0);
+  const play = usePlayer((s) => s.playTracks);
+  const setRepeat = usePlayer((s) => s.setRepeat);
+  const load = useCallback(async () => {
+    setTracks(await listLocalTracks());
+    setTotal(await localFilesSize().catch(() => 0));
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const on = () => void load();
+    window.addEventListener('mj-local-changed', on);
+    return () => window.removeEventListener('mj-local-changed', on);
+  }, [load]);
+  const toggleLoop = async (tr: Track) => {
+    const next = { ...tr, loop: !tr.loop };
+    await updateLocalTrack(next);
+    setTracks((list) => list.map((x) => (x.id === tr.id ? next : x)));
+    if (next.loop) { play([next]); setRepeat('one'); }
+    showToast(`${t.loopTrack} · ${next.title}`, next.cover);
+  };
+  return <div className="page">
+    <h1 className="large-title">{t.localFiles}</h1>
+    <p className="detail-sub">{tracks.length} {t.tracks} · {formatBytes(total)}</p>
+    <p className="detail-sub">{t.localHint}</p>
+    <div className="play-row">
+      <AudioImportButton t={t} primary onDone={() => void load()} />
+    </div>
+    {tracks.length > 0 && <div className="play-row">
+      <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
+      <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+    </div>}
+    <div className="rows">{tracks.map((tr, i) => (
+      <div key={tr.id} className="row">
+        <button type="button" className="row-hit" onClick={() => play(tracks, i)}
+          aria-label={`${t.playSong}: ${tr.title} — ${tr.artist}`}>
+          <Cover src={tr.cover} alt="" className="row-art" />
+          <span className="row-main"><span className="row-title">{tr.title}</span>
+            <span className="row-sub">{[tr.artist, fmtTime(tr.duration), tr.size ? formatBytes(tr.size) : '']
+              .filter(Boolean).join(' · ')}</span></span>
+        </button>
+        <span className="row-end">
+          <button className={`icon-btn small ${tr.loop ? 'accent' : ''}`} aria-label={t.loopTrack}
+            aria-pressed={!!tr.loop} onClick={(e) => { e.stopPropagation(); void toggleLoop(tr); }}>
+            <Icon name="repeat" size={16} /></button>
+          <button className="icon-btn small" aria-label={t.more}
+            onClick={(e) => { e.stopPropagation(); ctx.openMenu(tr); }}>
+            <Icon name="dots" size={16} /></button>
+        </span>
+      </div>))}</div>
+    {!tracks.length && <div className="empty-state">
+      <LottieView kind="empty" size={148} label={t.localFiles} />
+      <h2>{t.localFiles}</h2><p className="detail-sub">{t.localEmpty}</p></div>}
+  </div>;
+}
+
 function DownloadsView(ctx: Ctx) {
   const { t } = ctx;
   const quality = usePlayer((s) => s.quality);
@@ -1240,8 +1327,8 @@ function DownloadsView(ctx: Ctx) {
     const [pls, favs, done] = await Promise.all([db.playlists.toArray(), db.favorites.toArray(), listDownloads().catch(() => [])]);
     const have = new Set(done.map((d) => d.track.id));
     const all = new Map<string, Track>();
-    for (const pl of pls) for (const tr of pl.tracks) if (!have.has(tr.id)) all.set(tr.id, tr);
-    for (const f of favs as unknown as { track?: Track }[]) if (f.track && !have.has(f.track.id)) all.set(f.track.id, f.track);
+    for (const pl of pls) for (const tr of pl.tracks) if (!have.has(tr.id) && tr.source !== 'local') all.set(tr.id, tr);
+    for (const f of favs as unknown as { track?: Track }[]) if (f.track && !have.has(f.track.id) && f.track.source !== 'local') all.set(f.track.id, f.track);
     const list = [...all.values()];
     let ok = 0;
     for (let i = 0; i < list.length; i++) {
@@ -1363,6 +1450,15 @@ function ImportView(ctx: Ctx) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void fromFile(f); }} /></label>
     </div>
     {result && !success && <p className="import-result" role="status">{result}</p>}
+    <section className="local-import-box">
+      <h2 className="settings-heading">{t.localFiles}</h2>
+      <p className="detail-sub">{t.localHint}</p>
+      <div className="play-row">
+        <AudioImportButton t={t} primary onDone={() => ctx.go({ name: 'local' })} />
+        <button type="button" className="btn" onClick={() => ctx.go({ name: 'local' })}>
+          <Icon name="folder" size={16} />{t.localFiles}</button>
+      </div>
+    </section>
     <UploadLibraryButton t={t} />
     <Suspense fallback={null}><TuneMyMusicWizard t={t} lang={ctx.lang} url={url} setUrl={setUrl} busy={busy}
       result={result} success={success}
@@ -1423,7 +1519,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     } catch { setBackupMsg(t.backupBad); }
   };
   const [size, setSize] = useState(0);
-  useEffect(() => { void downloadsSize().then(setSize).catch(() => {}); }, []);
+  useEffect(() => { void Promise.all([downloadsSize().catch(() => 0), localFilesSize().catch(() => 0)])
+    .then(([a, b]) => setSize(a + b)); }, []);
   const name = ctx.profile?.name || '';
   const country = ctx.profile?.country || guessCountry();
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -1699,6 +1796,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
 // Isolated: only this subscribes to position (ticks ~4x/s), so the
 // rest of Now Playing no longer re-renders with every tick.
 const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
+  const current = useCurrent();
   const position = usePlayer((s) => s.position);
   const duration = usePlayer((s) => s.duration);
   const quality = usePlayer((s) => s.quality);
@@ -1712,7 +1810,7 @@ const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
       onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
     <div className="scrub-times" dir="ltr">
       <span className="scrub-elapsed">{fmtTime(position)}</span>
-      <span className="np-badge">{`MJ · ${quality}`}</span>
+      <span className="np-badge">{current?.source === 'local' ? t.localFiles : `MJ · ${quality}`}</span>
       <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
     </div>
   </div>;
@@ -1757,7 +1855,8 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     let alive = true;
     const id = current.id;
     setLines(undefined);
-    void fetchLyrics(current.title, current.artist, current.duration)
+    if (current.source === 'local') { setLines(null); }
+    else void fetchLyrics(current.title, current.artist, current.duration)
       .then((l) => {
         if (!alive || usePlayer.getState().queue[usePlayer.getState().index]?.id !== id) return;
         setLines(l);
@@ -1882,6 +1981,9 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
   const [dl, setDl] = useState<'idle' | 'busy' | 'done'>('idle');
   const [addState, setAddState] = useState<Record<number, 'busy' | 'done' | 'already'>>({});
   const [creating, setCreating] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameTitle, setRenameTitle] = useState(track.title);
+  const [renameArtist, setRenameArtist] = useState(track.artist);
   const [newName, setNewName] = useState('');
   const [createBusy, setCreateBusy] = useState(false);
   useEffect(() => { void listPlaylists().then(async (pls) => {
@@ -1917,18 +2019,24 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
         <div className="row-main"><span className="row-title">{track.title}</span>
           <span className="row-sub">{track.artist}<VerifiedBadge track={track} /></span></div></div>
       {item('queue', t.addQueue, () => enqueueNext(track))}
-      {item('radio', t.startRadio, () => void startRadio(track))}
-      <button className="menu-item" disabled={dl !== 'idle'} onClick={async () => {
+      {track.source !== 'local' && item('radio', t.startRadio, () => void startRadio(track))}
+      {track.source === 'local' && item('repeat', t.loopTrack, () => {
+        const next = { ...track, loop: !track.loop };
+        void updateLocalTrack(next);
+        if (next.loop) { usePlayer.getState().playTrack(next, [next]); usePlayer.getState().setRepeat('one'); }
+        showToast(`${t.loopTrack} · ${next.title}`, next.cover);
+      })}
+      {track.source !== 'local' && <button className="menu-item" disabled={dl !== 'idle'} onClick={async () => {
         setDl('busy');
         try { await downloadTrack(track, quality); setDl('done'); showToast(t.downloaded, track.cover); setTimeout(close, 700); }
         catch { setDl('idle'); }
-      }}>{dl === 'busy' ? <Spinner size={20} /> : <Icon name="download" size={20} />}{dl === 'done' ? t.downloaded : dl === 'busy' ? t.importing : t.download}</button>
+      }}>{dl === 'busy' ? <Spinner size={20} /> : <Icon name="download" size={20} />}{dl === 'done' ? t.downloaded : dl === 'busy' ? t.importing : t.download}</button>}
       {track.artistId && item('compass', t.goArtist, () => go({ name: 'artist', id: track.artistId! }))}
       {track.albumId && item('disc', t.goAlbum, () => go({ name: 'album', id: track.albumId! }))}
-      {item('share', t.share, () => { const d = { title: `${track.title} — ${track.artist}`, text: `${track.title} · ${track.artist}`, url: location.href };
+      {track.source !== 'local' && item('share', t.share, () => { const d = { title: `${track.title} — ${track.artist}`, text: `${track.title} · ${track.artist}`, url: location.href };
         if (navigator.share) void navigator.share(d).catch(() => {});
         else void navigator.clipboard?.writeText(`${d.text} ${d.url}`).catch(() => {}); })}
-      {item('lyrics', t.lyrics, () => { usePlayer.getState().playTrack(track, [track]);
+      {track.source !== 'local' && item('lyrics', t.lyrics, () => { usePlayer.getState().playTrack(track, [track]);
         window.dispatchEvent(new CustomEvent('mj-open-lyrics')); })}
       <button className="menu-item" onClick={async () => {
         await db.favorites.put({ trackId: track.id, track, at: Date.now() });
@@ -1951,6 +2059,28 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
                 if (playlist.id != null) go({ name: 'playlist', id: playlist.id });
               }}>{t.create}</button>
           </div>}
+      {track.source === 'local' && !renaming && <button className="menu-item" onClick={() => setRenaming(true)}>
+        <Icon name="edit" size={20} />{t.rename}</button>}
+      {renaming && <div className="menu-create">
+        <input className="text-input" value={renameTitle} autoFocus aria-label={t.songTitle}
+          onChange={(e) => setRenameTitle(e.target.value)} placeholder={t.songTitle} />
+        <input className="text-input" value={renameArtist} aria-label={t.artistName}
+          onChange={(e) => setRenameArtist(e.target.value)} placeholder={t.artistName} />
+        <button className="btn btn-primary" disabled={!renameTitle.trim()} onClick={async () => {
+          const next = { ...track, title: renameTitle.trim(), artist: renameArtist.trim() };
+          await updateLocalTrack(next);
+          const q = usePlayer.getState();
+          if (q.queue.some((x) => x.id === next.id))
+            usePlayer.setState({ queue: q.queue.map((x) => (x.id === next.id ? next : x)) });
+          scheduleLibrarySync(); showToast(next.title, next.cover); close();
+          window.dispatchEvent(new CustomEvent('mj-local-changed'));
+        }}>{t.save}</button>
+      </div>}
+      {track.source === 'local' && <button className="menu-item" onClick={async () => {
+        if (!window.confirm(`${t.delete}: ${track.title}`)) return;
+        await deleteLocalTrack(track.id); scheduleLibrarySync(); close();
+        window.dispatchEvent(new CustomEvent('mj-local-changed'));
+      }}><Icon name="trash" size={20} />{t.delete}</button>}
       {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}
       {playlists.map((p) => {
         const state = p.id != null ? addState[p.id] : undefined;

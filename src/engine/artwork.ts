@@ -196,7 +196,7 @@ async function pool<T>(items: T[], fn: (item: T, i: number) => Promise<void>): P
 export async function enrichArtwork<T extends Track>(tracks: T[]): Promise<T[]> {
   const out = tracks.map((t) => isYouTubeThumb(t.cover) ? { ...t, cover: '' } : t);
   await pool(out, async (t, i) => {
-    if (!t.title || !t.artist) return;
+    if (!t.title || !t.artist || t.source === 'local') return;
     if (isAppleArt(t.cover) && /1000x1000/.test(t.cover)) return;
     if (isAppleArt(t.cover)) { out[i] = { ...t, cover: upscaleAppleArt(t.cover) }; return; }
     const art = await lookup(t);

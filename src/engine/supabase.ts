@@ -412,12 +412,21 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
     db.events.orderBy('at').reverse().limit(300).toArray(),
   ]);
   const taste = buildTaste(events, history, favorites);
+  // Local files stay on the device: sync only their metadata, never
+  // the embedded cover data URL (it can be hundreds of KB per file).
+  const stripLocal = <T extends { track?: { source?: string; cover?: string } }>(rows: T[]): T[] =>
+    rows.map((r) => (r.track?.source === 'local'
+      ? { ...r, track: { ...r.track, cover: '' } } : r));
+  const syncPlaylists = playlists.map((pl) => ({
+    ...pl,
+    tracks: pl.tracks.map((tr) => (tr.source === 'local' ? { ...tr, cover: '' } : tr)),
+  }));
   const written = await rest<{ user_id: string }[]>('/libraries?on_conflict=user_id', {
     method: 'POST',
     headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
     body: JSON.stringify({
       user_id: s.userId,
-      playlists, favorites, history,
+      playlists: syncPlaylists, favorites: stripLocal(favorites), history: stripLocal(history),
       taste: {
         artists: taste.artists.slice(0, 30), languages: taste.languages,
         searches: taste.searches, strength: taste.strength,

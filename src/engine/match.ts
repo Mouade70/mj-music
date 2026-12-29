@@ -14,7 +14,7 @@ export async function matchItems(
   items: ImportItem[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<MatchResult> {
-  const capped = items.slice(0, 500);
+  const capped = items.slice(0, 1000); // long YouTube playlists
   const matched: (Track | null)[] = new Array(capped.length).fill(null);
   let done = 0;
   const BATCH = 5;

@@ -50,6 +50,8 @@ const P: Record<string, React.ReactNode> = {
   flag: <><path d="M5 21V4"/><path d="M5 4.5c4-2 7 2 12 0v9c-5 2-8-2-12 0"/></>,
   gear: <><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></>,
   bell: <><path d="M18 16.5H6c1.2-1.7 2-3.4 2-6a4 4 0 0 1 8 0c0 2.6.8 4.3 2 6Z"/><path d="M10 19a2.2 2.2 0 0 0 4 0"/></>,
+  folder: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></>,
+  edit: <><path d="M15.5 4.5 19.5 8.5 9 19H5v-4Z"/><path d="m13.5 6.5 4 4"/></>,
   spark: <path d="M12 3l1.9 6.1L20 11l-6.1 1.9L12 19l-1.9-6.1L4 11l6.1-1.9Z"/>,
 };
 export function Icon({ name, size = 22, className }: { name: string; size?: number; className?: string }) {

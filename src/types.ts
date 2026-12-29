@@ -15,7 +15,7 @@ export function normalizeExplicitState(value: unknown): ExplicitState {
 
 export interface Track {
   id: string; // source-prefixed: saavn:BeXBcbVK | audius:abc
-  source: 'saavn' | 'audius';
+  source: 'saavn' | 'audius' | 'local';
   sourceId: string;
   title: string;
   artist: string;
@@ -34,6 +34,9 @@ export interface Track {
   artistSources?: string[];
   artistFans?: number;
   official?: boolean;
+  loop?: boolean; // local long files (rain/study): repeat-one on play
+  fileName?: string; // local import original name
+  size?: number; // local file bytes
   streams?: Record<string, string>; // quality -> url (saavn)
   streamUrl?: string; // audius
 }
@@ -44,8 +47,10 @@ export interface AlbumPage { album: Album & { description?: string }; songs: Tra
 export type Quality = '96kbps' | '160kbps' | '320kbps';
 export const fmtTime = (s: number) => {
   if (!isFinite(s) || s < 0) s = 0;
-  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
-  return `${m}:${String(sec).padStart(2, '0')}`;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60);
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+    : `${m}:${String(sec).padStart(2, '0')}`;
 };
 const NAMED_ENTITIES: Record<string, string> = {
   quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', nbsp: ' ',

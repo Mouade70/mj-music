@@ -165,6 +165,16 @@ export const fr: Record<string, string> = {
   followedArtists: "Des artistes que vous écoutez",
   pause: "Pause",
   taste: "goûts",
+  localFiles: "Fichiers locaux",
+  importAudio: "Ajouter des fichiers audio",
+  localHint: "MP3, M4A, WAV, OGG, FLAC — stockés sur cet appareil, lecture hors ligne. Les longs enregistrements de pluie ou d’étude bouclent avec le bouton répéter.",
+  localEmpty: "Aucun fichier local. Ajoutez des enregistrements de votre appareil.",
+  localImported: "Ajouté aux fichiers locaux",
+  localFailed: "Certains fichiers n’ont pas pu être ajoutés",
+  rename: "Renommer",
+  loopTrack: "Boucle",
+  songTitle: "Titre",
+  artistName: "Artiste",
 };
 
 export const de: Record<string, string> = {
@@ -331,6 +341,16 @@ export const de: Record<string, string> = {
   followedArtists: "Von Künstlern, die du hörst",
   pause: "Pause",
   taste: "Geschmack",
+  localFiles: "Lokale Dateien",
+  importAudio: "Audiodateien hinzufügen",
+  localHint: "MP3, M4A, WAV, OGG, FLAC — auf diesem Gerät gespeichert, offline abspielbar. Lange Regen- oder Lernaufnahmen wiederholen sich mit der Wiederholen-Taste.",
+  localEmpty: "Noch keine lokalen Dateien. Füge Aufnahmen von deinem Gerät hinzu.",
+  localImported: "Zu lokalen Dateien hinzugefügt",
+  localFailed: "Einige Dateien konnten nicht hinzugefügt werden",
+  rename: "Umbenennen",
+  loopTrack: "Wiederholen",
+  songTitle: "Titel",
+  artistName: "Künstler",
 };
 
 export const es: Record<string, string> = {
@@ -497,4 +517,14 @@ export const es: Record<string, string> = {
   followedArtists: "De artistas que escuchas",
   pause: "Pausar",
   taste: "gustos",
+  localFiles: "Archivos locales",
+  importAudio: "Añadir archivos de audio",
+  localHint: "MP3, M4A, WAV, OGG, FLAC — guardados en este dispositivo, suenan sin conexión. Las grabaciones largas de lluvia o estudio se repiten con el botón de repetición.",
+  localEmpty: "Aún no hay archivos locales. Añade grabaciones de tu dispositivo.",
+  localImported: "Añadido a archivos locales",
+  localFailed: "Algunos archivos no se pudieron añadir",
+  rename: "Renombrar",
+  loopTrack: "Repetir",
+  songTitle: "Título",
+  artistName: "Artista",
 };

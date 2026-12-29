@@ -165,6 +165,16 @@ export const ru: Record<string, string> = {
   followedArtists: "От артистов, которых вы слушаете",
   pause: "Пауза",
   taste: "вкус",
+  localFiles: "Локальные файлы",
+  importAudio: "Добавить аудиофайлы",
+  localHint: "MP3, M4A, WAV, OGG, FLAC — хранятся на этом устройстве и играют офлайн. Длинные записи дождя или для учёбы повторяются кнопкой повтора.",
+  localEmpty: "Локальных файлов пока нет. Добавьте записи с устройства.",
+  localImported: "Добавлено в локальные файлы",
+  localFailed: "Некоторые файлы не удалось добавить",
+  rename: "Переименовать",
+  loopTrack: "Повтор",
+  songTitle: "Название",
+  artistName: "Исполнитель",
 };
 
 export const uk: Record<string, string> = {
@@ -332,6 +342,16 @@ export const uk: Record<string, string> = {
   followedArtists: "Від артистів, яких ви слухаєте",
   pause: "Пауза",
   taste: "смак",
+  localFiles: "Локальні файли",
+  importAudio: "Додати аудіофайли",
+  localHint: "MP3, M4A, WAV, OGG, FLAC — зберігаються на цьому пристрої та грають офлайн. Довгі записи дощу або для навчання повторюються кнопкою повтору.",
+  localEmpty: "Локальних файлів ще немає. Додайте записи з пристрою.",
+  localImported: "Додано до локальних файлів",
+  localFailed: "Деякі файли не вдалося додати",
+  rename: "Перейменувати",
+  loopTrack: "Повтор",
+  songTitle: "Назва",
+  artistName: "Виконавець",
 };
 
 export const zh: Record<string, string> = {
@@ -499,6 +519,16 @@ export const zh: Record<string, string> = {
   followedArtists: "来自您常听的艺人",
   pause: "暂停",
   taste: "喜好",
+  localFiles: "本地文件",
+  importAudio: "添加音频文件",
+  localHint: "MP3、M4A、WAV、OGG、FLAC — 保存在此设备上，可离线播放。长时雨声或学习录音可用重复按钮循环。",
+  localEmpty: "尚无本地文件。从设备添加录音。",
+  localImported: "已添加到本地文件",
+  localFailed: "部分文件无法添加",
+  rename: "重命名",
+  loopTrack: "循环",
+  songTitle: "标题",
+  artistName: "艺人",
 };
 
 export const ja: Record<string, string> = {
@@ -666,4 +696,14 @@ export const ja: Record<string, string> = {
   followedArtists: "よく聴くアーティストから",
   pause: "一時停止",
   taste: "好み",
+  localFiles: "ローカルファイル",
+  importAudio: "音声ファイルを追加",
+  localHint: "MP3、M4A、WAV、OGG、FLAC — この端末に保存され、オフラインで再生できます。長い雨音や勉強用の録音はリピートボタンでループします。",
+  localEmpty: "ローカルファイルはまだありません。端末から録音を追加してください。",
+  localImported: "ローカルファイルに追加しました",
+  localFailed: "一部のファイルを追加できませんでした",
+  rename: "名前を変更",
+  loopTrack: "ループ",
+  songTitle: "タイトル",
+  artistName: "アーティスト",
 };
