@@ -61,6 +61,39 @@ const isCommitted = () =>
 
 const current = (s: PlayerState) => s.queue[s.index];
 
+/** audio.play() with one recovery attempt. First failure modes on
+    phones: EQ AudioContext still suspended (silent playback),
+    a stale blob URL, or crossOrigin='anonymous' left on the element
+    from an earlier EQ session refusing a blob: source. Recovery:
+    resume the graph, mint a fresh object URL for local files, drop
+    crossOrigin for blob sources, reload, play again. */
+async function playWithRetry(track: Track, url: string, req: number): Promise<void> {
+  const resumeEq = async () => {
+    if (eqCtx && eqCtx.state === 'suspended')
+      await Promise.race([
+        eqCtx.resume().catch(() => {}),
+        new Promise((r) => setTimeout(r, 800)),
+      ]);
+  };
+  await resumeEq();
+  try {
+    await audio.play();
+    return;
+  } catch (first) {
+    if (!playbackGuard.isCurrent(req)) throw first;
+    await resumeEq();
+    if (url.startsWith('blob:')) {
+      audio.removeAttribute('crossorigin');
+      const fresh = track.source === 'local'
+        ? await localObjectUrlFor(track.id, true).catch(() => null) : null;
+      audio.src = fresh || url;
+      committedSrc = audio.src;
+      audio.load();
+    }
+    await audio.play();
+  }
+}
+
 async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
   const req = playbackGuard.next();
   const s = get(); const track = current(s);
@@ -69,8 +102,17 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   const stale = () => !playbackGuard.isCurrent(req);
   set({ loading: true, error: null, position: 0, duration: track.duration || 0,
     ...(track.loop ? { repeat: 'one' as Repeat } : {}) });
-  let url: string | null | undefined = await objectUrlFor(track.id).catch(() => null)
-    || await localObjectUrlFor(track.id).catch(() => null);
+  // Unlock audio synchronously, still inside the tap's call stack:
+  // building/resuming the EQ graph after the IndexedDB awaits below
+  // can miss the user-activation window on Android, leaving the
+  // context suspended — the element then "plays" in silence.
+  if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
+  // Local tracks resolve straight from their own table; opening the
+  // downloads DB first only adds latency inside the gesture window.
+  let url: string | null | undefined = track.source === 'local'
+    ? await localObjectUrlFor(track.id).catch(() => null)
+    : await objectUrlFor(track.id).catch(() => null)
+      || await localObjectUrlFor(track.id).catch(() => null);
   if (stale()) return;
   // Quality is read at resolve time, not captured at request time, so a
   // quality switch during loading is honoured by this load (MM001).
@@ -98,13 +140,19 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   updateMediaSession(track);
   addHistory(track); logEvent('play', track);
   try {
-    await audio.play();
+    await playWithRetry(track, url, req);
     if (stale()) return; // a newer request owns state now
     set({ playing: true, loading: false }); failures = 0;
     setMediaPlaybackState('playing'); updatePositionState();
     preloadNext(get);
   } catch {
-    if (!stale()) set({ playing: false, loading: false });
+    // Never fail silently: a refused play() used to leave the UI
+    // stopped with no error (the local-files report).
+    if (!stale()) {
+      intendedPlaying = false;
+      set({ playing: false, loading: false, error: 'unavailable' });
+      setMediaPlaybackState('none');
+    }
   }
   // Radio: top up queue when running low
   if (!stale() && get().radio && get().queue.length - get().index < 4) void topUpRadio(get, set);
@@ -235,7 +283,12 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (get().eq !== 'flat' || eqCtx) ensureGraph();
     committedToken = playbackGuard.next(); // re-own media events for this src
     const req = committedToken;
-    void audio.play()
+    void (async () => {
+      if (eqCtx && eqCtx.state === 'suspended')
+        await Promise.race([eqCtx.resume().catch(() => {}),
+          new Promise((r) => setTimeout(r, 800))]);
+      await audio.play();
+    })()
       .then(() => {
         if (!playbackGuard.isCurrent(req)) return;
         set({ playing: true, loading: false });
@@ -389,6 +442,17 @@ audio.addEventListener('error', () => {
   const s = usePlayer.getState();
   // Ignore errors from a superseded src (rapid switching / quality swap).
   if (!s.queue.length || !audio.src || !isCommitted() || audio.src !== committedSrc) return;
+  // A local file that errors is not a dead stream to skip past:
+  // loadAndPlay's retry owns recovery, and if it still fails the
+  // user gets the error state instead of a silent skip loop.
+  if (current(s)?.source === 'local') {
+    if (!s.loading) {
+      intendedPlaying = false;
+      usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });
+      setMediaPlaybackState('none');
+    }
+    return;
+  }
   failures++;
   if (failures <= 2 && s.queue.length > 1) { s.next(true); }
   else usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });

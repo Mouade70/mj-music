@@ -140,3 +140,44 @@ test('youtube: title cleaning keeps duration, drops deleted/private', () => {
   assert.deepEqual(cleanVideoTitle('lofi hip hop radio 📚 beats to relax/study to', 'Lofi Girl'),
     { title: 'lofi hip hop radio 📚 beats to relax/study to', artist: 'Lofi Girl' });
 });
+
+const { mimeForFile } = await import('../src/engine/local.ts');
+import { readFileSync } from 'node:fs';
+const readSrc = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+
+test('local: canonical MIME from extension (Android picker types are unreliable)', () => {
+  assert.equal(mimeForFile('rain.m4a', ''), 'audio/mp4');
+  assert.equal(mimeForFile('rain.m4a', 'application/octet-stream'), 'audio/mp4');
+  assert.equal(mimeForFile('rain.m4a', 'audio/x-m4a'), 'audio/mp4');
+  assert.equal(mimeForFile('a.opus', ''), 'audio/ogg; codecs=opus');
+  assert.equal(mimeForFile('a.flac', ''), 'audio/flac');
+  assert.equal(mimeForFile('a.mp3', ''), 'audio/mpeg');
+  assert.equal(mimeForFile('a.wav', ''), 'audio/wav');
+  assert.equal(mimeForFile('a.ogg', ''), 'audio/ogg');
+  assert.equal(mimeForFile('a.webm', ''), 'audio/webm');
+  assert.equal(mimeForFile('a.aac', ''), 'audio/aac');
+  assert.equal(mimeForFile('noext', 'audio/mpeg'), 'audio/mpeg');
+});
+
+test('local playback: materialised blob, fresh URL retry, no silent failure', () => {
+  const local = readSrc('../src/engine/local.ts');
+  const store = readSrc('../src/store.ts');
+  // bytes copied into an IDB-owned Blob, not the picker's File object
+  assert.match(local, /new Blob\(\[await file\.arrayBuffer\(\)\], \{ type: mime \}\)/);
+  assert.doesNotMatch(local, /blob: file,/);
+  // unsupported formats rejected at import instead of listing unplayable
+  assert.match(local, /probed < 0\) throw new Error\('unsupported'\)/);
+  // old rows re-wrapped with canonical MIME + readability verified
+  assert.match(local, /new Blob\(\[row\.blob\], \{ type: mime \}\)/);
+  assert.match(local, /blob\.slice\(0, 1\)\.arrayBuffer\(\)/);
+  // EQ unlocked inside the gesture, before IndexedDB awaits
+  assert.ok(store.indexOf("ensureGraph({ srcAboutToChange: true });\n  // Local tracks") > 0);
+  // local tracks skip the downloads DB
+  assert.match(store, /track\.source === 'local'\s*\n?\s*\? await localObjectUrlFor/);
+  // play() failure retries with fresh blob URL + crossOrigin dropped
+  assert.match(store, /async function playWithRetry/);
+  assert.match(store, /localObjectUrlFor\(track\.id, true\)/);
+  assert.match(store, /audio\.removeAttribute\('crossorigin'\)/);
+  // failure surfaces an error instead of stopping silently
+  assert.match(store, /error: 'unavailable' \}\);\s*\n\s*setMediaPlaybackState\('none'\);\s*\n\s*\}\s*\n\s*\}\s*\n\s*\/\/ Radio/);
+});

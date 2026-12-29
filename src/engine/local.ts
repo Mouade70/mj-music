@@ -19,6 +19,22 @@ export function isAudioFile(name: string, type = ''): boolean {
   return AUDIO_EXTS.includes(ext);
 }
 
+/** Canonical MIME per extension. Android's file picker reports ''
+    or application/octet-stream for many audio files (m4a/opus/flac
+    especially); a blob stored with that type can be refused by the
+    media element on the phone even though desktop Chrome sniffs it.
+    The extension is the reliable signal here. */
+const MIME_BY_EXT: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac',
+  wav: 'audio/wav', wave: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  opus: 'audio/ogg; codecs=opus', flac: 'audio/flac', webm: 'audio/webm',
+};
+export function mimeForFile(name: string, type = ''): string {
+  const ext = name.toLowerCase().split('.').pop() || '';
+  if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+  return type.startsWith('audio/') ? type : 'audio/mpeg';
+}
+
 /** Stable id for the same file re-imported (name+size+mtime). */
 export function localTrackId(name: string, size: number, lastModified: number): string {
   const s = `${name.toLowerCase()}|${size}|${lastModified}`;
@@ -308,7 +324,7 @@ function probeDuration(blob: Blob): Promise<number> {
         setTimeout(() => done(0), 4000);
       }
     };
-    el.onerror = () => { clearTimeout(timer); done(0); };
+    el.onerror = () => { clearTimeout(timer); done(-1); };
     el.src = url;
   });
 }
@@ -354,7 +370,17 @@ export async function importAudioFiles(
     try {
       if (!isAudioFile(file.name, file.type)) throw new Error('not-audio');
       if (!file.size) throw new Error('empty');
-      const [meta, duration] = await Promise.all([extractMeta(file), probeDuration(file)]);
+      const mime = mimeForFile(file.name, file.type);
+      // Materialise the bytes into a fresh Blob with a canonical
+      // type. Storing the picker's File object itself in IndexedDB
+      // is the classic Android failure: after the session ends the
+      // retrieved blob can be unreadable (content-provider backed),
+      // so the track lists fine but never plays. A copied Blob is
+      // owned by IndexedDB and stays readable offline.
+      const blob = new Blob([await file.arrayBuffer()], { type: mime });
+      const [meta, probed] = await Promise.all([extractMeta(file), probeDuration(blob)]);
+      if (probed < 0) throw new Error('unsupported'); // media element refused it
+      const duration = Math.max(0, probed);
       const fromName = filenameMeta(file.name);
       const id = localTrackId(file.name, file.size, file.lastModified);
       const existing = await db.localFiles.get(id).catch(() => undefined);
@@ -369,8 +395,8 @@ export async function importAudioFiles(
         fileName: file.name, size: file.size,
       };
       const row: LocalFileRow = {
-        id, track, blob: file, size: file.size,
-        fileName: file.name, mime: file.type || 'audio/mpeg', at: existing?.at || Date.now(),
+        id, track, blob, size: file.size,
+        fileName: file.name, mime, at: existing?.at || Date.now(),
       };
       await db.localFiles.put(row);
       revokeLocalUrl(id);
@@ -399,13 +425,22 @@ export async function localFilesSize(): Promise<number> {
 }
 
 const localUrls = new Map<string, string>();
-export async function localObjectUrlFor(trackId: string): Promise<string | null> {
+export async function localObjectUrlFor(trackId: string, fresh = false): Promise<string | null> {
   if (!trackId.startsWith('local:')) return null;
+  if (fresh) revokeLocalUrl(trackId);
   const cached = localUrls.get(trackId);
   if (cached) return cached;
   const row = await db.localFiles.get(trackId).catch(() => undefined);
   if (!row?.blob?.size) return null;
-  const url = URL.createObjectURL(row.blob);
+  // Rows imported before the materialise fix may carry '' /
+  // octet-stream types: re-wrap with the canonical MIME so the
+  // phone's media element accepts them without a re-import.
+  const mime = mimeForFile(row.fileName || row.track?.fileName || '', row.mime || row.blob.type);
+  const blob = row.blob.type === mime ? row.blob : new Blob([row.blob], { type: mime });
+  // Verify the stored bytes are actually readable (dead content-
+  // provider File blobs report a size but throw on read).
+  try { await blob.slice(0, 1).arrayBuffer(); } catch { return null; }
+  const url = URL.createObjectURL(blob);
   localUrls.set(trackId, url);
   return url;
 }
