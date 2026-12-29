@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LogoMark } from './Logo';
 import { LANGUAGES, type Lang, type Strings } from '../i18n';
-import { COUNTRIES, guessCountry, type Profile } from '../engine/profile';
+import { COUNTRIES, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
   currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
   pullLibrary, sendEmailOtp, signIn, signInWithGoogle, signUp, verifyEmailOtp,
@@ -46,7 +46,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
       const me = await fetchMyProfile().catch(() => null);
       await pullLibrary().catch(() => false);
       const emailName = (currentSession()?.email || '').split('@')[0];
-      onDone({ name: me?.name || emailName, country: me?.country || guessCountry() });
+      onDone({ name: me?.name || emailName, country: me?.country && me.country !== 'global' ? me.country : guessCountry() });
     };
     void complete();
     const on = () => { void complete(); const err = lastAuthError(); if (err) setMsg(err); };
@@ -116,7 +116,9 @@ export function AuthGate({ t, lang, setLang, onDone }: {
                 <input className="auth-input" value={name} maxLength={40} autoComplete="name"
                   onChange={(e) => setName(e.target.value)} placeholder={t.yourName} />
               </label>
-              <label className="auth-field"><span>{t.country}</span>
+              <label className="auth-field auth-country"><span>{t.country}</span>
+                {flagUrl(country) && <img className="flag-img flag-auth" src={flagUrl(country)!}
+                  srcSet={`${flagUrl(country)} 1x, ${flagUrl(country, 80)} 2x`} alt="" aria-hidden="true" />}
                 <select className="auth-input" value={country} aria-label={t.country}
                   onChange={(e) => setCountry(e.target.value)}>
                   {COUNTRIES.map((c) => (

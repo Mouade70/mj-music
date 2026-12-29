@@ -14,7 +14,7 @@ import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymu
 import { countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll, searchSuggestions } from './engine/search';
-import { COUNTRIES, countryName, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
+import { COUNTRIES, countryName, flagUrl, guessCountry, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
@@ -25,6 +25,7 @@ import { TuneMyMusicWizard } from './components/Wizard';
 import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
+import { CollabSection } from './components/Collab';
 import { captureOAuthRedirect, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
@@ -76,7 +77,7 @@ export default function App() {
       if (currentSession() && !loadProfile()) {
         const me = await fetchMyProfile().catch(() => null);
         const emailName = (currentSession()?.email || '').split('@')[0];
-        setProfile({ name: me?.name || emailName, country: me?.country || 'dz' });
+        setProfile({ name: me?.name || emailName, country: me?.country && me.country !== 'global' ? me.country : guessCountry() });
         await pullLibrary().catch(() => false);
       }
     })();
@@ -153,7 +154,7 @@ export default function App() {
       </aside>
       <main className="main" id="main-content" tabIndex={-1}>
         {announcement && <p className="announcement" role="status">{announcement}</p>}
-        {!isTab && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
+        {!isTab && route.name !== 'settings' && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
         {route.name === 'listen' && <ListenNow {...ctx} />}
         {route.name === 'browse' && <Browse {...ctx} />}
         {route.name === 'radio' && <RadioView {...ctx} />}
@@ -165,7 +166,7 @@ export default function App() {
         {route.name === 'favorites' && <CollectionView {...ctx} kind="favorites" />}
         {route.name === 'history' && <CollectionView {...ctx} kind="history" />}
         {route.name === 'downloads' && <DownloadsView {...ctx} />}
-        {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />}
+        {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onExit={back} />}
         {route.name === 'import' && <ImportView {...ctx} />}
         {route.name === 'legal' && <LegalPage lang={lang} doc={route.doc} />}
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
@@ -218,11 +219,23 @@ export default function App() {
 }
 
 /* ---------- shared ---------- */
+/** Country flag image (flagcdn); globe icon for Global. No flag emoji. */
+function CountryFlag({ code, className = 'flag-img' }: { code: string; className?: string }) {
+  const [bad, setBad] = useState(false);
+  const src = flagUrl(code);
+  useEffect(() => setBad(false), [code]);
+  if (!src || bad) return <span className={`${className} flag-global`} aria-hidden="true"><Icon name="globe" size={16} /></span>;
+  return <img className={className} src={src} srcSet={`${src} 1x, ${flagUrl(code, 80)} 2x`}
+    alt="" aria-hidden="true" loading="lazy" onError={() => setBad(true)} />;
+}
 function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
   return <header className="page-head">
     <h1 className="large-title">{title}</h1>
     <button className="profile-btn" aria-label={ctx.t.settings}
-      onClick={() => ctx.go({ name: 'settings' })}>{(ctx.profile?.name || 'MJ').slice(0, 2).toUpperCase()}</button>
+      onClick={() => ctx.go({ name: 'settings' })}>
+      <span aria-hidden="true">{(ctx.profile?.name || 'MJ').slice(0, 2).toUpperCase()}</span>
+      {ctx.profile && <span className="profile-flag"><CountryFlag code={ctx.profile.country} className="flag-img flag-badge" /></span>}
+    </button>
   </header>;
 }
 function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
@@ -374,7 +387,7 @@ function Browse(ctx: Ctx) {
     </div></Section>
     <Section title={t.topCharts} t={t}>
       <div className="chip-row">{BROWSE_COUNTRIES.map((c) => (
-        <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}>{countryName(c, ctx.lang)}</button>))}</div>
+        <button key={c} aria-pressed={country === c} className={`chip ${country === c ? 'active' : ''}`} onClick={() => setCountry(c)}><CountryFlag code={c} className="flag-img flag-chip" />{countryName(c, ctx.lang)}</button>))}</div>
       <Rows tracks={(chart.data || []).slice(0, 10)} ctx={ctx} numbered />
     </Section>
   </div>;
@@ -580,6 +593,7 @@ function Library(ctx: Ctx) {
       </div>
     </Section>
     {recent.data && recent.data.length > 0 && <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>}
+    <CollabSection lang={ctx.lang} />
     <footer className="library-footer">
       <LegalLinks t={t} go={(doc) => ctx.go({ name: 'legal', doc })} />
       <p className="credits-note">{t.creditsNote}</p>
@@ -959,8 +973,24 @@ function ImportView(ctx: Ctx) {
   </div>;
 }
 
-function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (v: Lang) => void }) {
+function SettingsNavRow({ to, icon, tone, label, value, onOpen }: {
+  to: SettingsScreen; icon: string; tone: 'red' | 'black' | 'gray';
+  label: string; value?: React.ReactNode; onOpen: (s: SettingsScreen) => void;
+}) {
+  return <button type="button" className="settings-nav-row" onClick={() => onOpen(to)}>
+    <span className={`settings-nav-icon tone-${tone}`} aria-hidden="true"><Icon name={icon} size={18} /></span>
+    <span className="settings-nav-label">{label}</span>
+    {value !== undefined && <span className="settings-nav-value">{value}</span>}
+    <Icon name="chevR" size={16} className="rtl-flip settings-nav-chev" />
+  </button>;
+}
+type SettingsScreen = 'main' | 'account' | 'profile' | 'appearance'
+  | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about';
+
+function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void; lang: Lang; setLang: (v: Lang) => void; onExit: () => void }) {
   const { t } = ctx;
+  const [screen, setScreen] = useState<SettingsScreen>('main');
+  const open = (next: SettingsScreen) => { setScreen(next); window.scrollTo(0, 0); };
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
   const eqCustom = usePlayer((s) => s.eqCustom); const setEqBand = usePlayer((s) => s.setEqBand);
@@ -991,36 +1021,105 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   };
   const [size, setSize] = useState(0);
   useEffect(() => { void downloadsSize().then(setSize).catch(() => {}); }, []);
+  const name = ctx.profile?.name || '';
+  const country = ctx.profile?.country || guessCountry();
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
     <div className="settings-row"><span>{label}</span><span className="settings-control">{children}</span></div>);
   const Seg = ({ value, options, onChange }: { value: string; options: [string, string][]; onChange: (v: string) => void }) => (
     <span className="segmented">{options.map(([v, l]) => (
       <button key={v} aria-pressed={value === v} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>))}</span>);
-  return <div className="page">
-    <h1 className="large-title">{t.settings}</h1>
-    <AccountPanel lang={ctx.lang} name={ctx.profile?.name || ''} country={ctx.profile?.country || 'global'}
-      onProfile={(name, country) => ctx.setProfile({ name, country })} />
-    <h2 className="settings-heading">{t.profileSection}</h2>
-    <div className="settings-group">
-      <Row label={t.yourName}><input className="settings-input" value={ctx.profile?.name || ''}
-        maxLength={40} aria-label={t.yourName}
-        onChange={(e) => ctx.setProfile({ name: e.target.value, country: ctx.profile?.country || 'global' })} /></Row>
-      <Row label={t.country}><select className="settings-select" value={ctx.profile?.country || 'global'}
-        aria-label={t.country}
-        onChange={(e) => ctx.setProfile({ name: ctx.profile?.name || '', country: e.target.value })}>
-        {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{ctx.lang === 'ar' ? c.ar : c.en}</option>)}
-      </select></Row>
+  const titles: Record<Exclude<SettingsScreen, 'main'>, string> = {
+    account: t.account, profile: t.profileSection, appearance: t.appearanceSection,
+    playback: t.playbackSection, lyrics: t.lyrics, downloads: t.downloads,
+    library: t.librarySection, about: t.aboutSection,
+  };
+  const identity = (
+    <button type="button" className="settings-identity" onClick={() => open('profile')}>
+      <span className="settings-avatar" aria-hidden="true">
+        {(name || 'MJ').slice(0, 2).toUpperCase()}
+        <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
+      </span>
+      <span className="settings-identity-main">
+        <strong>{name || t.guest}</strong>
+        <span className="country-chip"><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</span>
+      </span>
+      <Icon name="chevR" size={16} className="rtl-flip settings-nav-chev" />
+    </button>);
+
+  if (screen === 'main') return <div className="page settings-page">
+    <button type="button" className="settings-back" onClick={ctx.onExit}>
+      <Icon name="back" size={18} className="rtl-flip" />{t.back}
+    </button>
+    <h1 className="large-title settings-main-title">{t.settings}</h1>
+    {identity}
+    <div className="settings-group settings-nav-group">
+      <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
+      <SettingsNavRow onOpen={open} to="profile" icon="flag" tone="black" label={t.profileSection}
+        value={<><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</>} />
     </div>
-    <h2 className="settings-heading">{t.appearanceSection}</h2>
-    <div className="settings-group">
+    <div className="settings-group settings-nav-group">
+      <SettingsNavRow onOpen={open} to="appearance" icon="sun" tone="gray" label={t.appearanceSection}
+        value={`${ctx.theme === 'dark' ? t.dark : t.light} · ${LANGUAGES.find((l) => l.code === ctx.lang)?.native || ctx.lang}`} />
+      <SettingsNavRow onOpen={open} to="playback" icon="sliders" tone="red" label={t.playbackSection} value={quality} />
+      <SettingsNavRow onOpen={open} to="lyrics" icon="lyrics" tone="black" label={t.lyrics} value={`${Math.round(lyricScale * 100)}%`} />
+    </div>
+    <div className="settings-group settings-nav-group">
+      <SettingsNavRow onOpen={open} to="downloads" icon="download" tone="gray" label={t.downloads}
+        value={`${(size / 1048576).toFixed(1)} MB`} />
+      <SettingsNavRow onOpen={open} to="library" icon="backup" tone="black" label={t.librarySection} value={t.backup} />
+    </div>
+    <div className="settings-group settings-nav-group">
+      <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="3.1.0" />
+    </div>
+  </div>;
+
+  return <div className="page settings-page settings-sub" key={screen}>
+    <button type="button" className="settings-back" onClick={() => open('main')}>
+      <Icon name="back" size={18} className="rtl-flip" />{t.settings}
+    </button>
+    <h1 className="large-title">{titles[screen]}</h1>
+
+    {screen === 'account' && <>
+      <AccountPanel lang={ctx.lang} name={name} country={country}
+        onProfile={(n, c) => ctx.setProfile({ name: n, country: c })} />
+    </>}
+
+    {screen === 'profile' && <>
+      <div className="settings-group settings-profile-head">
+        <span className="settings-avatar large" aria-hidden="true">
+          {(name || 'MJ').slice(0, 2).toUpperCase()}
+          <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
+        </span>
+        <strong>{name || t.guest}</strong>
+        <span className="country-chip"><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</span>
+      </div>
+      <div className="settings-group">
+        <Row label={t.yourName}><input className="settings-input" value={name}
+          maxLength={40} aria-label={t.yourName}
+          onChange={(e) => ctx.setProfile({ name: e.target.value, country, countrySet: ctx.profile?.countrySet })} /></Row>
+      </div>
+      <h2 className="settings-heading">{t.country}</h2>
+      <div className="settings-group settings-nav-group" role="radiogroup" aria-label={t.country}>
+        {COUNTRIES.map((c) => (
+          <button key={c.code} type="button" role="radio" aria-checked={country === c.code}
+            className={`country-row ${country === c.code ? 'active' : ''}`}
+            onClick={() => ctx.setProfile({ name, country: c.code, countrySet: true })}>
+            <CountryFlag code={c.code} className="flag-img flag-row" />
+            <span className="settings-nav-label">{ctx.lang === 'ar' ? c.ar : c.en}</span>
+            {country === c.code && <Icon name="check" size={18} className="country-check" />}
+          </button>))}
+      </div>
+    </>}
+
+    {screen === 'appearance' && <div className="settings-group">
       <Row label={t.theme}><Seg value={ctx.theme} options={[['light', t.light], ['dark', t.dark]]} onChange={ctx.setTheme} /></Row>
       <Row label={t.language}><select className="settings-select" value={ctx.lang} aria-label={t.language}
         onChange={(e) => ctx.setLang(e.target.value as Lang)}>
         {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
       </select></Row>
-    </div>
-    <h2 className="settings-heading">{t.playbackSection}</h2>
-    <div className="settings-group">
+    </div>}
+
+    {screen === 'playback' && <div className="settings-group">
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', 'Flat'], ['bass', 'Bass'], ['vocal', 'Vocal'], ['treble', 'Treble'], ['night', 'Night'], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
       {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
@@ -1032,9 +1131,9 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
             <span>{f >= 1000 ? `${f / 1000}k` : f}</span>
           </label>))}
       </div>}
-    </div>
-    <h2 className="settings-heading">{t.lyrics}</h2>
-    <div className="settings-group">
+    </div>}
+
+    {screen === 'lyrics' && <div className="settings-group">
       <Row label={t.lyricsSize}><span className="lyrics-size-setting">
         <input type="range" min={0.8} max={1.35} step={0.01} value={lyricScale}
           aria-label={t.lyricsSize}
@@ -1049,36 +1148,50 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
             localStorage.setItem('mj-lyrics-offset', String(v));
             window.dispatchEvent(new CustomEvent('mj-lyrics-offset', { detail: v })); }} />
         <span className="dim">{syncOffset > 0 ? '+' : ''}{syncOffset.toFixed(1)}s</span></span></Row>
-    </div>
-    <h2 className="settings-heading">{t.downloads}</h2>
-    <div className="settings-group">
+    </div>}
+
+    {screen === 'downloads' && <div className="settings-group">
       <Row label={t.storage}><span className="dim">{(size / 1048576).toFixed(1)} MB</span></Row>
+      <button type="button" className="settings-row settings-link"
+        onClick={() => ctx.go({ name: 'downloads' })}>
+        <span>{t.downloads}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
       {size > 0 && <button type="button" className="settings-row settings-link account-signout"
         onClick={() => void (async () => {
           for (const d of await listDownloads()) await deleteDownload(d.track.id);
           setSize(0);
         })()}><span>{t.clear} {t.downloads}</span></button>}
-    </div>
-    <h2 className="settings-heading">{t.librarySection}</h2>
-    <div className="settings-group"><div className="backup-row">
-      <button type="button" className="btn" onClick={() => void exportBackup()}>
-        <Icon name="backup" size={18} />{t.backupExport}</button>
-      <label className="btn file-btn">{t.backupImport}
-        <input type="file" accept=".json" hidden
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBackup(f); }} /></label>
-    </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
-    <h2 className="settings-heading">{t.aboutSection}</h2>
-    <div className="settings-group">
-      <div className="about-logo"><Logo size={56} /></div>
-      <Row label="MJ Music"><span className="dim">3.1.0</span></Row>
-      <button type="button" className="settings-row settings-link"
-        onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
-        <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
-      <button type="button" className="settings-row settings-link"
-        onClick={() => ctx.go({ name: 'legal', doc: 'privacy' })}>
-        <span>{t.privacy}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
-    </div>
-    <p className="credits-note">{t.creditsNote}</p>
+    </div>}
+
+    {screen === 'library' && <>
+      <div className="settings-group"><div className="backup-row">
+        <button type="button" className="btn" onClick={() => void exportBackup()}>
+          <Icon name="backup" size={18} />{t.backupExport}</button>
+        <label className="btn file-btn">{t.backupImport}
+          <input type="file" accept=".json" hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBackup(f); }} /></label>
+      </div>{backupMsg && <p className="import-result" role="status">{backupMsg}</p>}</div>
+      <div className="settings-group settings-nav-group">
+        <button type="button" className="settings-nav-row" onClick={() => ctx.go({ name: 'import' })}>
+          <span className="settings-nav-icon tone-red" aria-hidden="true"><Icon name="import" size={18} /></span>
+          <span className="settings-nav-label">{t.importLib}</span>
+          <Icon name="chevR" size={16} className="rtl-flip settings-nav-chev" />
+        </button>
+      </div>
+    </>}
+
+    {screen === 'about' && <>
+      <div className="settings-group">
+        <div className="about-logo"><Logo size={56} /></div>
+        <Row label="MJ Music"><span className="dim">3.1.0</span></Row>
+        <button type="button" className="settings-row settings-link"
+          onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
+          <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
+        <button type="button" className="settings-row settings-link"
+          onClick={() => ctx.go({ name: 'legal', doc: 'privacy' })}>
+          <span>{t.privacy}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>
+      </div>
+      <p className="credits-note">{t.creditsNote}</p>
+    </>}
   </div>;
 }
 

@@ -2,15 +2,23 @@
 //
 // Signals come from the local library only (Dexie history / favorites /
 // events — nothing leaves the device except the resulting Saavn searches).
-// Shelves: Daily Mix, Because you listened to X, More like your favorites.
-// With no listening history at all it falls back to chart seeds.
+// Ranking is hybrid (taste.ts): content taste vector + implicit-feedback
+// item-item cosine + SGD matrix factorization over user/session/graph
+// contexts, reranked by MMR for diversity. Candidate neighbourhoods keep
+// their provenance (seed -> suggestions, artist -> related artists) so
+// they can enter the CF matrix as graph contexts.
+// Shelves: Daily Mix, Discover Weekly, Because you listened to X, More
+// like your favorites. No history at all falls back to chart seeds.
 
 import { db, type Fav, type HistoryRow, type TasteEvent } from '../db';
 import type { Track } from '../types';
 import { searchSongs, suggestions } from './saavn';
 import { rankTracks } from './rank';
 import { globalChartTracks } from './global';
-import { buildTasteVector, rankByTaste } from './taste';
+import {
+  buildTasteVector, rankByTaste, buildImplicitModel, implicitInteractions,
+  type GraphList, type WeightedSignal,
+} from './taste';
 import { relatedArtists, lastfmSimilarTracks } from './related';
 
 export type { TasteEvent };
@@ -186,12 +194,30 @@ async function artistTracks(artist: string, limit = 12): Promise<Track[]> {
   return (official.length >= 4 ? official : ranked).slice(0, limit);
 }
 
-async function seedSuggestions(seeds: Track[], limit = 20): Promise<Track[]> {
-  const lists = await Promise.all(
-    seeds.filter((s) => s.source === 'saavn').map((s) => safe(suggestions(s, limit), [] as Track[])),
-  );
-  return interleave(lists);
+const primaryArtist = (track: Track) =>
+  (track.artist || '').split(/,|&|feat\.?/i)[0].trim().toLowerCase();
+
+/** Suggestion neighbourhoods, provenance kept for the CF graph contexts. */
+async function seedLists(seeds: Track[], limit = 20): Promise<GraphList[]> {
+  const saavn = seeds.filter((s) => s.source === 'saavn');
+  const lists = await Promise.all(saavn.map((s) => safe(suggestions(s, limit), [] as Track[])));
+  return saavn.map((anchor, i) => ({
+    anchor, label: `suggestions:${anchor.id}`, tracks: lists[i], weight: 1.2,
+  }));
 }
+
+/** Top-artist neighbourhoods, anchored on a known track by that artist. */
+async function artistLists(
+  artists: string[], limit: number, anchors: Track[],
+): Promise<GraphList[]> {
+  const lists = await Promise.all(artists.map((a) => artistTracks(a, limit)));
+  return artists.map((artist, i) => ({
+    anchor: anchors.find((t) => primaryArtist(t) === artist.toLowerCase()),
+    label: `artist:${artist}`, tracks: lists[i], weight: 1,
+  }));
+}
+
+const poolOf = (lists: GraphList[]) => interleave(lists.map((l) => l.tracks));
 
 /** Cold-start shelves (no history yet): slices of the real global chart.
  *  Generic Saavn text searches ('top hits') skew heavily Hindi/Bollywood,
@@ -203,21 +229,35 @@ const CHART_SEEDS: { title: string; query: string }[] = [
 ];
 
 /** Weighted listening signals for the taste vector (same weights as buildTaste). */
-function weightedSignals(events: TasteEvent[], history: HistoryRow[], favorites: Fav[]) {
+function weightedSignals(
+  events: TasteEvent[], history: HistoryRow[], favorites: Fav[],
+): WeightedSignal[] {
   const now = Date.now();
-  const out: { track: Track; weight: number }[] = [];
-  for (const r of history) out.push({ track: r.track, weight: 2 * decay(r.at, now) });
-  for (const r of favorites) out.push({ track: r.track, weight: 6 * decay(r.at, now) });
-  for (const e of events) if (e.track) out.push({ track: e.track, weight: (EVENT_WEIGHT[e.kind] ?? 0) * decay(e.at, now) });
+  const out: WeightedSignal[] = [];
+  for (const r of history) out.push({ track: r.track, weight: 2 * decay(r.at, now), at: r.at });
+  for (const r of favorites) out.push({ track: r.track, weight: 6 * decay(r.at, now), at: r.at });
+  for (const e of events) if (e.track) out.push({ track: e.track, weight: (EVENT_WEIGHT[e.kind] ?? 0) * decay(e.at, now), at: e.at });
   return out;
 }
 
-/** Candidate pool from collaborative graphs: related artists' top tracks. */
-async function relatedCandidates(topArtists: string[]): Promise<Track[]> {
-  const names = (await Promise.all(topArtists.slice(0, 2).map((a) => relatedArtists(a, 5)))).flat();
-  const uniq = [...new Set(names)].slice(0, 6);
-  const lists = await Promise.all(uniq.map((a) => artistTracks(a, 6)));
-  return interleave(lists);
+/** Related-artist neighbourhoods (Deezer/Last.fm graph), each anchored on
+ *  a known track by the source artist so CF can bridge seed -> neighbour. */
+async function relatedLists(topArtists: string[], anchors: Track[]): Promise<GraphList[]> {
+  const perSource = await Promise.all(
+    topArtists.slice(0, 2).map(async (source) => ({ source, names: await relatedArtists(source, 5) })));
+  const seen = new Set<string>();
+  const jobs: { source: string; name: string }[] = [];
+  for (const { source, names } of perSource)
+    for (const name of names) {
+      if (seen.has(name.toLowerCase()) || jobs.length >= 6) continue;
+      seen.add(name.toLowerCase());
+      jobs.push({ source, name });
+    }
+  const lists = await Promise.all(jobs.map((j) => artistTracks(j.name, 6)));
+  return jobs.map((job, i) => ({
+    anchor: anchors.find((t) => primaryArtist(t) === job.source.toLowerCase()),
+    label: `related:${job.source}->${job.name}`, tracks: lists[i], weight: 1,
+  }));
 }
 
 /**
@@ -250,22 +290,32 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
     return sections;
   }
 
-  const vector = buildTasteVector(weightedSignals(events, history, favorites));
+  const signals = weightedSignals(events, history, favorites);
+  const vector = buildTasteVector(signals);
   const recentTracks = history.map((r) => r.track);
   const favoriteTracks = favorites.map((r) => r.track);
+  const anchors = [...favoriteTracks, ...recentTracks];
   const topArtists = taste.artists.slice(0, 3).map((a) => a.name);
   const topLanguage = taste.languages[0]?.name;
 
-  // --- Daily Mix: top artists + suggestion seeds + a few known favorites,
-  //     shuffled deterministically per day. Mostly new, some familiar. ---
+  // --- Daily Mix: top artists + suggestion seeds + related graph, ranked
+  //     by the hybrid (content + item-item cosine + MF) then MMR, with a
+  //     few known favorites folded in. Stable within a day. ---
   const dailySeeds = [...favoriteTracks.slice(0, 2), ...recentTracks.slice(0, 2)];
-  const [dailyFromArtists, dailyFromSeeds, dailyFromRelated] = await Promise.all([
-    Promise.all(topArtists.map((a) => artistTracks(a, 10))).then(interleave),
-    seedSuggestions(dailySeeds, 15),
-    relatedCandidates(topArtists),
+  const [artistGraph, seedGraph, relatedGraph] = await Promise.all([
+    artistLists(topArtists, 10, anchors),
+    seedLists(dailySeeds, 15),
+    relatedLists(topArtists, anchors),
   ]);
-  const dailyPool = dedupeTracks(interleave([dailyFromArtists, dailyFromSeeds, dailyFromRelated]), known);
-  const dailyNew = rankByTaste(dailyPool, vector, SHELF_SIZE, { known }).map((x) => x.track);
+  const graphLists = [...artistGraph, ...seedGraph, ...relatedGraph];
+  // Retraining per shelf is cheap (bounded SGD) and lets each shelf's own
+  // neighbourhoods enter the matrix as graph contexts.
+  const modelFor = (extra: GraphList[] = []) =>
+    buildImplicitModel(implicitInteractions(signals, [...graphLists, ...extra]));
+  const model = modelFor();
+  const dailyPool = dedupeTracks(
+    interleave([poolOf(artistGraph), poolOf(seedGraph), poolOf(relatedGraph)]), known);
+  const dailyNew = rankByTaste(dailyPool, vector, SHELF_SIZE, { known, model }).map((x) => x.track);
   const dailyKnown = dayShuffle(favoriteTracks, 'known').slice(0, 4);
   const daily = dayShuffle(
     dedupeTracks([...dailyNew.slice(0, SHELF_SIZE - dailyKnown.length), ...dailyKnown], new Set()),
@@ -273,10 +323,12 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
   ).slice(0, SHELF_SIZE);
   if (daily.length) sections.push({ title: 'Daily Mix', reason: 'daily', tracks: daily });
 
-  // --- Discover Weekly: novelty-first, related-graph heavy, weekly-stable. ---
-  const discoverPool = dedupeTracks([...dailyFromRelated, ...dailyFromSeeds], known);
+  // --- Discover Weekly: novelty-first, related-graph heavy, stronger MMR
+  //     diversity (lambda 0.6), weekly-stable. ---
+  const discoverPool = dedupeTracks([...poolOf(relatedGraph), ...poolOf(seedGraph)], known);
   const discover = dayShuffle(
-    rankByTaste(discoverPool, vector, SHELF_SIZE, { known, noveltyBonus: 0.16, lambda: 0.6 }).map((x) => x.track),
+    rankByTaste(discoverPool, vector, SHELF_SIZE, { known, model, noveltyBonus: 0.16, lambda: 0.6 })
+      .map((x) => x.track),
     'discover-' + new Date().toISOString().slice(0, 4) + '-w' + Math.floor(Date.now() / 604_800_000),
   ).slice(0, SHELF_SIZE);
   if (discover.length >= 6) sections.push({ title: 'Discover Weekly', reason: 'discover', tracks: discover });
@@ -285,15 +337,21 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
   const becauseSeed =
     recentTracks.find((t) => t.source === 'saavn') || favoriteTracks.find((t) => t.source === 'saavn');
   if (becauseSeed) {
-    const [sugg, lfSeeds] = await Promise.all([
-      seedSuggestions([becauseSeed], 24),
+    const [suggLists, lfSeeds] = await Promise.all([
+      seedLists([becauseSeed], 24),
       lastfmSimilarTracks(becauseSeed.artist.split(',')[0], becauseSeed.title, 8),
     ]);
-    const lfTracks = lfSeeds.length
-      ? interleave(await Promise.all(lfSeeds.slice(0, 4).map((q) => safe(searchSongs(q, 3), [] as Track[]))))
+    const lfLists: GraphList[] = lfSeeds.length
+      ? [{
+          anchor: becauseSeed, label: `lastfm:${becauseSeed.id}`, weight: 1.1,
+          tracks: interleave(await Promise.all(
+            lfSeeds.slice(0, 4).map((q) => safe(searchSongs(q, 3), [] as Track[])))),
+        }]
       : [];
-    const tracks = rankByTaste(dedupeTracks([...lfTracks, ...sugg], known), vector, SHELF_SIZE, { known })
-      .map((x) => x.track);
+    const extra = [...lfLists, ...suggLists];
+    const tracks = rankByTaste(
+      dedupeTracks(poolOf(extra), known), vector, SHELF_SIZE, { known, model: modelFor(extra) },
+    ).map((x) => x.track);
     if (tracks.length) {
       sections.push({
         title: `Because you listened to ${becauseSeed.title}`,
@@ -306,21 +364,29 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
 
   // --- More like your favorites (or top-artist deep cuts without favorites). ---
   if (favoriteTracks.length) {
-    const [fromSeeds, fromArtists] = await Promise.all([
-      seedSuggestions(favoriteTracks.slice(0, 3), 15),
-      topArtists[0] ? artistTracks(topArtists[0], 10) : Promise.resolve([] as Track[]),
+    const [favSeedGraph, favArtistGraph] = await Promise.all([
+      seedLists(favoriteTracks.slice(0, 3), 15),
+      topArtists[0] ? artistLists([topArtists[0]], 10, anchors) : Promise.resolve([] as GraphList[]),
     ]);
-    const tracks = dedupeTracks(interleave([fromSeeds, fromArtists]), known).slice(0, SHELF_SIZE);
+    const extra = [...favSeedGraph, ...favArtistGraph];
+    const tracks = rankByTaste(
+      dedupeTracks(poolOf(extra), known), vector, SHELF_SIZE, { known, model: modelFor(extra) },
+    ).map((x) => x.track);
     if (tracks.length) sections.push({ title: 'More like your favorites', reason: 'favorites', tracks });
   } else if (topArtists.length > 1) {
-    const tracks = dedupeTracks(await artistTracks(topArtists[1], 16), known).slice(0, SHELF_SIZE);
+    const extra = await artistLists([topArtists[1]], 16, anchors);
+    const tracks = rankByTaste(
+      dedupeTracks(poolOf(extra), known), vector, SHELF_SIZE, { known, model: modelFor(extra) },
+    ).map((x) => x.track);
     if (tracks.length) sections.push({ title: `More from ${topArtists[1]}`, reason: 'artist', tracks });
   }
 
-  // Thin history can leave one shelf; top up with a chart shelf.
+  // Thin history can leave one shelf; top up with a chart shelf, still
+  // personalised by the hybrid ranking rather than raw chart order.
   if (sections.length < 2) {
     const query = topLanguage ? `top ${topLanguage} songs` : CHART_SEEDS[0].query;
-    const tracks = dedupeTracks(await safe(searchSongs(query, 20), [] as Track[]), known).slice(0, SHELF_SIZE);
+    const chart = dedupeTracks(await safe(searchSongs(query, 20), [] as Track[]), known);
+    const tracks = rankByTaste(chart, vector, SHELF_SIZE, { known, model }).map((x) => x.track);
     if (tracks.length) sections.push({ title: 'Trending now', tracks });
   }
 

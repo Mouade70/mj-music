@@ -6,12 +6,13 @@ import {
   pushLibrary, pullLibrary, fetchAppConfig, adminListUsers, adminSetRole,
   adminSaveConfig, type AccountProfile, type AdminUser,
 } from '../engine/supabase';
+import { countryName, flagUrl } from '../engine/profile';
 
 const L = {
   en: {
     account: 'Account', guest: 'Guest', guestSub: 'Sign in to sync your library and taste across devices.',
     email: 'Email', password: 'Password', signIn: 'Sign In', signUp: 'Create Account', google: 'Continue with Google',
-    confirm: 'Check your email to confirm, then sign in.', 
+    confirm: 'Check your email for the verification code, then sign in with it.', 
     syncNow: 'Sync Now', pull: 'Download My Library', synced: 'Synced', pulled: 'Library downloaded',
     signOut: 'Sign Out', avatar: 'Change Photo', admin: 'Admin', users: 'Users',
     announcement: 'Announcement', save: 'Save', role: 'Role',
@@ -21,7 +22,7 @@ const L = {
   ar: {
     account: 'الحساب', guest: 'ضيف', guestSub: 'سجّل دخولك لمزامنة مكتبتك وذوقك بين أجهزتك.',
     email: 'البريد الإلكتروني', password: 'كلمة السر', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', google: 'المتابعة بـGoogle',
-    confirm: 'تحقق من بريدك للتأكيد، ثم سجّل الدخول.', 
+    confirm: 'تحقق من بريدك، وصلك رمز التحقق، ثم سجّل الدخول به.', 
     syncNow: 'مزامنة الآن', pull: 'تنزيل مكتبتي', synced: 'تمت المزامنة', pulled: 'نزلت المكتبة',
     signOut: 'تسجيل الخروج', avatar: 'تغيير الصورة', admin: 'Admin', users: 'المستخدمون',
     announcement: 'إعلان', save: 'حفظ', role: 'الدور',
@@ -49,7 +50,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
     try {
       const p = await fetchMyProfile();
       setMe(p);
-      if (p) onProfile(p.name || name, p.country || country);
+      if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country);
       if (p?.role === 'admin') {
         setUsers(await adminListUsers().catch(() => []));
         const c = await fetchAppConfig();
@@ -82,6 +83,12 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         <span className="account-id">
           <strong>{me?.name || name || (session ? session.email : t.guest)}</strong>
           <span className="dim">{session ? (me?.email || session.email) : t.guestSub}</span>
+          <span className="country-chip">
+            {flagUrl(country)
+              ? <img className="flag-img flag-chip" src={flagUrl(country)!} srcSet={`${flagUrl(country)} 1x, ${flagUrl(country, 80)} 2x`} alt="" aria-hidden="true" loading="lazy" />
+              : null}
+            {countryName(country, lang)}
+          </span>
         </span>
         {me?.role === 'admin' && <span className="account-role">{t.admin}</span>}
       </div>
@@ -136,7 +143,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
               : <span className="account-avatar small account-initials">{(u.name || u.email).slice(0, 2).toUpperCase()}</span>}
             <span className="account-id">
               <strong>{u.name || u.email}</strong>
-              <span className="dim">{u.email} · {u.country} · {u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
+              <span className="dim">{u.email} · {countryName(u.country, lang)} · {u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
             </span>
             <select className="settings-select" value={u.role} aria-label={t.role}
               onChange={(e) => void run(async () => {
