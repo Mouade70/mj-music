@@ -3,7 +3,7 @@ import type { Lang } from '../i18n';
 import {
   currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
-  pushLibrary, pullLibrary, fetchAppConfig, adminListUsers, adminSetRole,
+  pushLibrary, pullLibrary, syncStatus, fetchAppConfig, adminListUsers, adminSetRole,
   adminSaveConfig, adminSetBanned, type AccountProfile, type AdminUser,
 } from '../engine/supabase';
 import { countryName, flagUrl } from '../engine/profile';
@@ -44,6 +44,12 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcement, setAnnouncement] = useState('');
   const [adminErr, setAdminErr] = useState('');
+  const [sync, setSync] = useState(syncStatus());
+  useEffect(() => {
+    const on = (e: Event) => setSync((e as CustomEvent).detail);
+    window.addEventListener('mj-sync', on);
+    return () => window.removeEventListener('mj-sync', on);
+  }, []);
   const session = currentSession();
 
   const refresh = useCallback(async () => {
@@ -131,6 +137,11 @@ export function AccountPanel({ lang, name, country, onProfile }: {
           onClick={() => void run(async () => { await signOut(); return ''; })}>
           <span>{t.signOut}</span></button>
       </div>}
+      {session && <p className="settings-footnote" role="status">{
+        sync.state === 'syncing' ? (lang === 'ar' ? 'جاري رفع مكتبتك…' : 'Uploading your library…')
+        : sync.state === 'ok' ? (lang === 'ar' ? 'مكتبتك محفوظة في حسابك ✓' : 'Library saved to your account ✓')
+        : sync.state === 'error' ? (lang === 'ar' ? 'الرفع فشل، اضغط مزامنة الآن' : 'Upload failed, tap Sync Now')
+        : ''}</p>}
       {msg && <p className="account-msg" role="status">{msg}</p>}
     </div>
     {session && <p className="settings-footnote">{t.localOnly}</p>}

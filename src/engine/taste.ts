@@ -468,6 +468,11 @@ export function scoreCandidate(
     score += opts.noveltyBonus ?? 0.04;
     reasons.push('new');
   }
+  // Spotify-style priors: verified original recordings and fresh
+  // releases surface first; AI/cover rows never reach here (filtered).
+  if (track.verified || track.official) { score += 0.06; reasons.push('verified'); }
+  const yr = Number.parseInt(track.year || '', 10);
+  if (yr >= new Date().getFullYear() - 1) { score += 0.03; reasons.push('fresh'); }
   if (opts.model && opts.model.positives > 0) {
     const cf = opts.model.score(track);
     score += (0.45 + 0.4 * opts.model.confidence) * cf.combined;

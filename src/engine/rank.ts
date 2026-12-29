@@ -19,6 +19,7 @@
 
 import type { Track } from '../types';
 import type { TrackMeta } from './filters';
+import { nonOriginalReason } from './originals';
 import {
   coreTitle,
   fuzzyCoverage,
@@ -130,6 +131,9 @@ function scoreTrack(
   if (boostArtists.has(artist)) score += 10;
   const variants = unrequestedVariants(t.title, queries[0] || '');
   score -= Math.min(70, variants.length * 35);
+  // AI-generated / cover / tribute uploads sink below every original.
+  const nonOriginal = nonOriginalReason(t, queries[0] || '');
+  if (nonOriginal) score -= 120;
 
   // --- Official flag ---
   let officialPoints = 0;
@@ -146,7 +150,7 @@ function scoreTrack(
   else if (relevance >= 15) officialPoints += 1;
   if (variants.length) officialPoints -= 6;
 
-  return { score, official: officialPoints >= 4 && !variants.length };
+  return { score, official: officialPoints >= 4 && !variants.length && !nonOriginal };
 }
 
 /**

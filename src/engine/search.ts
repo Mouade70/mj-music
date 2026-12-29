@@ -19,6 +19,7 @@ import { normalizeExplicitState, type Album, type Artist, type ExplicitState, ty
 import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, mapSong, type PlaylistHit } from './saavn';
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
+import { keepOriginals, nonOriginalReason } from './originals';
 import type { EnrichedTrack } from './filters';
 import {
   coreTitle,
@@ -376,9 +377,10 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const audius = value(audiusR, [] as EnrichedTrack[]);
   const refs = [...value(itunesR, [] as RefTrack[]), ...value(deezerR, [] as RefTrack[])];
   const albums = value(albumsR, [] as Album[]).filter((a) =>
+    !nonOriginalReason({ title: a.name, artist: a.artist }, q) &&
     Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.4);
   const artists = sortArtistsByFame(
-    value(artistsR, [] as Artist[]).filter((a) =>
+    value(artistsR, [] as Artist[]).filter((a) => !nonOriginalReason({ title: '', artist: a.name }, q)).filter((a) =>
       Math.max(...variants.map((v) => stringSimilarity(a.name, v)), 0) >= 0.8 ||
       refs.some((r) => norm(primaryArtist(r.artist)) === norm(primaryArtist(a.name)))),
     q, refs);
@@ -386,7 +388,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     .filter((pl) => Math.max(...variants.map((v) => stringSimilarity(pl.name, v)), 0) >= 0.4)
     .sort((a, b) => (b.songCount || 0) - (a.songCount || 0));
 
-  let playable: EnrichedTrack[] = dedupeAcrossSources([...saavn, ...audius]);
+  let playable: EnrichedTrack[] = keepOriginals(dedupeAcrossSources([...saavn, ...audius]), q);
   playable = verifyAgainstRefs(playable, refs);
 
   // Discovery: top reference recordings with no playable match yet — ask

@@ -14,6 +14,7 @@
 import type { Track } from '../types';
 import { searchSongs, matchScore, dedupe } from './saavn';
 import { enrichArtwork } from './artwork';
+import { keepOriginals } from './originals';
 import { LruCache } from './cache';
 
 export interface ChartEntry {
@@ -180,7 +181,7 @@ export async function matchChartEntries(entries: ChartEntry[], limit = entries.l
         const gotArtist = new Set(fold(best?.artist || ''));
         const artistOk = !wantArtist.length || wantArtist.some((w) => gotArtist.has(w));
         if (best && bestScore >= 7 && artistOk) {
-          matched[i] = e.artwork && !best.cover ? { ...best, cover: e.artwork } : best;
+          matched[i] = { ...best, cover: e.artwork && !best.cover ? e.artwork : best.cover, verified: true, official: true };
         }
       } catch { /* one row failing must not sink the chart */ }
     }
@@ -199,7 +200,7 @@ const CURATED_GLOBAL = [
 
 async function curatedGlobal(limit: number): Promise<Track[]> {
   const lists = await Promise.all(CURATED_GLOBAL.map((q) => searchSongs(q, 4).catch(() => [] as Track[])));
-  const out = dedupe(lists.map((l) => l[0]).filter((t): t is Track => !!t)).slice(0, limit);
+  const out = keepOriginals(dedupe(lists.map((l) => l[0]).filter((t): t is Track => !!t))).slice(0, limit);
   if (!out.length) throw new Error('empty');
   return out;
 }
@@ -242,7 +243,7 @@ async function localCountryTracks(cc: string, limit: number): Promise<Track[]> {
   // Round-robin so one artist does not fill the whole chart.
   for (let i = 0; out.length < limit && lists.some((l) => l[i]); i++)
     for (const l of lists) { const tr = l[i]; if (tr && !seen.has(tr.id)) { seen.add(tr.id); out.push(tr); if (out.length >= limit) break; } }
-  return out;
+  return keepOriginals(out);
 }
 
 /**

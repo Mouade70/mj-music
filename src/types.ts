@@ -29,6 +29,8 @@ export interface Track {
   explicit?: ExplicitState;
   playCount?: number;
   isrc?: string; // recording identity, carried from Spotify/Deezer imports
+  verified?: boolean; // official-catalogue match (blue badge)
+  official?: boolean;
   streams?: Record<string, string>; // quality -> url (saavn)
   streamUrl?: string; // audius
 }

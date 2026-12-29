@@ -27,7 +27,8 @@ import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
 import { CollabSection } from './components/Collab';
-import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut } from './engine/supabase';
+import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
+import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -88,9 +89,12 @@ export default function App() {
           avatarUrl: me?.avatarUrl || local?.avatarUrl,
         });
         if (!local) await pullLibrary().catch(() => false);
+        scheduleLibrarySync(800); // upload existing local library
       }
     })();
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
+    const onAccount = () => scheduleLibrarySync(800);
+    window.addEventListener('mj-account', onAccount);
     // Country auto-detect by IP until the user picks one themselves.
     const stored = loadProfile();
     if (stored && !stored.countrySet)
@@ -299,6 +303,12 @@ function Avatar({ profile, className = '' }: { profile: Profile | null; classNam
     return <img className={`avatar-img ${className}`} src={profile.avatarUrl} alt="" referrerPolicy="no-referrer" onError={() => setBad(true)} />;
   return <span aria-hidden="true">{(profile?.name || 'MJ').slice(0, 2).toUpperCase()}</span>;
 }
+/** Blue verified tick (TikTok-style): official-catalogue artist. */
+function VerifiedBadge({ track }: { track: Track }) {
+  if (!isVerifiedArtist(track)) return null;
+  return <span className="verified-badge" role="img" aria-label="Verified artist" title="Verified artist">
+    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#1d9bf0" d="M12 1.7l2.5 2 3.2-.3 1 3 3 1.2-1.2 3 1.2 3-3 1.2-1 3-3.2-.3-2.5 2-2.5-2-3.2.3-1-3-3-1.2L3.5 10.6l-1.2-3 3-1.2 1-3 3.2.3z"/><path fill="#fff" d="M10.6 15.6l-3-3 1.4-1.4 1.6 1.6 4.4-4.4 1.4 1.4z"/></svg></span>;
+}
 function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
   const unseen = !!ctx.announcement && localStorage.getItem('mj-announcement-seen') !== ctx.announcement;
   return <header className="page-head">
@@ -319,43 +329,56 @@ function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
 }
 function NotificationsView(ctx: Ctx) {
   const { t } = ctx;
+  const [sync, setSync] = useState(syncStatus());
   useEffect(() => {
     if (ctx.announcement) localStorage.setItem('mj-announcement-seen', ctx.announcement);
+    const on = (e: Event) => setSync((e as CustomEvent).detail);
+    window.addEventListener('mj-sync', on);
+    return () => window.removeEventListener('mj-sync', on);
   }, [ctx.announcement]);
-  const releases = useLive(() => searchAlbums('new album 2026', 8).catch(() => [] as Album[]), []);
+  // Real logic: newest original songs by artists you actually listen to
+  // (favorites + history + starred), deduped, AI/cover filtered, and
+  // only tracks you have not already played. No generic "new album
+  // 2026" search junk, no duplicate/glitched rows.
   const followed = useLive(async () => {
     const [hist, favs] = await Promise.all([
-      db.history.orderBy('at').reverse().limit(60).toArray(),
+      db.history.orderBy('at').reverse().limit(80).toArray(),
       db.favorites.toArray(),
     ]);
+    const heard = new Set(hist.map((h) => h.trackId));
     const names = [...new Set([...favs.map((f) => f.track.artist), ...hist.map((h) => h.track.artist)]
-      .map((a) => a.split(',')[0].trim()).filter(Boolean))].slice(0, 3);
+      .map((a) => a.split(',')[0].trim()).filter(Boolean))].slice(0, 4);
     const out: Track[] = [];
     for (const name of names) {
-      const found = await searchSongs(name, 3).catch(() => [] as Track[]);
+      const found = keepOriginals(await searchSongs(name, 10).catch(() => [] as Track[]))
+        .filter((tr) => tr.artist.toLowerCase().includes(name.toLowerCase().split(' ')[0])
+          && !heard.has(tr.id))
+        .sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)
+          || (b.playCount || 0) - (a.playCount || 0));
       out.push(...found.slice(0, 2));
     }
-    return dedupe(out).slice(0, 6);
+    const seen = new Set<string>();
+    return out.filter((tr) => !seen.has(tr.id) && seen.add(tr.id)).slice(0, 8);
   }, []);
   const play = usePlayer((s) => s.playTrack);
-  const empty = !ctx.announcement && !(releases.data?.length) && !(followed.data?.length);
+  const empty = !ctx.announcement && !(followed.data?.length) && sync.state !== 'error';
   return <div className="page">
     <h1 className="large-title">{t.notifications}</h1>
     {ctx.announcement && <section className="section"><h2 className="notif-heading">{t.fromAdmin}</h2>
-      <div className="notif-card"><Icon name="bell" size={20} /><p>{ctx.announcement}</p></div></section>}
+      <div className="notif-card"><Icon name="bell" size={20} /><p dir="auto">{ctx.announcement}</p></div></section>}
+    {sync.state === 'error' && <section className="section">
+      <div className="notif-card"><Icon name="bell" size={20} />
+        <p>{ctx.lang === 'ar' ? 'مكتبتك ما ترفعتش للحساب. افتح الإعدادات واضغط مزامنة الآن.' : 'Your library did not upload. Open Settings and tap Sync Now.'}</p></div></section>}
+    {sync.state === 'ok' && currentSession() && <section className="section">
+      <div className="notif-card"><Icon name="check" size={20} />
+        <p>{ctx.lang === 'ar' ? 'مكتبتك محفوظة في حسابك.' : 'Your library is saved to your account.'}</p></div></section>}
     {!!followed.data?.length && <section className="section"><h2 className="notif-heading">{t.followedArtists}</h2>
       <div className="notif-list">{followed.data.map((tr) => (
         <button key={tr.id} className="notif-row" onClick={() => play(tr, followed.data || [tr])}>
           <Cover src={tr.cover} alt="" className="notif-art" />
-          <span className="notif-main"><strong>{tr.title}</strong><span className="dim">{tr.artist}</span></span>
+          <span className="notif-main"><strong dir="auto">{tr.title}</strong>
+            <span className="dim" dir="auto">{tr.artist}<VerifiedBadge track={tr} />{tr.year ? ` · ${tr.year}` : ''}</span></span>
           <Icon name="play" size={18} />
-        </button>))}</div></section>}
-    {!!releases.data?.length && <section className="section"><h2 className="notif-heading">{t.newReleases}</h2>
-      <div className="notif-list">{releases.data.map((a) => (
-        <button key={a.id} className="notif-row" onClick={() => ctx.go({ name: 'album', id: a.id })}>
-          <Cover src={a.cover} alt="" className="notif-art" />
-          <span className="notif-main"><strong>{a.name}</strong><span className="dim">{a.artist}</span></span>
-          <Icon name="chevR" size={16} className="rtl-flip dim" />
         </button>))}</div></section>}
     {empty && <div className="empty-state"><Icon name="bell" size={40} />
       <strong>{t.noNotifications}</strong><p className="dim">{t.noNotificationsSub}</p></div>}
@@ -377,7 +400,7 @@ function TrackCard({ track, list }: { track: Track; list: Track[] }) {
   const play = usePlayer((s) => s.playTrack);
   return <button className="card" onClick={() => play(track, list)}>
     <Cover src={track.cover} alt={track.title} className="card-art" />
-    <span className="card-title">{track.title}</span><span className="card-sub">{track.artist}</span>
+    <span className="card-title">{track.title}</span><span className="card-sub">{track.artist}<VerifiedBadge track={track} /></span>
   </button>;
 }
 function Shelf({ tracks }: { tracks: Track[]; ctx: Ctx }) {
@@ -402,7 +425,7 @@ function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?:
         <Cover src={tr.cover} alt="" className="row-art" />
         <span className="row-main"><span className="row-title">{tr.title}
           {isExplicit(tr) && <span className="explicit" aria-hidden="true">E</span>}</span>
-          <span className="row-sub">{tr.artist}{tr.album ? ` · ${tr.album}` : ''}</span></span>
+          <span className="row-sub">{tr.artist}<VerifiedBadge track={tr} />{tr.album ? ` · ${tr.album}` : ''}</span></span>
         {current?.id === tr.id && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
       </button>
       <span className="row-end">{fmtTime(tr.duration)}
@@ -443,7 +466,7 @@ function ListenNow(ctx: Ctx) {
   }), [country]);
   const made = useLive(() => madeForYou(), []);
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
-  const albums = useLive(() => searchAlbums('new album 2026', 14).catch(async () =>
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist }))).catch(async () =>
     ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), []);
   const artists = useLive(async () => {
     const junk = /publishing|universal|\bobo\b|\binc\.?\b|records|entertainment/i;
@@ -470,7 +493,7 @@ function ListenNow(ctx: Ctx) {
           <Cover src={tr.cover} alt={tr.title} className="pick-art" />
           <span className="pick-meta"><span className="pick-kicker">{t.topCharts}</span>
             <span className="pick-title">{tr.title}</span>
-            <span className="pick-sub">{tr.artist}</span></span>
+            <span className="pick-sub">{tr.artist}<VerifiedBadge track={tr} /></span></span>
         </button>))}</div>}
     </Section>
     {(made.data || []).map((shelf) => shelf.tracks.length > 0 && (
@@ -498,7 +521,7 @@ function Browse(ctx: Ctx) {
   const { t } = ctx;
   const [country, setCountry] = useState(ctx.profile?.country || 'global');
   const chart = useLive(() => countryChartTracks(country, 20), [country]);
-  const albums = useLive(() => searchAlbums('new album 2026', 14), []);
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist }))), []);
   return <div className="page">
     <PageHeader ctx={ctx} title={newLabel(t)} />
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
@@ -521,7 +544,7 @@ function RadioView(ctx: Ctx) {
   const { t } = ctx;
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track, []);
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
-    name: `${g} ${t.radio}`, tracks: await searchSongs(`${g} radio hits`, 12),
+    name: `${g} ${t.radio}`, tracks: keepOriginals(await searchSongs(`${g} radio hits`, 12)),
   }))), []);
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
@@ -950,7 +973,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
     </div>
     <div className="artist-hero">
       {artist.followers ? <p className="artist-chip">{artist.followers.toLocaleString()} {t.followers}</p> : null}
-      <h1 className="artist-name">{artist.name}</h1>
+      <h1 className="artist-name">{artist.name}{topSongs[0] && <VerifiedBadge track={topSongs[0]} />}</h1>
       <div className="artist-controls">
         <button className="artist-side" aria-label={t.artistInfo}
           onClick={() => document.getElementById('artist-latest')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
@@ -1161,6 +1184,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
         for (const p of data.playlists || []) await db.playlists.put({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: p.tracks || [] });
         for (const x of data.favorites || []) await db.favorites.put(x);
         for (const x of data.history || []) await db.history.put(x);
+      scheduleLibrarySync();
       });
       setBackupMsg(t.backupDone);
     } catch { setBackupMsg(t.backupBad); }
@@ -1443,18 +1467,18 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const current = useCurrent();
   const { playing, position, duration, shuffle, repeat, quality, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo } = usePlayer();
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
+  useEffect(() => {
+    const on = () => setView('lyrics');
+    window.addEventListener('mj-open-lyrics', on);
+    return () => window.removeEventListener('mj-open-lyrics', on);
+  }, []);
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
-  const [volume, setVolume] = useState(() => {
-    const raw = localStorage.getItem('mj-volume');
-    const v = Number(raw); return raw !== null && v >= 0 && v <= 1 ? v : 1;
-  });
-  const prevVolume = useRef(1);
   const [copied, setCopied] = useState(false);
-  useEffect(() => { audio.volume = volume; localStorage.setItem('mj-volume', String(volume)); }, [volume]);
+  useEffect(() => { audio.volume = 1; }, []);
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
   });
@@ -1496,6 +1520,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const toggleFav = async () => {
     if (fav) { await db.favorites.delete(current.id); setFav(false); }
     else { await db.favorites.put({ trackId: current.id, track: current, at: Date.now() }); logEvent('like', current); setFav(true); }
+    scheduleLibrarySync();
   };
   const share = async () => {
     const data = { title: `${current.title} — ${current.artist}`, text: `${current.title} · ${current.artist}`, url: location.href };
@@ -1503,10 +1528,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       if (navigator.share) await navigator.share(data);
       else { await navigator.clipboard.writeText(`${data.text} ${data.url}`); setCopied(true); setTimeout(() => setCopied(false), 1800); }
     } catch { /* dismissed */ }
-  };
-  const toggleMute = () => {
-    if (volume > 0) { prevVolume.current = volume; setVolume(0); }
-    else setVolume(prevVolume.current > 0 ? prevVolume.current : 1);
   };
   return <div className={`np ${playing ? 'playing' : ''}`}
     onTouchStart={(e) => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
@@ -1554,7 +1575,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
       {view !== 'lyrics' && <div className="np-meta">
         <div className="np-meta-text"><h2 className="np-title" dir="auto">{current.title}</h2>
           <button className="np-artist" onClick={() => { if (current.artistId) { close(); go({ name: 'artist', id: current.artistId }); } }}>
-            <span dir="auto">{current.artist}</span></button></div>
+            <span dir="auto">{current.artist}</span><VerifiedBadge track={current} /></button></div>
         <button className={`icon-btn ${fav ? 'accent' : ''}`} onClick={() => void toggleFav()}
           aria-label={t.favorite} aria-pressed={fav}>
           <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
@@ -1578,15 +1599,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         <button className="icon-btn big" onClick={() => next()} aria-label="Next"><Icon name="next" size={34} /></button>
       </div>
       <div className="np-dock">
-        <div className="np-volume" dir="ltr">
-          <button className="np-mute" onClick={toggleMute}
-            aria-label={volume > 0 ? t.mute : t.unmute} aria-pressed={volume === 0}>
-            <Icon name="volume" size={17} /></button>
-          <input type="range" min={0} max={1} step={0.01} value={volume} aria-label={t.volume}
-            style={{ '--pct': `${volume * 100}%` } as React.CSSProperties}
-            onChange={(e) => setVolume(Number(e.target.value))} />
-          <span className="np-volume-pct">{Math.round(volume * 100)}%</span>
-        </div>
         <div className="np-bottom">
           <button className={`np-bottom-btn ${view === 'lyrics' ? 'accent' : ''}`}
             aria-pressed={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'art' : 'lyrics')}>
@@ -1629,7 +1641,7 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
       onClick={(e) => e.stopPropagation()}>
       <div className="menu-head"><Cover src={track.cover} alt="" className="row-art" />
         <div className="row-main"><span className="row-title">{track.title}</span>
-          <span className="row-sub">{track.artist}</span></div></div>
+          <span className="row-sub">{track.artist}<VerifiedBadge track={track} /></span></div></div>
       {item('queue', t.addQueue, () => enqueueNext(track))}
       {item('radio', t.startRadio, () => void startRadio(track))}
       <button className="menu-item" disabled={dl !== 'idle'} onClick={async () => {
@@ -1639,10 +1651,21 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
       }}>{dl === 'busy' ? <Spinner size={20} /> : <Icon name="download" size={20} />}{dl === 'done' ? t.downloaded : dl === 'busy' ? t.importing : t.download}</button>
       {track.artistId && item('compass', t.goArtist, () => go({ name: 'artist', id: track.artistId! }))}
       {track.albumId && item('disc', t.goAlbum, () => go({ name: 'album', id: track.albumId! }))}
+      {item('share', t.share, () => { const d = { title: `${track.title} — ${track.artist}`, text: `${track.title} · ${track.artist}`, url: location.href };
+        if (navigator.share) void navigator.share(d).catch(() => {});
+        else void navigator.clipboard?.writeText(`${d.text} ${d.url}`).catch(() => {}); })}
+      {item('lyrics', t.lyrics, () => { usePlayer.getState().playTrack(track, [track]);
+        window.dispatchEvent(new CustomEvent('mj-open-lyrics')); })}
+      {item('heart', t.favorites, () => { void db.favorites.put({ trackId: track.id, track, at: Date.now() })
+        .then(() => scheduleLibrarySync()); })}
+      <button className="menu-item" onClick={async () => {
+        const id = await db.playlists.add({ name: track.title, createdAt: Date.now(), tracks: [track] });
+        scheduleLibrarySync(); close(); go({ name: 'playlist', id: id as number });
+      }}><Icon name="plus" size={20} />{t.newPlaylist}</button>
       {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}
       {playlists.map((p) => (
         <button key={p.id} className="menu-item" onClick={async () => {
-          await db.playlists.put({ ...p, tracks: [...p.tracks, track] }); close();
+          await db.playlists.put({ ...p, tracks: [...p.tracks, track] }); scheduleLibrarySync(); close();
         }}><Icon name="plus" size={20} />{p.name}</button>))}
       <button className="btn" onClick={close}>{t.cancel}</button>
     </div>

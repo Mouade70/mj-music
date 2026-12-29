@@ -20,6 +20,7 @@ import {
   type GraphList, type WeightedSignal,
 } from './taste';
 import { relatedArtists, lastfmSimilarTracks } from './related';
+import { keepOriginals } from './originals';
 
 export type { TasteEvent };
 
@@ -143,7 +144,7 @@ const SHELF_SIZE = 20;
 function dedupeTracks(tracks: Track[], exclude: Set<string>): Track[] {
   const seen = new Set<string>();
   const out: Track[] = [];
-  for (const t of tracks) {
+  for (const t of keepOriginals(tracks)) {
     if (seen.has(t.id) || exclude.has(t.id)) continue;
     seen.add(t.id);
     out.push(t);
@@ -190,8 +191,8 @@ async function safe<T>(job: Promise<T>, fallback: T): Promise<T> {
 async function artistTracks(artist: string, limit = 12): Promise<Track[]> {
   const hits = await safe(searchSongs(artist, limit + 8), [] as Track[]);
   const ranked = rankTracks(hits, artist);
-  const official = ranked.filter((t) => t.official);
-  return (official.length >= 4 ? official : ranked).slice(0, limit);
+  const official = keepOriginals(ranked.filter((t) => t.official));
+  return (official.length >= 4 ? official : keepOriginals(ranked)).slice(0, limit);
 }
 
 const primaryArtist = (track: Track) =>

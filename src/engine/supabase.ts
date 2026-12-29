@@ -411,9 +411,9 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
     db.events.orderBy('at').reverse().limit(300).toArray(),
   ]);
   const taste = buildTaste(events, history, favorites);
-  await rest('/libraries?on_conflict=user_id', {
+  const written = await rest<{ user_id: string }[]>('/libraries?on_conflict=user_id', {
     method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
     body: JSON.stringify({
       user_id: s.userId,
       playlists, favorites, history,
@@ -424,16 +424,50 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
       updated_at: new Date().toISOString(),
     }),
   });
+  if (!written?.[0]) throw new Error('library-not-saved');
   return { playlists: playlists.length, favorites: favorites.length, history: history.length };
 }
 
+export interface SyncStatus { state: 'idle' | 'syncing' | 'ok' | 'error'; at: number; error?: string }
+export function syncStatus(): SyncStatus {
+  try { return JSON.parse(localStorage.getItem('mj-sync-status') || '') as SyncStatus; }
+  catch { return { state: 'idle', at: 0 }; }
+}
+function setSyncStatus(st: SyncStatus) {
+  try { localStorage.setItem('mj-sync-status', JSON.stringify(st)); } catch { /* private mode */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mj-sync', { detail: st }));
+}
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
-/** Auto-save library to the account (debounced) after create/import/edit.
- *  No-op signed out; failures are silent (local library is source of truth). */
-export function scheduleLibrarySync(delayMs = 1500) {
-  if (!loadSession()) return;
+let syncInFlight = false; let syncAgain = false;
+/** Auto-upload the library to the account. Root cause of "never
+ *  uploads": sync was only scheduled on playlist create/import/edit —
+ *  favorites, menu adds, backup import and sign-in itself never
+ *  triggered it, and failures were swallowed. Now every mutation and
+ *  sign-in/startup schedules it, status is visible, errors retry. */
+export function scheduleLibrarySync(delayMs = 1200) {
+  if (!loadSession()?.userId) return;
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => { void pushLibrary().catch(() => {}); }, delayMs);
+  syncTimer = setTimeout(() => { void runLibrarySync(); }, delayMs);
+}
+export async function runLibrarySync(): Promise<boolean> {
+  if (!loadSession()?.userId) return false;
+  if (syncInFlight) { syncAgain = true; return false; }
+  syncInFlight = true; setSyncStatus({ state: 'syncing', at: Date.now() });
+  try {
+    await pushLibrary();
+    setSyncStatus({ state: 'ok', at: Date.now() });
+    return true;
+  } catch (e) {
+    setSyncStatus({ state: 'error', at: Date.now(), error: e instanceof Error ? e.message : 'sync' });
+    // One delayed retry (token refresh / network blip), then stop.
+    setTimeout(() => { void pushLibrary()
+      .then(() => setSyncStatus({ state: 'ok', at: Date.now() }))
+      .catch(() => {}); }, 8000);
+    return false;
+  } finally {
+    syncInFlight = false;
+    if (syncAgain) { syncAgain = false; scheduleLibrarySync(600); }
+  }
 }
 export async function pullLibrary(): Promise<boolean> {
   const s = loadSession();
