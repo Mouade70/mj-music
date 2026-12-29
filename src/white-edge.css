@@ -27,3 +27,19 @@
 .app::after{display:none!important}
 html,body{scrollbar-width:none}
 html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
+
+/* Round 3 (home-only, gone in player): the pale band under Top
+   Picks was the shelf box itself — min-height:min(380px,54dvh)
+   taller than the card (height:380px capped at 54dvh, plus shelf
+   padding), so an empty strip of shelf showed under the cards,
+   edged by the clipped card shadow. Home is the only screen with
+   .pick-shelf; the player has none, hence it vanished there.
+   Shelf now hugs the card exactly: no reserved height once loaded,
+   no padding, no shadow, transparent. Reserved height only while
+   a skeleton is showing. */
+.pick-shelf{min-height:0!important;padding:0 var(--page-pad)!important;
+  background:transparent!important;overflow-y:clip}
+.pick-shelf:has(.skeleton){min-height:min(380px,54dvh)!important}
+.shelf{min-height:0!important;background:transparent!important}
+.shelf:has(.skeleton){min-height:196px!important}
+.pick-card,.pick-card.skeleton{box-shadow:none!important;border:none!important}
