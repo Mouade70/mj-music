@@ -67,6 +67,9 @@
       document.documentElement.dir = l === 'ar' ? 'rtl' : 'ltr'
       document.querySelectorAll('meta[name=theme-color]').forEach(function(m){m.setAttribute('content', t === 'dark' ? '#000000' : '#ffffff')})
     } catch (e) {}
+    // The white shell must never linger as an edge/band if the JS
+    // bundle is slow or fails: hard-remove it after 4s regardless.
+    setTimeout(function(){var s=document.getElementById('mj-shell');if(s)s.remove()},4000)
   </script>
 </head>
 <body class="notranslate" translate="no">
