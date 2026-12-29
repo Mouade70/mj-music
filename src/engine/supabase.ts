@@ -20,7 +20,7 @@ import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth'
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
   id: string; email: string; name: string; country: string;
-  avatarUrl: string; role: 'user' | 'admin';
+  avatarUrl: string; role: 'user' | 'admin'; banned?: boolean; banReason?: string;
 }
 export interface AppConfig { announcement: string; flags: Record<string, boolean> }
 interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string; name?: string; avatarUrl?: string }
@@ -297,10 +297,10 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /* ---------- profile ---------- */
-interface ProfileRow { id: string; email: string; name: string; country: string; avatar_url: string; role: string }
+interface ProfileRow { id: string; email: string; name: string; country: string; avatar_url: string; role: string; banned?: boolean; ban_reason?: string }
 const toProfile = (r: ProfileRow): AccountProfile => ({
   id: r.id, email: r.email || '', name: r.name || '', country: r.country || 'global',
-  avatarUrl: r.avatar_url || '', role: r.role === 'admin' ? 'admin' : 'user',
+  avatarUrl: r.avatar_url || '', role: r.role === 'admin' ? 'admin' : 'user', banned: !!r.banned, banReason: r.ban_reason || '',
 });
 
 export async function fetchMyProfile(): Promise<AccountProfile | null> {
@@ -414,6 +414,14 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
   return { playlists: playlists.length, favorites: favorites.length, history: history.length };
 }
 
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+/** Auto-save library to the account (debounced) after create/import/edit.
+ *  No-op signed out; failures are silent (local library is source of truth). */
+export function scheduleLibrarySync(delayMs = 1500) {
+  if (!loadSession()) return;
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => { void pushLibrary().catch(() => {}); }, delayMs);
+}
 export async function pullLibrary(): Promise<boolean> {
   const s = loadSession();
   if (!s) throw new Error('signed-out');
@@ -468,6 +476,10 @@ export async function adminListUsers(): Promise<AdminUser[]> {
 }
 export async function adminSetRole(userId: string, role: 'user' | 'admin') {
   await rest(`/profiles?id=eq.${userId}`, { method: 'PATCH', body: JSON.stringify({ role }) });
+}
+export async function adminSetBanned(userId: string, banned: boolean, reason = '') {
+  await rest(`/profiles?id=eq.${userId}`, { method: 'PATCH',
+    body: JSON.stringify({ banned, ban_reason: banned ? reason.slice(0, 200) : '', banned_at: banned ? new Date().toISOString() : null }) });
 }
 export async function adminSaveConfig(cfg: AppConfig) {
   await rest('/app_config?on_conflict=id', {

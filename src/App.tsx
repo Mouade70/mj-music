@@ -27,7 +27,7 @@ import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
 import { CollabSection } from './components/Collab';
-import { captureOAuthRedirect, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary } from './engine/supabase';
+import { captureOAuthRedirect, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -69,6 +69,7 @@ export default function App() {
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
   const [announcement, setAnnouncement] = useState('');
+  const [banned, setBanned] = useState<{ reason: string } | null>(null);
   const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
   useEffect(() => {
     void (async () => {
@@ -77,6 +78,7 @@ export default function App() {
       // create it from the account so the login gate closes.
       if (currentSession()) {
         const me = await fetchMyProfile().catch(() => null);
+        if (me?.banned) setBanned({ reason: me.banReason || '' });
         const local = loadProfile();
         const emailName = (currentSession()?.email || '').split('@')[0];
         if (me || !local) setProfile({
@@ -151,6 +153,14 @@ export default function App() {
   return (
     <div className="app notranslate" translate="no">
       <a className="skip-link" href="#main-content">{t.skipToContent}</a>
+      {banned && <div className="ban-screen" role="alertdialog" aria-modal="true">
+        <Logo size={64} />
+        <h1>{lang === 'ar' ? 'حسابك محظور' : 'Your account is banned'}</h1>
+        <p>{lang === 'ar' ? 'ما تقدرش تستعمل MJ Music بهذا الحساب.' : 'You cannot use MJ Music with this account.'}</p>
+        {banned.reason && <p className="dim">{banned.reason}</p>}
+        <button type="button" className="btn btn-primary" onClick={() => void signOut().then(() => location.reload())}>
+          {lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}</button>
+      </div>}
       <aside className="sidebar">
         <div className="brand"><Logo size={34} /></div>
         <button type="button" className="searchbox side-search" onClick={openSearch} aria-label={t.search}>
@@ -679,7 +689,7 @@ function Library(ctx: Ctx) {
         <h3>{t.newPlaylist}</h3>
         <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus />
         <button className="btn btn-primary" disabled={!name.trim()} onClick={async () => {
-          await db.playlists.add({ name: name.trim(), createdAt: Date.now(), tracks: [] });
+          await db.playlists.add({ name: name.trim(), createdAt: Date.now(), tracks: [] }); scheduleLibrarySync();
           setCreating(false); setName(''); location.reload();
         }}>{t.create}</button>
         <button className="btn" onClick={() => setCreating(false)}>{t.cancel}</button>
@@ -725,7 +735,7 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
     const existing = (await db.playlists.toArray()).find((x) => x.name === plName);
     if (existing) setSaved(`${t.tmmAlreadyMj} “${plName}”`);
     else {
-      await db.playlists.add({ name: plName, createdAt: Date.now(), tracks });
+      await db.playlists.add({ name: plName, createdAt: Date.now(), tracks }); scheduleLibrarySync();
       setSaved(`${t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks}`);
     }
     localStorage.setItem('mj-tmm-last', JSON.stringify(
@@ -817,7 +827,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
     const tracks = [...pl.tracks]; const j = i + d;
     if (j < 0 || j >= tracks.length) return;
     [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
-    const next = { ...pl, tracks }; setPl(next); await db.playlists.put(next);
+    const next = { ...pl, tracks }; setPl(next); await db.playlists.put(next); scheduleLibrarySync();
   };
   return <div className="page">
     <div className="detail-head playlist-head">
@@ -861,7 +871,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
           <button className="icon-btn small" aria-label="Up" onClick={(e) => { e.stopPropagation(); void move(i, -1); }}>↑</button>
           <button className="icon-btn small" aria-label="Down" onClick={(e) => { e.stopPropagation(); void move(i, 1); }}>↓</button>
           <button className="icon-btn small" aria-label={t.remove} onClick={async (e) => { e.stopPropagation();
-            const next = { ...pl, tracks: pl.tracks.filter((_, x) => x !== i) }; setPl(next); await db.playlists.put(next); }}>
+            const next = { ...pl, tracks: pl.tracks.filter((_, x) => x !== i) }; setPl(next); await db.playlists.put(next); scheduleLibrarySync(); }}>
             <Icon name="trash" size={16} /></button>
         </span>
       </div>))}</div>
@@ -958,7 +968,24 @@ function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
 
 /* ---------- Downloads / Import / Settings ---------- */
 function DownloadsView(ctx: Ctx) {
-  const { t } = ctx;
+  const { t, lang } = ctx;
+  const quality = usePlayer((s) => s.quality);
+  const [bulk, setBulk] = useState('');
+  const downloadLibrary = async () => {
+    const [pls, favs, done] = await Promise.all([db.playlists.toArray(), db.favorites.toArray(), listDownloads().catch(() => [])]);
+    const have = new Set(done.map((d) => d.track.id));
+    const all = new Map<string, Track>();
+    for (const pl of pls) for (const tr of pl.tracks) if (!have.has(tr.id)) all.set(tr.id, tr);
+    for (const f of favs as unknown as { track?: Track }[]) if (f.track && !have.has(f.track.id)) all.set(f.track.id, f.track);
+    const list = [...all.values()];
+    let ok = 0;
+    for (let i = 0; i < list.length; i++) {
+      setBulk(`${lang === 'ar' ? 'تنزيل المكتبة' : 'Downloading library'} ${i + 1}/${list.length}`);
+      try { await downloadTrack(list[i], quality); ok++; } catch { /* skip failed */ }
+    }
+    setBulk(`${lang === 'ar' ? 'نزلت' : 'Downloaded'} ${ok}/${list.length}`);
+    void load();
+  };
   const [rows, setRows] = useState<{ track: Track; size: number }[]>([]);
   const [total, setTotal] = useState(0);
   const load = useCallback(async () => {
@@ -972,6 +999,10 @@ function DownloadsView(ctx: Ctx) {
   return <div className="page">
     <h1 className="large-title">{t.downloads}</h1>
     <p className="detail-sub">{rows.length} {t.tracks} · {(total / 1048576).toFixed(1)} MB</p>
+    <div className="play-row"><button type="button" className="btn" disabled={!!bulk && bulk.includes('/')}
+      onClick={() => void downloadLibrary()}><Icon name="download" size={16} />
+      {lang === 'ar' ? 'تنزيل المكتبة للاستماع بلا نت' : 'Download library for offline'}</button></div>
+    {bulk && <p className="import-result" role="status">{bulk}</p>}
     {tracks.length > 0 && <div className="play-row">
       <button className="btn btn-primary" onClick={() => play(tracks)}><Icon name="play" size={16} />{t.play}</button>
       <button className="btn" onClick={() => play(tracks, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
@@ -1004,7 +1035,7 @@ function ImportView(ctx: Ctx) {
     setBusy(true); setResult(null); setSuccess(false);
     const { tracks, missed } = await matchItems(list.items,
       (done, total) => setResult(`${t.importing} ${done}/${total}`));
-    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks });
+    await db.playlists.add({ name: list.name || t.importLib, createdAt: Date.now(), tracks }); scheduleLibrarySync();
     setBusy(false); setSuccess(true);
     setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched}`);
   };

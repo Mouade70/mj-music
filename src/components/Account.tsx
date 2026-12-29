@@ -4,7 +4,7 @@ import {
   currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
   pushLibrary, pullLibrary, fetchAppConfig, adminListUsers, adminSetRole,
-  adminSaveConfig, type AccountProfile, type AdminUser,
+  adminSaveConfig, adminSetBanned, type AccountProfile, type AdminUser,
 } from '../engine/supabase';
 import { countryName, flagUrl } from '../engine/profile';
 
@@ -17,7 +17,7 @@ const L = {
     signOut: 'Sign Out', avatar: 'Change Photo', admin: 'Admin', users: 'Users',
     announcement: 'Announcement', save: 'Save', role: 'Role',
     playlists: 'playlists', favorites: 'favorites', history: 'history', taste: 'taste',
-    localOnly: 'Only your account, taste and library sync. Downloads stay on this device.',
+    ban: 'Ban', unban: 'Unban', banned: 'Banned', localOnly: 'Only your account, taste and library sync. Downloads stay on this device.',
   },
   ar: {
     account: 'الحساب', guest: 'ضيف', guestSub: 'سجّل دخولك لمزامنة مكتبتك وذوقك بين أجهزتك.',
@@ -27,7 +27,7 @@ const L = {
     signOut: 'تسجيل الخروج', avatar: 'تغيير الصورة', admin: 'Admin', users: 'المستخدمون',
     announcement: 'إعلان', save: 'حفظ', role: 'الدور',
     playlists: 'قوائم', favorites: 'مفضلة', history: 'سجل', taste: 'ذوق',
-    localOnly: 'تتزامن فقط حسابك وذوقك ومكتبتك. التنزيلات تبقى على هذا الجهاز.',
+    ban: 'حظر', unban: 'رفع الحظر', banned: 'محظور', localOnly: 'تتزامن فقط حسابك وذوقك ومكتبتك. التنزيلات تبقى على هذا الجهاز.',
   },
 } as const;
 
@@ -148,6 +148,13 @@ export function AccountPanel({ lang, name, country, onProfile }: {
               <strong>{u.name || u.email}</strong>
               <span className="dim">{u.email} · {countryName(u.country, lang)} · {u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
             </span>
+            {u.banned && <span className="account-role">{t.banned}</span>}
+            <button type="button" className="btn btn-small" disabled={busy}
+              onClick={() => void run(async () => {
+                await adminSetBanned(u.id, !u.banned);
+                setUsers(await adminListUsers());
+                return t.synced;
+              })}>{u.banned ? t.unban : t.ban}</button>
             <select className="settings-select" value={u.role} aria-label={t.role}
               onChange={(e) => void run(async () => {
                 await adminSetRole(u.id, e.target.value as 'user' | 'admin');

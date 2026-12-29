@@ -10,6 +10,9 @@ create table if not exists public.profiles (
   country text not null default 'global',
   avatar_url text not null default '',
   role text not null default 'user' check (role in ('user','admin')),
+  banned boolean not null default false,
+  ban_reason text not null default '',
+  banned_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -34,10 +37,18 @@ alter table public.profiles enable row level security;
 alter table public.libraries enable row level security;
 alter table public.app_config enable row level security;
 
+alter table public.profiles add column if not exists banned boolean not null default false;
+alter table public.profiles add column if not exists ban_reason text not null default '';
+alter table public.profiles add column if not exists banned_at timestamptz;
+
 -- Admin check without RLS recursion (security definer).
 create or replace function public.is_admin()
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin');
+$$;
+create or replace function public.is_banned()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and banned);
 $$;
 
 -- profiles: own row full access (except role), admin reads/updates all.
@@ -49,11 +60,11 @@ create policy profiles_update_own on public.profiles
   for update using (auth.uid() = id or public.is_admin())
   with check (
     public.is_admin()
-    or (auth.uid() = id and role = (select role from public.profiles where id = auth.uid()))
+    or (auth.uid() = id and not public.is_banned() and role = (select role from public.profiles where id = auth.uid()) and banned = (select banned from public.profiles where id = auth.uid()) and ban_reason = (select ban_reason from public.profiles where id = auth.uid()))
   );
 drop policy if exists profiles_insert_own on public.profiles;
 create policy profiles_insert_own on public.profiles
-  for insert with check (auth.uid() = id and role = 'user');
+  for insert with check (auth.uid() = id and role = 'user' and not banned);
 
 -- libraries: own row only; admin may read for the dashboard, never write.
 drop policy if exists libraries_own on public.libraries;
@@ -61,10 +72,10 @@ create policy libraries_own on public.libraries
   for select using (auth.uid() = user_id or public.is_admin());
 drop policy if exists libraries_write_own on public.libraries;
 create policy libraries_write_own on public.libraries
-  for insert with check (auth.uid() = user_id);
+  for insert with check (auth.uid() = user_id and not public.is_banned());
 drop policy if exists libraries_update_own on public.libraries;
 create policy libraries_update_own on public.libraries
-  for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  for update using (auth.uid() = user_id and not public.is_banned()) with check (auth.uid() = user_id and not public.is_banned());
 drop policy if exists libraries_delete_own on public.libraries;
 create policy libraries_delete_own on public.libraries
   for delete using (auth.uid() = user_id);
