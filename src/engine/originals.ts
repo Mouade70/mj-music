@@ -32,5 +32,7 @@ export function keepOriginals<T extends Track>(tracks: T[], query = ''): T[] {
 }
 /** Blue verified badge = official-catalogue match (iTunes/Deezer ref or
  *  chart match), like TikTok's verified artist tick. Not popularity. */
-export const isVerifiedArtist = (t: { verified?: boolean; official?: boolean }) =>
-  !!(t.verified || t.official);
+export const isVerifiedArtist = (t: {
+  verified?: boolean; official?: boolean; artistVerified?: boolean; artistFans?: number;
+}) => !!((t.verified || t.official) ||
+  (t.artistVerified && (t.artistFans === undefined || t.artistFans >= 1000)));

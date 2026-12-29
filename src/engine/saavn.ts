@@ -5,6 +5,7 @@ import { decode } from '../types';
 import { LruCache } from './cache';
 import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
+import { fetchOfficialArtist, latestOfficialAlbum, filterToRegistry } from './registry';
 
 export const INSTANCES = [
   'https://saavn.vercel.app',
@@ -144,11 +145,46 @@ export async function searchArtists(query: string, limit = 20): Promise<Artist[]
 }
 export async function getArtist(id: string): Promise<ArtistPage> {
   const d = await api<any>(`/api/artists/${encodeURIComponent(id)}`);
+  const base = mapArtist(d);
+  const topAlbums = (d.topAlbums || []).map(mapAlbum) as Album[];
+  const singles = (d.singles || []).map(mapAlbum) as Album[];
+  // Official source data (Deezer/iTunes registry): real artist image,
+  // real fan count, newest album by release date. Saavn's own cover is
+  // often empty/black, followerCount is Saavn-only (Gracie Abrams showed
+  // 4,350), and topAlbums[0] is popularity order, not newest (showed a
+  // minor 2020 release). All three now come from the official catalogue.
+  const official = await fetchOfficialArtist(base.name).catch(() => null);
+  const latestOff = official ? latestOfficialAlbum(official.albums) : undefined;
+  let latest: Album | undefined;
+  if (latestOff) {
+    const match = [...topAlbums, ...singles].find(
+      (a) => coreTitle(a.name) === coreTitle(latestOff.title));
+    if (match) latest = { ...match, name: latestOff.title, cover: latestOff.cover || match.cover, year: latestOff.date.slice(0, 4) };
+    else {
+      const found = await searchAlbums(`${latestOff.title} ${base.name}`, 6).catch(() => [] as Album[]);
+      const hit = found.find((a) => coreTitle(a.name) === coreTitle(latestOff.title));
+      latest = hit
+        ? { ...hit, cover: hit.cover || latestOff.cover, year: latestOff.date.slice(0, 4) }
+        : { id: '', name: latestOff.title, artist: base.name, cover: latestOff.cover, year: latestOff.date.slice(0, 4) };
+    }
+  }
+  const sortedAlbums = [...topAlbums].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
+  const rawTop = dedupe((d.topSongs || []).map(mapSong).filter(Boolean) as Track[]);
+  const topSongs = (await filterToRegistry(rawTop, { query: base.name, explicitArtistQuery: true }))
+    .map((t) => official?.record.verified
+      ? { ...t, artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
+      : t);
   return {
-    artist: { ...mapArtist(d), followers: d.followerCount },
-    topSongs: dedupe((d.topSongs || []).map(mapSong).filter(Boolean) as Track[]),
-    topAlbums: (d.topAlbums || []).map(mapAlbum),
-    singles: (d.singles || []).map(mapAlbum),
+    artist: {
+      ...base,
+      cover: official?.image || base.cover,
+      followers: official?.fans || d.followerCount,
+      verified: !!official?.record.verified,
+      latest,
+    },
+    topSongs: topSongs.length ? topSongs : rawTop,
+    topAlbums: sortedAlbums,
+    singles: [...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)),
     similar: (d.similarArtists || []).map(mapArtist),
   };
 }

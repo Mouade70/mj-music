@@ -20,6 +20,7 @@ import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, mapS
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
 import { keepOriginals, nonOriginalReason } from './originals';
+import { filterToRegistry, verifyArtists, artistKey } from './registry';
 import type { EnrichedTrack } from './filters';
 import {
   coreTitle,
@@ -416,6 +417,20 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     }
   }
 
+  // Verified Artist Registry: unknown-artist (AI flood) tracks are dropped
+  // from search default; only reference-verified recordings, registry
+  // artists with a real discography title, or the exact artist the user
+  // typed survive. When refs identify the intended artist, same-title
+  // junk by other artists must be a verified recording to stay.
+  playable = await filterToRegistry(playable, { query: q, explicitArtistQuery: true });
+  if (refs.length) {
+    const refArtists = new Set(refs.map((r) => artistKey(r.artist)));
+    const qKey = artistKey(q);
+    playable = playable.filter((t) =>
+      t.verified || refArtists.has(artistKey(t.artist)) || artistKey(t.artist) === qKey ||
+      !refs.some((r) => artistKey(r.artist) === qKey));
+  }
+
   // Offline / all-instances-down: search the bundled catalogue instead of
   // showing a dead "Search failed" (glitch hunt 2026-12-28).
   if (!playable.length && typeof fetch !== 'undefined') {
@@ -442,7 +457,26 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     .filter((t) => queryCoverage(t, rankQueries) >= 0.5 || (t.verified && queryCoverage(t, rankQueries) >= 0.34))
     .slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
-  const { suggestions, correctedQuery } = buildSuggestions(q, refs, artists, tracks);
+  // Artist/album shelves: registry artists only (refs count as proof).
+  const shelfRecords = await verifyArtists([
+    ...artists.map((a) => a.name), ...albums.map((a) => a.artist),
+  ]).catch(() => new Map());
+  const refArtistKeys = new Set(refs.map((r) => artistKey(r.artist)));
+  const shelfOk = (name: string) =>
+    refArtistKeys.has(artistKey(name)) || shelfRecords.get(artistKey(name))?.verified ||
+    artistKey(name) === artistKey(q);
+  const seenArtist = new Set<string>();
+  const regArtists = artists.filter((a) => {
+    const k = artistKey(a.name);
+    // Drop credit-string / publishing junk ("Taylor Swift, Max Martin…",
+    // "UNIVERSAL MUSIC CORP. OBO…", "Swift, Taylor") and duplicates.
+    if (!k || seenArtist.has(k) || a.name.includes(';') || a.name.includes(',')
+      || /\b(corp|publishing|obo|music group)\b/i.test(a.name)) return false;
+    if (!shelfOk(a.name)) return false;
+    seenArtist.add(k); return true;
+  });
+  const regAlbums = albums.filter((a) => shelfOk(a.artist));
+  const { suggestions, correctedQuery } = buildSuggestions(q, refs, regArtists, tracks);
 
   const status = (r: PromiseSettledResult<unknown[]>) =>
     r.status === 'rejected' ? ('failed' as const) : r.value.length ? ('ok' as const) : ('empty' as const);
@@ -451,10 +485,10 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     tracks,
     official,
     more,
-    albums,
-    artists,
+    albums: regAlbums,
+    artists: regArtists,
     playlists,
-    topResult: pickTopResult(q, tracks, artists),
+    topResult: pickTopResult(q, tracks, regArtists),
     suggestions,
     correctedQuery,
     refs,

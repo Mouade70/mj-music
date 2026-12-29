@@ -21,6 +21,7 @@ import {
 } from './taste';
 import { relatedArtists, lastfmSimilarTracks } from './related';
 import { keepOriginals } from './originals';
+import { filterToRegistry } from './registry';
 
 export type { TasteEvent };
 
@@ -192,7 +193,8 @@ async function artistTracks(artist: string, limit = 12): Promise<Track[]> {
   const hits = await safe(searchSongs(artist, limit + 8), [] as Track[]);
   const ranked = rankTracks(hits, artist);
   const official = keepOriginals(ranked.filter((t) => t.official));
-  return (official.length >= 4 ? official : keepOriginals(ranked)).slice(0, limit);
+  const pool = official.length >= 4 ? official : keepOriginals(ranked);
+  return (await filterToRegistry(pool, { query: artist, explicitArtistQuery: true })).slice(0, limit);
 }
 
 const primaryArtist = (track: Track) =>
@@ -281,7 +283,8 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
     const per = Math.ceil(chart.length / CHART_SEEDS.length);
     const lists = chart.length
       ? CHART_SEEDS.map((_, i) => chart.slice(i * per, (i + 1) * per))
-      : await Promise.all(CHART_SEEDS.map((c) => safe(searchSongs(c.query, 20), [] as Track[])));
+      : await Promise.all(CHART_SEEDS.map(async (c) =>
+          filterToRegistry(await safe(searchSongs(c.query, 20), [] as Track[]))));
     const used = new Set<string>();
     CHART_SEEDS.forEach((c, i) => {
       const tracks = dedupeTracks(lists[i], used).slice(0, SHELF_SIZE);
@@ -316,7 +319,7 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
   const model = modelFor();
   const dailyPool = dedupeTracks(
     interleave([poolOf(artistGraph), poolOf(seedGraph), poolOf(relatedGraph)]), known);
-  const dailyNew = rankByTaste(dailyPool, vector, SHELF_SIZE, { known, model }).map((x) => x.track);
+  const dailyNew = await filterToRegistry(rankByTaste(dailyPool, vector, SHELF_SIZE, { known, model }).map((x) => x.track));
   const dailyKnown = dayShuffle(favoriteTracks, 'known').slice(0, 4);
   const daily = dayShuffle(
     dedupeTracks([...dailyNew.slice(0, SHELF_SIZE - dailyKnown.length), ...dailyKnown], new Set()),
@@ -391,5 +394,9 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
     if (tracks.length) sections.push({ title: 'Trending now', tracks });
   }
 
-  return sections;
+  for (const section of sections) {
+    if (section.title === 'Daily Mix') continue; // contains user favorites by design
+    section.tracks = await filterToRegistry(section.tracks);
+  }
+  return sections.filter((s) => s.tracks.length);
 }

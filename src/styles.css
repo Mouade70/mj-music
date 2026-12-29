@@ -2717,3 +2717,19 @@ html,body{background:var(--bg)}
 .np-artist{display:inline-flex;align-items:center;gap:2px}
 .notif-card p{overflow-wrap:anywhere;white-space:pre-wrap}
 .menu{max-height:86dvh;overflow-y:auto}
+
+/* Verified seal + artist hero (2026-12-29): small TikTok-style seal inline
+   with the name; artist portrait visible (not only blurred bg); hero no
+   longer pushes Top Songs under the floating dock/mini player. */
+.verified-badge{display:inline-flex;vertical-align:-2.5px;margin-inline-start:3px;flex:none;line-height:0}
+.verified-badge svg{display:block}
+.artist-name .verified-badge{vertical-align:-1px;margin-inline-start:6px}
+.artist-name .verified-badge svg{width:22px;height:22px}
+.artist-hero{padding-top:18px}
+.artist-portrait{width:148px;height:148px;border-radius:50%;object-fit:cover;
+  display:block;margin:6px auto 14px;border:1px solid rgba(255,255,255,.35);
+  box-shadow:0 22px 48px rgba(0,0,0,.5)}
+.artist-latest{margin-top:18px}
+.artist-page{padding-bottom:12px}
+.main{padding-bottom:calc(21px + 62px + 32px + env(safe-area-inset-bottom))}
+.app:has(.dock.has-mini) .main{padding-bottom:calc(21px + 62px + 8px + 48px + 32px + env(safe-area-inset-bottom))}

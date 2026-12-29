@@ -29,6 +29,7 @@ import { AuthGate } from './components/AuthGate';
 import { CollabSection } from './components/Collab';
 import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
+import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -303,11 +304,17 @@ function Avatar({ profile, className = '' }: { profile: Profile | null; classNam
     return <img className={`avatar-img ${className}`} src={profile.avatarUrl} alt="" referrerPolicy="no-referrer" onError={() => setBad(true)} />;
   return <span aria-hidden="true">{(profile?.name || 'MJ').slice(0, 2).toUpperCase()}</span>;
 }
-/** Blue verified tick (TikTok-style): official-catalogue artist. */
+/** Verified seal (TikTok-style scalloped badge, small, next to the name).
+ *  Means: artist is in the verified registry (iTunes/Deezer/MusicBrainz)
+ *  or this recording matched the official catalogue/chart. */
+const SEAL_PATH = "M22.65 12.00 L22.24 12.90 L21.38 13.65 L20.84 14.37 L20.95 15.26 L21.31 16.34 L21.22 17.32 L20.42 17.89 L19.30 18.12 L18.47 18.47 L18.12 19.30 L17.89 20.42 L17.33 21.22 L16.34 21.31 L15.26 20.95 L14.37 20.84 L13.65 21.38 L12.90 22.24 L12.00 22.65 L11.10 22.24 L10.35 21.38 L9.63 20.84 L8.74 20.95 L7.66 21.31 L6.68 21.22 L6.11 20.42 L5.88 19.30 L5.53 18.47 L4.70 18.12 L3.58 17.89 L2.78 17.33 L2.69 16.34 L3.05 15.26 L3.16 14.37 L2.62 13.65 L1.76 12.90 L1.35 12.00 L1.76 11.10 L2.62 10.35 L3.16 9.63 L3.05 8.74 L2.69 7.66 L2.78 6.67 L3.58 6.11 L4.70 5.88 L5.53 5.53 L5.88 4.70 L6.11 3.58 L6.67 2.78 L7.66 2.69 L8.74 3.05 L9.63 3.16 L10.35 2.62 L11.10 1.76 L12.00 1.35 L12.90 1.76 L13.65 2.62 L14.37 3.16 L15.26 3.05 L16.34 2.69 L17.32 2.78 L17.89 3.58 L18.12 4.70 L18.47 5.53 L19.30 5.88 L20.42 6.11 L21.22 6.68 L21.31 7.66 L20.95 8.74 L20.84 9.63 L21.38 10.35 L22.24 11.10 Z";
 function VerifiedBadge({ track }: { track: Track }) {
   if (!isVerifiedArtist(track)) return null;
   return <span className="verified-badge" role="img" aria-label="Verified artist" title="Verified artist">
-    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#1d9bf0" d="M12 1.7l2.5 2 3.2-.3 1 3 3 1.2-1.2 3 1.2 3-3 1.2-1 3-3.2-.3-2.5 2-2.5-2-3.2.3-1-3-3-1.2L3.5 10.6l-1.2-3 3-1.2 1-3 3.2.3z"/><path fill="#fff" d="M10.6 15.6l-3-3 1.4-1.4 1.6 1.6 4.4-4.4 1.4 1.4z"/></svg></span>;
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <path fill="#1d9bf0" d={SEAL_PATH} />
+      <path fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" d="M8.2 12.4l2.5 2.5 5-5.4" />
+    </svg></span>;
 }
 function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
   const unseen = !!ctx.announcement && localStorage.getItem('mj-announcement-seen') !== ctx.announcement;
@@ -350,7 +357,7 @@ function NotificationsView(ctx: Ctx) {
       .map((a) => a.split(',')[0].trim()).filter(Boolean))].slice(0, 4);
     const out: Track[] = [];
     for (const name of names) {
-      const found = keepOriginals(await searchSongs(name, 10).catch(() => [] as Track[]))
+      const found = (await filterToRegistry(keepOriginals(await searchSongs(name, 10).catch(() => [] as Track[])), { query: name, explicitArtistQuery: true }))
         .filter((tr) => tr.artist.toLowerCase().includes(name.toLowerCase().split(' ')[0])
           && !heard.has(tr.id))
         .sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)
@@ -544,7 +551,7 @@ function RadioView(ctx: Ctx) {
   const { t } = ctx;
   const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track, []);
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
-    name: `${g} ${t.radio}`, tracks: keepOriginals(await searchSongs(`${g} radio hits`, 12)),
+    name: `${g} ${t.radio}`, tracks: await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16))),
   }))), []);
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
@@ -949,7 +956,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
   });
   if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const { artist, topSongs, topAlbums, singles, similar } = data.data;
-  const latest = topAlbums[0] || singles[0];
+  const latest = artist.latest || [...topAlbums, ...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0))[0];
   const toggleStar = () => {
     let list: string[] = [];
     try { list = JSON.parse(localStorage.getItem('mj-fav-artists') || '[]'); } catch { /* fresh */ }
@@ -972,7 +979,8 @@ function ArtistView(ctx: Ctx & { id: string }) {
       </div>
     </div>
     <div className="artist-hero">
-      {artist.followers ? <p className="artist-chip">{artist.followers.toLocaleString()} {t.followers}</p> : null}
+      {artist.cover && <Cover src={artist.cover} alt={artist.name} className="artist-portrait" />}
+      {artist.followers ? <p className="artist-chip">{Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(artist.followers)} {t.followers}</p> : null}
       <h1 className="artist-name">{artist.name}{topSongs[0] && <VerifiedBadge track={topSongs[0]} />}</h1>
       <div className="artist-controls">
         <button className="artist-side" aria-label={t.artistInfo}
@@ -983,7 +991,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
           onClick={toggleStar}><Icon name="star" size={21} /></button>
       </div>
     </div>
-    {latest && <button id="artist-latest" className="artist-latest" onClick={() => ctx.go({ name: 'album', id: latest.id })}>
+    {latest && <button id="artist-latest" className="artist-latest" onClick={() => latest.id && ctx.go({ name: 'album', id: latest.id })}>
       <Cover src={latest.cover} alt="" className="artist-latest-art" />
       <span className="artist-latest-meta">
         <span className="artist-latest-kicker">{t.latestRelease}{latest.year ? ` · ${latest.year}` : ''}</span>

@@ -8,13 +8,13 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: false,
-      manifestFilename: 'manifest-v3.webmanifest',
+      manifestFilename: 'manifest-v4.webmanifest',
       manifest: {
         name: 'MJ Music',
         short_name: 'MJ Music',
         description: 'MJ Music',
-        theme_color: '#ffffff',
-        background_color: '#ffffff',
+        theme_color: '#000000',
+        background_color: '#000000',
         display: 'standalone',
         orientation: 'portrait',
         icons: [
