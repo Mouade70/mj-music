@@ -8,3 +8,6 @@ test('white edge sources removed',()=>{const c=read('src/white-edge.css');
  assert.match(c,/\.pick-card[^{]*\{box-shadow:none!important\}/);
  assert.match(c,/\.app::after\{display:none!important\}/);
  assert.match(c,/\.shelf>\*,\.pick-shelf>\*\{animation:none!important/);});
+test('shelf bleed not capped (blind zone)',()=>{const c=read('src/white-edge.css');
+ assert.match(c,/\.shelf,\.hscroll\{[^}]*max-width:none!important/);
+ assert.match(c,/width:calc\(100% \+ var\(--page-pad\) \* 2\)!important/);});
