@@ -43,14 +43,25 @@ export const wasInstalled = () =>
 
 /* ---------- update prompt ---------- */
 let updateReady = false;
+let updateApplying = false;
 let applyUpdateFn: (() => void) | null = null;
 export const isUpdateReady = () => updateReady;
+export const isUpdateApplying = () => updateApplying;
 export function setUpdateReady(apply: () => void) {
   updateReady = true;
   applyUpdateFn = apply;
   emit();
 }
-export function applyUpdate() { applyUpdateFn?.(); }
+export function applyUpdate() {
+  if (updateApplying) return;
+  updateApplying = true;
+  emit();
+  try { applyUpdateFn?.(); } catch { /* fall through to reload */ }
+  // Hard fallback: if SKIP_WAITING produced no controllerchange
+  // (worker already active/redundant, or message lost), reload
+  // anyway so the button can never appear to do nothing.
+  setTimeout(() => window.location.reload(), 2500);
+}
 
 /* ---------- badge ---------- */
 export function setBadge(count: number) {

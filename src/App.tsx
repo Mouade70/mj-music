@@ -36,7 +36,7 @@ import { db, logEvent, type Playlist } from './db';
 import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, mergeRemotePlaylists, playlistCoverArtworks, setPlaylistCover, trackKey, upsertImportedPlaylist } from './engine/playlists';
 import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
-import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
+import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateApplying, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
 
 /* Secondary engines load on first use, not on app open: import /
    export / TuneMyMusic / local-file parsing / lyrics alignment are
@@ -558,7 +558,7 @@ export default function App() {
         <span className="toast-msg">{toast.msg}</span></div>}
       {isUpdateReady() && <div className="pwa-banner" role="status">
         <span className="pwa-banner-text"><strong>{t.updateAvailable}</strong></span>
-        <button type="button" className="btn btn-primary pwa-banner-btn" onClick={applyUpdate}>{t.updateNow}</button>
+        <button type="button" className="btn btn-primary pwa-banner-btn" disabled={isUpdateApplying()} onClick={applyUpdate}>{isUpdateApplying() ? '…' : t.updateNow}</button>
       </div>}
       {!installDismissed && canInstall() && profile && !nowOpen && <div className="pwa-banner" role="status">
         <Logo size={36} />

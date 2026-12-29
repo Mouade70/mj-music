@@ -1,0 +1,10 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs';
+const read=f=>fs.readFileSync(new URL('../'+f,import.meta.url),'utf8');
+test('update button always reloads',()=>{const p=read('src/pwa.ts'),m=read('src/main.tsx');
+ assert.match(p,/updateApplying/); assert.match(p,/setTimeout\(\(\) => window\.location\.reload\(\), 2500\)/);
+ assert.match(m,/audio\.pause\(\)/); assert.match(m,/reg\.waiting \|\| worker/); assert.match(m,/applyUpdate\(\)/);});
+test('white edge sources removed',()=>{const c=read('src/white-edge.css');
+ assert.match(c,/\.dock::before\{display:none!important\}/);
+ assert.match(c,/\.pick-card[^{]*\{box-shadow:none!important\}/);
+ assert.match(c,/\.app::after\{display:none!important\}/);
+ assert.match(c,/\.shelf>\*,\.pick-shelf>\*\{animation:none!important/);});

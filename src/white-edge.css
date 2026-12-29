@@ -14,3 +14,16 @@
 .pick-shelf{padding-block:0 4px}
 .pick-card,.pick-card.skeleton{box-shadow:none}
 .pick-shelf>*{animation:none!important}
+
+/* Round 2 (still visible on phone): the remaining white band was
+   the pick-card shadow clipped by the shelf's overflow-y:hidden
+   into a pale horizontal strip under the cards, plus .app::after
+   painting a bg-coloured strip over the bottom safe area, plus
+   rise-in transforms on shelf children. Kill all three. */
+.pick-card,.pick-card.skeleton,.card,.album-card{box-shadow:none!important}
+.pick-shelf{padding-block:0!important}
+.shelf{padding-bottom:0}
+.shelf>*,.pick-shelf>*{animation:none!important;transform:none}
+.app::after{display:none!important}
+html,body{scrollbar-width:none}
+html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
