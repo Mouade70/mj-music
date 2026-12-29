@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "destination": "/index.html",
-      "source": "/((?!api/|assets/|icons/|data/|sw.js|manifest.webmanifest|registerSW.js).*)"
+      "source": "/((?!api/|assets/|icons/|data/|screenshots/|splash/|sw.js|manifest.*\\.webmanifest|registerSW.js).*)"
     }
   ],
   "headers": [
@@ -47,7 +47,7 @@
       ]
     },
     {
-      "source": "/manifest.webmanifest",
+      "source": "/manifest-v5.webmanifest",
       "headers": [
         {
           "key": "Cache-Control",

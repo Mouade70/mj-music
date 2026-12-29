@@ -39,6 +39,7 @@ import { db, logEvent, type Playlist } from './db';
 import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, mergeRemotePlaylists, playlistCoverArtworks, setPlaylistCover, trackKey, upsertImportedPlaylist } from './engine/playlists';
 import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
+import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
 
 type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
@@ -119,11 +120,36 @@ export default function App() {
     window.addEventListener('mj-toast', onToast);
     return () => { window.removeEventListener('mj-toast', onToast); clearTimeout(timer); };
   }, []);
+  const [, setPwaTick] = useState(0);
+  const [installDismissed, setInstallDismissed] = useState(() => sessionStorage.getItem('mj-install-dismissed') === '1');
+  useEffect(() => onPwaChange(() => setPwaTick((x) => x + 1)), []);
+  // PWA launch: shortcuts (?tab=), share target (playlist link/text),
+  // file handler (audio files opened with the installed app).
+  useEffect(() => {
+    const intent = consumeLaunchIntent();
+    if (intent?.sharedUrl) sessionStorage.setItem('mj-shared-url', intent.sharedUrl);
+    if (intent?.search) setSearchQ(intent.search);
+    if (intent?.tab) setRoute({ name: intent.tab } as Route);
+    consumeLaunchedFiles((files) => {
+      void importAudioFiles(files).then((res) => {
+        if (res.added.length) { setRoute({ name: 'local' }); scheduleLibrarySync(); }
+      }).catch(() => {});
+    });
+    const onSync = () => { if (libraryPending()) scheduleLibrarySync(300); };
+    window.addEventListener('mj-background-sync', onSync);
+    return () => window.removeEventListener('mj-background-sync', onSync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Merge duplicate playlists left by the old sync bug (union of
   // tracks, nothing lost), then push the cleaned library.
   useEffect(() => { void cleanupPlaylists().then(() => scheduleLibrarySync(1500)).catch(() => {}); }, []);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
   const [announcement, setAnnouncement] = useState('');
+  // App badge = unseen announcement.
+  useEffect(() => {
+    setBadge(announcement && localStorage.getItem('mj-announcement-seen') !== announcement ? 1 : 0);
+  }, [announcement]);
+
   const [banned, setBanned] = useState<{ reason: string } | null>(null);
   const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
   useEffect(() => {
@@ -149,7 +175,7 @@ export default function App() {
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
     const onAccount = () => scheduleLibrarySync(800);
     window.addEventListener('mj-account', onAccount);
-    const onOnline = () => { if (libraryPending()) scheduleLibrarySync(600); };
+    const onOnline = () => { if (libraryPending()) { scheduleLibrarySync(600); void registerBackgroundSync(); } };
     window.addEventListener('online', onOnline);
     // Country auto-detect by IP until the user picks one themselves.
     const stored = loadProfile();
@@ -318,7 +344,7 @@ export default function App() {
           </button>
         </nav>
       </aside>
-      <main className="main" id="main-content" tabIndex={-1}>
+      <main className="main page-transition" id="main-content" tabIndex={-1} key={route.name}>
         {!isTab && route.name !== 'settings' && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
         {route.name === 'listen' && <ListenNow {...ctx} />}
         {route.name === 'browse' && <Browse {...ctx} />}
@@ -343,6 +369,18 @@ export default function App() {
         {toast.cover && <Cover src={toast.cover} alt="" className="toast-art" />}
         <span className="toast-check" aria-hidden="true"><Icon name="check" size={16} /></span>
         <span className="toast-msg">{toast.msg}</span></div>}
+      {isUpdateReady() && <div className="pwa-banner" role="status">
+        <span className="pwa-banner-text"><strong>{t.updateAvailable}</strong></span>
+        <button type="button" className="btn btn-primary pwa-banner-btn" onClick={applyUpdate}>{t.updateNow}</button>
+      </div>}
+      {!installDismissed && canInstall() && profile && !nowOpen && <div className="pwa-banner" role="status">
+        <Logo size={36} />
+        <span className="pwa-banner-text"><strong>{t.installApp}</strong><small>{t.installAppSub}</small></span>
+        <button type="button" className="btn btn-primary pwa-banner-btn" onClick={() => void promptInstall()}>{t.install}</button>
+        <button type="button" className="icon-btn pwa-banner-x" aria-label={t.later}
+          onClick={() => { sessionStorage.setItem('mj-install-dismissed', '1'); setInstallDismissed(true); }}>
+          <Icon name="x" size={16} /></button>
+      </div>}
       {!nowOpen && <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
         {current && <MiniPlayer t={t} onOpen={() => setNowOpen(true)} />}
         <div className="tabrow">
@@ -473,8 +511,16 @@ function NotificationsView(ctx: Ctx) {
   }, [], { key: 'notifications', freshMs: 120_000 });
   const play = usePlayer((s) => s.playTrack);
   const empty = !ctx.announcement && !(followed.data?.length) && sync.state !== 'error';
+  const [, setPermTick] = useState(0);
+  const perm = notificationPermission();
   return <div className="page">
     <h1 className="large-title">{t.notifications}</h1>
+    {perm === 'default' && <section className="section"><div className="notif-card">
+      <Icon name="bell" size={20} /><p>{t.enableNotifications}</p>
+      <button type="button" className="btn btn-primary" onClick={() => void requestNotifications().then(() => setPermTick((x) => x + 1))}>{t.enableNotifications}</button>
+    </div></section>}
+    {perm === 'denied' && <section className="section"><div className="notif-card">
+      <Icon name="bell" size={20} /><p>{t.notificationsBlocked}</p></div></section>}
     {ctx.announcement && <section className="section"><h2 className="notif-heading">{t.fromAdmin}</h2>
       <div className="notif-card"><Icon name="bell" size={20} /><p dir="auto">{ctx.announcement}</p></div></section>}
     {sync.state === 'error' && <section className="section">
@@ -1453,10 +1499,11 @@ function UploadLibraryButton({ t }: { t: Strings }) {
 }
 function ImportView(ctx: Ctx) {
   const { t } = ctx;
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(() => sessionStorage.getItem('mj-shared-url') || '');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  useEffect(() => { sessionStorage.removeItem('mj-shared-url'); }, []);
   const runImport = async (list: ImportedList) => {
     setBusy(true); setResult(null); setSuccess(false);
     const { tracks, missed } = await matchItems(list.items,
@@ -1736,6 +1783,16 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <div className="settings-group">
         <div className="about-logo"><Logo size={56} /></div>
         <Row label="MJ Music"><span className="dim">3.1.0</span></Row>
+        {canInstall()
+          ? <button type="button" className="settings-row settings-link" onClick={() => void promptInstall()}>
+              <span>{t.installApp}</span><span className="dim">{t.install}</span></button>
+          : wasInstalled() && <Row label={t.installApp}><span className="dim">{t.installedApp}</span></Row>}
+        {notificationPermission() === 'default' &&
+          <button type="button" className="settings-row settings-link"
+            onClick={() => void requestNotifications()}>
+            <span>{t.enableNotifications}</span></button>}
+        {notificationPermission() === 'granted' &&
+          <Row label={t.notifications}><span className="dim">{t.notificationsOn}</span></Row>}
         <button type="button" className="settings-row settings-link"
           onClick={() => ctx.go({ name: 'legal', doc: 'terms' })}>
           <span>{t.terms}</span><Icon name="chevR" size={16} className="rtl-flip dim" /></button>

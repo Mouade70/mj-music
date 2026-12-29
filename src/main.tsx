@@ -2,7 +2,10 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { audio, isIntendedPlaying } from './store';
+import { initPwa, setUpdateReady } from './pwa';
 import './styles.css';
+
+initPwa();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode><App /></StrictMode>,
@@ -10,31 +13,48 @@ createRoot(document.getElementById('root')!).render(
 
 if ('serviceWorker' in navigator) {
   let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
+  const reloadWhenSafe = () => {
     if (reloading) return;
     // Never reload mid-song: a service-worker update used to kill
     // background playback. Apply it when playback stops instead.
-    const apply = () => {
-      if (isIntendedPlaying() && !audio.paused) {
-        audio.addEventListener('pause', apply, { once: true });
-        audio.addEventListener('ended', apply, { once: true });
-        return;
-      }
-      if (reloading) return;
-      reloading = true;
-      window.location.reload();
-    };
-    apply();
-  });
+    if (isIntendedPlaying() && !audio.paused) {
+      audio.addEventListener('pause', reloadWhenSafe, { once: true });
+      audio.addEventListener('ended', reloadWhenSafe, { once: true });
+      return;
+    }
+    reloading = true;
+    window.location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', reloadWhenSafe);
   window.addEventListener('load', async () => {
     try {
-      const reg = await navigator.serviceWorker.register('/sw.js', {scope: '/', updateViaCache: 'none'});
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      const offerUpdate = (worker: ServiceWorker) => {
+        // Update prompt in the UI; applying posts SKIP_WAITING and
+        // the controllerchange handler reloads when safe.
+        setUpdateReady(() => worker.postMessage({ type: 'SKIP_WAITING' }));
+        // If nothing is playing, apply quietly after a short grace
+        // period so the banner is not the only path to updates.
+        setTimeout(() => {
+          if (!isIntendedPlaying() || audio.paused)
+            worker.postMessage({ type: 'SKIP_WAITING' });
+        }, 20_000);
+      };
+      if (reg.waiting && navigator.serviceWorker.controller) offerUpdate(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const worker = reg.installing;
+        if (!worker) return;
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && navigator.serviceWorker.controller)
+            offerUpdate(worker);
+        });
+      });
       const check = () => { if (!isIntendedPlaying() || audio.paused) reg.update().catch(() => {}); };
       check();
       setInterval(check, 60_000);
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
       window.addEventListener('focus', check);
       window.addEventListener('online', check);
-    } catch {}
+    } catch { /* SW unsupported / dev */ }
   });
 }

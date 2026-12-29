@@ -188,6 +188,17 @@ export const fr: Record<string, string> = {
   deleteAccountConfirm: "Supprimer définitivement mon compte",
   deleteAccountUnderstand: "Je comprends que c’est irréversible.",
   deleteAccountDone: "Votre compte a été supprimé.",
+  installApp: "Installer MJ Music",
+  installAppSub: "Application plein écran, bibliothèque hors ligne, sans barres du navigateur.",
+  install: "Installer",
+  installedApp: "Installée comme application",
+  updateAvailable: "Une nouvelle version est prête",
+  updateNow: "Mettre à jour",
+  offlineReady: "Prêt à fonctionner hors ligne",
+  enableNotifications: "Activer les notifications",
+  notificationsOn: "Notifications activées",
+  notificationsBlocked: "Les notifications sont bloquées dans les réglages du navigateur.",
+  later: "Plus tard",
 };
 
 export const de: Record<string, string> = {
@@ -377,6 +388,17 @@ export const de: Record<string, string> = {
   deleteAccountConfirm: "Mein Konto endgültig löschen",
   deleteAccountUnderstand: "Ich verstehe, dass dies nicht rückgängig gemacht werden kann.",
   deleteAccountDone: "Dein Konto wurde gelöscht.",
+  installApp: "MJ Music installieren",
+  installAppSub: "Vollbild-App, Offline-Mediathek, keine Browserleisten.",
+  install: "Installieren",
+  installedApp: "Als App installiert",
+  updateAvailable: "Eine neue Version ist bereit",
+  updateNow: "Aktualisieren",
+  offlineReady: "Bereit für Offline-Betrieb",
+  enableNotifications: "Mitteilungen aktivieren",
+  notificationsOn: "Mitteilungen an",
+  notificationsBlocked: "Mitteilungen sind in den Browser-Einstellungen blockiert.",
+  later: "Später",
 };
 
 export const es: Record<string, string> = {
@@ -566,4 +588,15 @@ export const es: Record<string, string> = {
   deleteAccountConfirm: "Eliminar mi cuenta permanentemente",
   deleteAccountUnderstand: "Entiendo que no se puede deshacer.",
   deleteAccountDone: "Tu cuenta ha sido eliminada.",
+  installApp: "Instalar MJ Music",
+  installAppSub: "App a pantalla completa, biblioteca sin conexión, sin barras del navegador.",
+  install: "Instalar",
+  installedApp: "Instalada como app",
+  updateAvailable: "Hay una nueva versión",
+  updateNow: "Actualizar",
+  offlineReady: "Lista para funcionar sin conexión",
+  enableNotifications: "Activar notificaciones",
+  notificationsOn: "Notificaciones activadas",
+  notificationsBlocked: "Las notificaciones están bloqueadas en los ajustes del navegador.",
+  later: "Más tarde",
 };

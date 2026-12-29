@@ -188,6 +188,17 @@ export const ru: Record<string, string> = {
   deleteAccountConfirm: "Удалить мой аккаунт навсегда",
   deleteAccountUnderstand: "Я понимаю, что это нельзя отменить.",
   deleteAccountDone: "Ваш аккаунт удалён.",
+  installApp: "Установить MJ Music",
+  installAppSub: "Приложение на весь экран, библиотека офлайн, без панелей браузера.",
+  install: "Установить",
+  installedApp: "Установлено как приложение",
+  updateAvailable: "Готова новая версия",
+  updateNow: "Обновить",
+  offlineReady: "Готово к работе офлайн",
+  enableNotifications: "Включить уведомления",
+  notificationsOn: "Уведомления включены",
+  notificationsBlocked: "Уведомления заблокированы в настройках браузера.",
+  later: "Позже",
 };
 
 export const uk: Record<string, string> = {
@@ -378,6 +389,17 @@ export const uk: Record<string, string> = {
   deleteAccountConfirm: "Видалити мій акаунт назавжди",
   deleteAccountUnderstand: "Я розумію, що це не можна скасувати.",
   deleteAccountDone: "Ваш акаунт видалено.",
+  installApp: "Встановити MJ Music",
+  installAppSub: "Застосунок на весь екран, бібліотека офлайн, без панелей браузера.",
+  install: "Встановити",
+  installedApp: "Встановлено як застосунок",
+  updateAvailable: "Готова нова версія",
+  updateNow: "Оновити",
+  offlineReady: "Готово до роботи офлайн",
+  enableNotifications: "Увімкнути сповіщення",
+  notificationsOn: "Сповіщення увімкнено",
+  notificationsBlocked: "Сповіщення заблоковано в налаштуваннях браузера.",
+  later: "Пізніше",
 };
 
 export const zh: Record<string, string> = {
@@ -568,6 +590,17 @@ export const zh: Record<string, string> = {
   deleteAccountConfirm: "永久删除我的账户",
   deleteAccountUnderstand: "我明白此操作无法撤销。",
   deleteAccountDone: "您的账户已删除。",
+  installApp: "安装 MJ Music",
+  installAppSub: "全屏应用、离线音乐库、无浏览器栏。",
+  install: "安装",
+  installedApp: "已作为应用安装",
+  updateAvailable: "新版本已准备好",
+  updateNow: "更新",
+  offlineReady: "已可离线使用",
+  enableNotifications: "启用通知",
+  notificationsOn: "通知已启用",
+  notificationsBlocked: "通知已在浏览器设置中被阻止。",
+  later: "稍后",
 };
 
 export const ja: Record<string, string> = {
@@ -758,4 +791,15 @@ export const ja: Record<string, string> = {
   deleteAccountConfirm: "アカウントを完全に削除",
   deleteAccountUnderstand: "取り消せないことを理解しています。",
   deleteAccountDone: "アカウントを削除しました。",
+  installApp: "MJ Musicをインストール",
+  installAppSub: "フルスクリーンアプリ、オフラインライブラリ、ブラウザバーなし。",
+  install: "インストール",
+  installedApp: "アプリとしてインストール済み",
+  updateAvailable: "新しいバージョンの準備ができました",
+  updateNow: "更新",
+  offlineReady: "オフラインで使えます",
+  enableNotifications: "通知を有効にする",
+  notificationsOn: "通知オン",
+  notificationsBlocked: "通知はブラウザ設定でブロックされています。",
+  later: "後で",
 };
