@@ -4,6 +4,7 @@ import App from './App';
 import { audio, isIntendedPlaying } from './store';
 import { initPwa, setUpdateReady } from './pwa';
 import './styles.css';
+import './white-edge.css';
 
 initPwa();
 
