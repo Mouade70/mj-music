@@ -43,7 +43,7 @@ export interface Track {
 export interface Album { id: string; name: string; artist: string; artistId?: string; cover: string; year?: string; songCount?: number; language?: string }
 export interface Artist { id: string; name: string; cover: string; role?: string }
 export interface ArtistPage { artist: Artist & { followers?: number; verified?: boolean; latest?: Album }; topSongs: Track[]; topAlbums: Album[]; singles: Album[]; similar: Artist[] }
-export interface AlbumPage { album: Album & { description?: string }; songs: Track[] }
+export interface AlbumPage { album: Album & { description?: string }; songs: Track[]; /** Official tracklist when no playable originals resolve (display only). */ tracklist?: { title: string; duration: number }[] }
 export type Quality = '96kbps' | '160kbps' | '320kbps';
 export const fmtTime = (s: number) => {
   if (!isFinite(s) || s < 0) s = 0;

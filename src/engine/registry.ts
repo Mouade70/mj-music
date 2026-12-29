@@ -275,21 +275,41 @@ export const isRegistryVerified = (t: {
 
 export { norm };
 
-export interface OfficialAlbum { title: string; date: string; cover: string; type: string; source: string }
+export interface OfficialAlbum { title: string; date: string; cover: string; type: string; source: string; trackCount?: number; collectionId?: number }
+/** One recording from the official most-listened list (Deezer /top rank
+ *  order, iTunes song-lookup popularity order as fallback). */
+export interface OfficialTopTrack { title: string; album?: string; cover?: string; date?: string }
+/** Order playable tracks by the official most-listened list; tracks not
+ *  on it keep their relative order after the ranked ones. Pure + tested. */
+export function orderByOfficialTop<T extends { title: string }>(tracks: T[], top: OfficialTopTrack[]): T[] {
+  const rank = new Map(top.map((t, i) => [coreTitle(t.title), i]));
+  return tracks.map((t, i) => ({ t, i, r: rank.get(coreTitle(t.title)) ?? Number.MAX_SAFE_INTEGER }))
+    .sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.t);
+}
 /** Official artist profile: image, real fan count, discography newest-first.
  *  Deezer (picture_xl, nb_fan, albums+release_date) + iTunes lookup albums. */
 export async function fetchOfficialArtist(name: string): Promise<{
-  record: ArtistRecord; image: string; fans?: number; albums: OfficialAlbum[];
+  record: ArtistRecord; image: string; fans?: number; albums: OfficialAlbum[]; topTracks: OfficialTopTrack[];
 }> {
   const record = await lookupArtist(name);
   const albums: OfficialAlbum[] = [];
+  const deezerTop: OfficialTopTrack[] = [];
+  const itunesTop: OfficialTopTrack[] = [];
   const jobs: Promise<void>[] = [];
   if (record.deezerId) jobs.push((async () => {
     const url = `https://api.deezer.com/artist/${record.deezerId}/albums?limit=50`;
     const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
     for (const a of json.data || []) if (a.title) albums.push({
       title: a.title, date: a.release_date || '', cover: a.cover_xl || a.cover_big || '',
-      type: a.record_type || 'album', source: 'deezer',
+      type: a.record_type || 'album', source: 'deezer', trackCount: a.nb_tracks || undefined,
+    });
+  })().catch(() => {}));
+  if (record.deezerId) jobs.push((async () => {
+    // Deezer /top is the real most-listened order (rank), not release order.
+    const url = `https://api.deezer.com/artist/${record.deezerId}/top?limit=50`;
+    const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
+    for (const t of json.data || []) if (t.title) deezerTop.push({
+      title: t.title, album: t.album?.title, cover: t.album?.cover_xl || t.album?.cover_big || '',
     });
   })().catch(() => {}));
   if (record.itunesId) jobs.push((async () => {
@@ -297,7 +317,19 @@ export async function fetchOfficialArtist(name: string): Promise<{
     for (const r of json.results || []) if (r.collectionName) albums.push({
       title: r.collectionName, date: (r.releaseDate || '').slice(0, 10),
       cover: (r.artworkUrl100 || '').replace(/\/\d+x\d+bb\./, '/1000x1000bb.'),
-      type: (r.trackCount || 0) <= 3 ? 'single' : 'album', source: 'itunes',
+      type: /\s-\sEP$/i.test(r.collectionName) ? 'ep' : (r.trackCount || 0) <= 3 ? 'single' : 'album', source: 'itunes',
+      trackCount: r.trackCount || undefined, collectionId: r.collectionId || undefined,
+    });
+  })().catch(() => {}));
+  if (record.itunesId) jobs.push((async () => {
+    // iTunes song lookup returns the artist's songs in popularity order
+    // (Adele: Skyfall, Easy On Me, Rolling in the Deep, Hello, …) — the
+    // most-listened fallback when Deezer is unreachable.
+    const json = await fetchJson(`https://itunes.apple.com/lookup?id=${record.itunesId}&entity=song&limit=100`);
+    for (const r of json.results || []) if (r.trackName) itunesTop.push({
+      title: r.trackName, album: r.collectionName,
+      cover: (r.artworkUrl100 || '').replace(/\/\d+x\d+bb\./, '/1000x1000bb.'),
+      date: (r.releaseDate || '').slice(0, 10),
     });
   })().catch(() => {}));
   await Promise.all(jobs);
@@ -305,8 +337,22 @@ export async function fetchOfficialArtist(name: string): Promise<{
   const deduped = albums
     .sort((a, b) => b.date.localeCompare(a.date))
     .filter((a) => { const k = coreTitle(a.title); if (seen.has(k)) return false; seen.add(k); return true; });
-  return { record, image: record.image || '', fans: record.deezerFans, albums: deduped };
+  const topSeen = new Set<string>();
+  const topTracks = (deezerTop.length >= 5 ? deezerTop : itunesTop)
+    .filter((t) => { const k = coreTitle(t.title); if (!k || topSeen.has(k)) return false; topSeen.add(k); return true; });
+  return { record, image: record.image || '', fans: record.deezerFans, albums: deduped, topTracks };
 }
 /** Newest real album (not a minor single/EP) from official discography. */
 export const latestOfficialAlbum = (albums: OfficialAlbum[]) =>
   albums.find((a) => a.type === 'album') || albums[0];
+
+/** Official tracklist of one album (iTunes collection lookup), in album
+ *  order. Display only — playable streams are resolved separately and
+ *  never faked for tracks the catalogue does not carry. */
+export async function fetchOfficialAlbumTracklist(collectionId: number): Promise<{ title: string; duration: number }[]> {
+  const json = await fetchJson(`https://itunes.apple.com/lookup?id=${collectionId}&entity=song&limit=200`);
+  return (json.results || [])
+    .filter((r: any) => r.trackName)
+    .sort((a: any, b: any) => (a.discNumber || 1) - (b.discNumber || 1) || (a.trackNumber || 0) - (b.trackNumber || 0))
+    .map((r: any) => ({ title: r.trackName as string, duration: Math.round((r.trackTimeMillis || 0) / 1000) }));
+}

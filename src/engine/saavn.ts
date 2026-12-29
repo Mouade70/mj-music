@@ -5,7 +5,7 @@ import { decode } from '../types';
 import { LruCache } from './cache';
 import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
-import { fetchOfficialArtist, latestOfficialAlbum, filterToRegistry } from './registry';
+import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
 
 export const INSTANCES = [
@@ -152,41 +152,86 @@ export async function searchArtists(query: string, limit = 20): Promise<Artist[]
   const data = await api<any>(`/api/search/artists?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);
   return (data.results || []).map(mapArtist).filter((a: Artist) => a.name && !/publishing|default/i.test(a.name));
 }
+/** Resolve one official album/single to a playable Saavn album when the
+ *  catalogue carries it; otherwise keep the official entry with an
+ *  `official:` id so the card still opens (official tracklist page)
+ *  instead of being a dead button. Official artwork always wins. */
+async function resolveOfficialAlbum(off: OfficialAlbum, artistName: string, pool: Album[]): Promise<Album> {
+  const year = off.date ? off.date.slice(0, 4) : undefined;
+  const match = pool.find((a) => coreTitle(a.name) === coreTitle(off.title)
+    && (!a.artist || primaryArtist(a.artist) === primaryArtist(artistName)));
+  if (match) return { ...match, name: off.title, artist: artistName, cover: off.cover || match.cover, year: year || match.year, songCount: off.trackCount || match.songCount };
+  const found = await searchAlbums(`${off.title} ${artistName}`, 8).catch(() => [] as Album[]);
+  const hit = found.find((a) => coreTitle(a.name) === coreTitle(off.title)
+    && primaryArtist(a.artist) === primaryArtist(artistName));
+  if (hit) return { ...hit, name: off.title, artist: artistName, cover: off.cover || hit.cover, year: year || hit.year, songCount: off.trackCount || hit.songCount };
+  return {
+    id: `official:${encodeURIComponent(artistName)}:${encodeURIComponent(off.title)}`,
+    name: off.title, artist: artistName, cover: off.cover, year, songCount: off.trackCount,
+  };
+}
+
 export async function getArtist(id: string): Promise<ArtistPage> {
   const d = await api<any>(`/api/artists/${encodeURIComponent(id)}`);
   const base = mapArtist(d);
-  const topAlbums = (d.topAlbums || []).map(mapAlbum) as Album[];
-  const singles = (d.singles || []).map(mapAlbum) as Album[];
-  // Official source data (Deezer/iTunes registry): real artist image,
-  // real fan count, newest album by release date. Saavn's own cover is
-  // often empty/black, followerCount is Saavn-only (Gracie Abrams showed
-  // 4,350), and topAlbums[0] is popularity order, not newest (showed a
-  // minor 2020 release). All three now come from the official catalogue.
+  const saavnAlbums = (d.topAlbums || []).map(mapAlbum) as Album[];
+  const saavnSingles = (d.singles || []).map(mapAlbum) as Album[];
+  // Official source data (Deezer/iTunes registry): real artist image, real
+  // fan count, most-listened order and the FULL discography. Saavn alone
+  // buried/missed most of it — Adele showed only album "30", an unofficial
+  // remix in Top Songs, and unrelated 2025/26 "singles"; her real top
+  // songs (Hello, Someone Like You, …) and albums 19/21/25 never appeared.
   const official = await fetchOfficialArtist(base.name).catch(() => null);
+  const pool = [...saavnAlbums, ...saavnSingles];
   const latestOff = official ? latestOfficialAlbum(official.albums) : undefined;
-  let latest: Album | undefined;
-  if (latestOff) {
-    const match = [...topAlbums, ...singles].find(
-      (a) => coreTitle(a.name) === coreTitle(latestOff.title));
-    if (match) latest = { ...match, name: latestOff.title, cover: latestOff.cover || match.cover, year: latestOff.date.slice(0, 4) };
-    else {
-      const found = await searchAlbums(`${latestOff.title} ${base.name}`, 6).catch(() => [] as Album[]);
-      const hit = found.find((a) => coreTitle(a.name) === coreTitle(latestOff.title));
-      latest = hit
-        ? { ...hit, cover: latestOff.cover || hit.cover, year: latestOff.date.slice(0, 4) }
-        : { id: '', name: latestOff.title, artist: base.name, cover: latestOff.cover, year: latestOff.date.slice(0, 4) };
-    }
+  const latest = latestOff ? await resolveOfficialAlbum(latestOff, base.name, pool) : undefined;
+
+  // Discography: every official album, newest first, official artwork;
+  // singles/EPs in their own section. Saavn-only entries are kept only
+  // when no official discography exists (its singles list is junk-prone).
+  let topAlbums: Album[]; let singles: Album[];
+  if (official?.albums.length) {
+    const offAlbums = official.albums.filter((a) => a.type === 'album');
+    const offSingles = official.albums.filter((a) => a.type !== 'album');
+    [topAlbums, singles] = await Promise.all([
+      Promise.all(offAlbums.map((a) => resolveOfficialAlbum(a, base.name, pool))),
+      Promise.all(offSingles.slice(0, 12).map((a) => resolveOfficialAlbum(a, base.name, pool))),
+    ]);
+  } else {
+    topAlbums = [...saavnAlbums].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
+    singles = [...saavnSingles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
   }
-  const sortedAlbums = [...topAlbums].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-  const rawTop = dedupe((d.topSongs || []).map(mapSong).filter(Boolean) as Track[]);
-  const topSongs = (await filterToRegistry(rawTop, { query: base.name, explicitArtistQuery: true }))
+
+  // Top Songs = most-listened first. Pool = Saavn topSongs + an artist
+  // search (topSongs alone is ~10 rows, mostly the newest album), kept to
+  // exact-artist originals only (no unofficial remixes/covers borrowing
+  // the name), then ordered by the official most-listened list. Songs the
+  // playable catalogue does not carry as originals are not faked with
+  // covers — the ranked playable ones surface in official order.
+  const searched = await searchSongs(base.name, 40).catch(() => [] as Track[]);
+  const exactArtist = (t: Track) => primaryArtist(t.artist) === primaryArtist(base.name)
+    || (!!t.artistId && t.artistId === id);
+  const rawTop = dedupe([...(d.topSongs || []).map(mapSong).filter(Boolean) as Track[], ...searched]
+    .filter(exactArtist)
+    .filter((t) => !BAD.test(t.title) && !/\b(unofficial|remix|live|karaoke|tribute|cover)\b/i.test(t.title)));
+  // Same-name different artists pollute the search pool (Adele: "Eshq",
+  // "Tawak Belah"); when the official discography is known, only its real
+  // recordings may rank as this artist's top songs.
+  const knownTitles = new Set((official?.topTracks || []).map((t) => coreTitle(t.title)));
+  const knownAlbums = new Set((official?.albums || []).map((a) => coreTitle(a.title)));
+  const discographyPool = knownTitles.size
+    ? rawTop.filter((t) => knownTitles.has(coreTitle(t.title)) || (t.album && knownAlbums.has(coreTitle(t.album))))
+    : rawTop;
+  const filtered = await filterToRegistry(discographyPool.length ? discographyPool : rawTop, { query: base.name, explicitArtistQuery: true });
+  const ranked = orderByOfficialTop(filtered.length ? filtered : discographyPool, official?.topTracks || [])
+    .slice(0, 15)
     .map((t) => official?.record.verified
       ? { ...t, artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
       : t);
   const [artTop, artAlbums, artSingles, artSimilar, artLatest] = await Promise.all([
-    enrichArtwork(topSongs.length ? topSongs : rawTop),
-    enrichAlbumArtwork(sortedAlbums),
-    enrichAlbumArtwork([...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0))),
+    enrichArtwork(ranked),
+    enrichAlbumArtwork(topAlbums),
+    enrichAlbumArtwork(singles),
     enrichArtistArtwork((d.similarArtists || []).map(mapArtist)),
     latest ? enrichAlbumArtwork([latest]).then((x) => x[0]) : Promise.resolve(undefined),
   ]);
@@ -205,6 +250,7 @@ export async function getArtist(id: string): Promise<ArtistPage> {
   };
 }
 export async function getAlbum(id: string): Promise<AlbumPage> {
+  if (id.startsWith('official:')) return getOfficialAlbum(id);
   const d = await api<any>(`/api/albums?id=${encodeURIComponent(id)}`);
   const rawAlbum = { ...mapAlbum(d), description: d.description ? decode(d.description) : undefined };
   const [album, songs] = await Promise.all([
@@ -213,6 +259,46 @@ export async function getAlbum(id: string): Promise<AlbumPage> {
   ]);
   // Every song on the album shares the official album cover.
   return { album, songs: album.cover ? songs.map((t) => ({ ...t, cover: album.cover })) : songs };
+}
+/** Album page for an official discography entry the playable catalogue
+ *  does not carry as an album (e.g. Adele "25"): official artwork +
+ *  official tracklist, with every track that resolves to an exact-artist
+ *  original stream playable. Unresolvable tracks are omitted, never
+ *  replaced by covers. */
+async function getOfficialAlbum(id: string): Promise<AlbumPage> {
+  const [, artistEnc = '', titleEnc = ''] = id.split(':');
+  const artistName = decodeURIComponent(artistEnc);
+  const title = decodeURIComponent(titleEnc);
+  const official = await fetchOfficialArtist(artistName).catch(() => null);
+  const off = official?.albums.find((a) => coreTitle(a.title) === coreTitle(title));
+  const album: Album = {
+    id, name: off?.title || title, artist: artistName, cover: off?.cover || '',
+    year: off?.date ? off.date.slice(0, 4) : undefined, songCount: off?.trackCount,
+  };
+  // Official tracklist titles for this album from the most-listened list
+  // plus a catalogue search of the artist, exact-artist originals only.
+  const wanted = new Set((official?.topTracks || [])
+    .filter((t) => t.album && coreTitle(t.album) === coreTitle(title))
+    .map((t) => coreTitle(t.title)));
+  const searched = await searchSongs(`${title} ${artistName}`, 40).catch(() => [] as Track[]);
+  const byArtist = await searchSongs(artistName, 40).catch(() => [] as Track[]);
+  const songs = dedupe([...searched, ...byArtist].filter((t) =>
+    primaryArtist(t.artist) === primaryArtist(artistName)
+    && !BAD.test(t.title) && !/\b(unofficial|remix|live|karaoke|tribute|cover)\b/i.test(t.title)
+    && ((t.album && coreTitle(t.album) === coreTitle(title)) || wanted.has(coreTitle(t.title)))));
+  const ordered = orderByOfficialTop(songs, official?.topTracks || []);
+  const [artAlbum, artSongs] = await Promise.all([
+    enrichAlbumArtwork([album]).then((x) => x[0]),
+    enrichArtwork(ordered),
+  ]);
+  const tracklist = !artSongs.length && off?.collectionId
+    ? await fetchOfficialAlbumTracklist(off.collectionId).catch(() => [])
+    : undefined;
+  return {
+    album: artAlbum,
+    songs: artAlbum.cover ? artSongs.map((t) => ({ ...t, cover: artAlbum.cover })) : artSongs,
+    tracklist: tracklist?.length ? tracklist : undefined,
+  };
 }
 export async function suggestions(track: Track, limit = 20): Promise<Track[]> {
   if (track.source !== 'saavn') return [];

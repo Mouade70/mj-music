@@ -592,6 +592,18 @@ function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
       <span className="card-title">{a.name}</span><span className="card-sub">{a.artist}</span>
     </button>))}</div>;
 }
+/** Artist discography: a clear grid (not a buried horizontal shelf) with
+    official artwork, year and track count; every card opens its album. */
+function DiscographyGrid({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
+  return <div className="discography-grid">{albums.map((a) => (
+    <button key={a.id + a.name} className="discography-card"
+      onPointerEnter={() => a.id && swrWarm(`album:${a.id}`, 600_000, () => getAlbum(a.id))}
+      onClick={() => ctx.go({ name: 'album', id: a.id })}>
+      <Cover src={a.cover} alt={a.name} className="discography-art" />
+      <span className="card-title">{a.name}</span>
+      <span className="card-sub">{[a.year, a.songCount ? `${a.songCount} ${ctx.t.tracks}` : ''].filter(Boolean).join(' · ') || a.artist}</span>
+    </button>))}</div>;
+}
 function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
   if (!artists.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{artists.map((a) => (
@@ -1150,6 +1162,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const data = useLive(() => getArtist(ctx.id), [ctx.id], { key: `artist:${ctx.id}`, freshMs: 600_000 });
   const play = usePlayer((s) => s.playTracks);
+  const [showAllTop, setShowAllTop] = useState(false);
   const [starred, setStarred] = useState(() => {
     try { return (JSON.parse(localStorage.getItem('mj-fav-artists') || '[]') as string[]).includes(ctx.id); }
     catch { return false; }
@@ -1200,9 +1213,11 @@ function ArtistView(ctx: Ctx & { id: string }) {
       </span>
       <span className="artist-latest-plus" aria-hidden="true"><Icon name="plus" size={20} /></span>
     </button>}
-    <Section title={t.topSongs} t={t}><Rows tracks={topSongs.slice(0, 10)} ctx={ctx} numbered /></Section>
-    {topAlbums.length > 0 && <Section title={t.discography} t={t}><AlbumShelf albums={topAlbums} ctx={ctx} /></Section>}
-    {singles.length > 0 && <Section title={t.singles} t={t}><AlbumShelf albums={singles} ctx={ctx} /></Section>}
+    {topSongs.length > 0 && <Section title={t.topSongs} t={t}
+      onSeeAll={topSongs.length > 10 && !showAllTop ? () => setShowAllTop(true) : undefined}>
+      <Rows tracks={showAllTop ? topSongs : topSongs.slice(0, 10)} ctx={ctx} numbered /></Section>}
+    {topAlbums.length > 0 && <Section title={t.discography} t={t}><DiscographyGrid albums={topAlbums} ctx={ctx} /></Section>}
+    {singles.length > 0 && <Section title={t.singles} t={t}><DiscographyGrid albums={singles} ctx={ctx} /></Section>}
     {similar.length > 0 && <Section title={t.similar} t={t}><ArtistShelf artists={similar} ctx={ctx} /></Section>}
   </div>;
 }
@@ -1211,7 +1226,7 @@ function AlbumView(ctx: Ctx & { id: string }) {
   const data = useLive(() => getAlbum(ctx.id), [ctx.id], { key: `album:${ctx.id}`, freshMs: 600_000 });
   const play = usePlayer((s) => s.playTracks);
   if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
-  const { album, songs } = data.data;
+  const { album, songs, tracklist } = data.data;
   return <div className="page">
     <div className="detail-head">
       <Cover src={album.cover} alt={album.name} className="detail-art" />
@@ -1223,7 +1238,18 @@ function AlbumView(ctx: Ctx & { id: string }) {
           <button className="btn" onClick={() => play(songs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
         </div></div>
     </div>
-    <Rows tracks={songs} ctx={ctx} numbered />
+    {songs.length > 0
+      ? <Rows tracks={songs} ctx={ctx} numbered />
+      : tracklist?.length
+        ? <div className="rows">{tracklist.map((tr, i) => (
+          <div key={tr.title + i} className="row row-unavailable">
+            <span className="row-num">{i + 1}</span>
+            <Cover src={album.cover} alt="" className="row-art" />
+            <span className="row-main"><span className="row-title">{tr.title}</span>
+              <span className="row-sub">{album.artist} · {t.error}</span></span>
+            <span className="row-end">{fmtTime(tr.duration)}</span>
+          </div>))}</div>
+        : <div className="empty-state"><strong>{t.noResults}</strong><span>{t.noResultsHint}</span></div>}
   </div>;
 }
 function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@creativoma/liquid-glass": "^1.6.0",
+    "@wasm-audio-decoders/flac": "^0.2.12",
     "dexie": "^4.4.7",
     "lottie-web": "^5.13.0",
     "react": "^19.3.1",
@@ -29,6 +30,6 @@
     "vite": "^8.4.5",
     "vite-plugin-pwa": "^2.0.0"
   },
-  "description": "MJ Music \u2014 full songs only. JioSaavn engine with Audius fallback, synced lyrics, radio, local-first library.",
+  "description": "MJ Music — full songs only. JioSaavn engine with Audius fallback, synced lyrics, radio, local-first library.",
   "license": "GPL-3.0-only"
 }

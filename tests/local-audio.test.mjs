@@ -165,8 +165,11 @@ test('local playback: materialised blob, fresh URL retry, no silent failure', ()
   // bytes copied into an IDB-owned Blob, not the picker's File object
   assert.match(local, /new Blob\(\[await file\.arrayBuffer\(\)\], \{ type: mime \}\)/);
   assert.doesNotMatch(local, /blob: file,/);
-  // unsupported formats rejected at import instead of listing unplayable
-  assert.match(local, /probed < 0\) throw new Error\('unsupported'\)/);
+  // unsupported formats rejected at import instead of listing unplayable,
+  // except FLAC: phones without native FLAC (Galaxy S10e) transcode via
+  // WASM on play, so import accepts it with STREAMINFO duration
+  assert.match(local, /if \(!isFlacFile\(file\.name, mime\)\) throw new Error\('unsupported'\)/);
+  assert.match(local, /transcodeFlacToWav/);
   // old rows re-wrapped with canonical MIME + readability verified
   assert.match(local, /new Blob\(\[row\.blob\], \{ type: mime \}\)/);
   assert.match(local, /blob\.slice\(0, 1\)\.arrayBuffer\(\)/);
@@ -176,7 +179,7 @@ test('local playback: materialised blob, fresh URL retry, no silent failure', ()
   assert.match(store, /track\.source === 'local'\s*\n?\s*\? await localObjectUrlFor/);
   // play() failure retries with fresh blob URL + crossOrigin dropped
   assert.match(store, /async function playWithRetry/);
-  assert.match(store, /localObjectUrlFor\(track\.id, true\)/);
+  assert.match(store, /localObjectUrlFor\(track\.id, true, audio\.error\?\.code === 4\)/); // FLAC transcode on src-not-supported
   assert.match(store, /audio\.removeAttribute\('crossorigin'\)/);
   // failure surfaces an error instead of stopping silently
   assert.match(store, /error: 'unavailable' \}\);\s*\n\s*setMediaPlaybackState\('none'\);\s*\n\s*\}\s*\n\s*\}\s*\n\s*\/\/ Radio/);

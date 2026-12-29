@@ -84,8 +84,11 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
     await resumeEq();
     if (url.startsWith('blob:')) {
       audio.removeAttribute('crossorigin');
+      // MEDIA_ERR_SRC_NOT_SUPPORTED (4) on a local file = the phone
+      // cannot decode the format (FLAC on Galaxy S10e): force the
+      // WASM transcode instead of retrying the same bytes.
       const fresh = track.source === 'local'
-        ? await localObjectUrlFor(track.id, true).catch(() => null) : null;
+        ? await localObjectUrlFor(track.id, true, audio.error?.code === 4).catch(() => null) : null;
       audio.src = fresh || url;
       committedSrc = audio.src;
       audio.load();

@@ -1,0 +1,115 @@
+// FLAC playback fallback for phones whose media element cannot decode
+// FLAC (reported: Samsung Galaxy S10e — the file imported but never
+// played, and the import probe rejected it outright). The file is
+// decoded on-device with a WASM libFLAC build
+// (@wasm-audio-decoders/flac, MIT, lazy-loaded so it costs nothing
+// until a FLAC actually needs it) and transcoded to 16-bit WAV, which
+// every phone plays. The transcoded blob is cached in IndexedDB next
+// to the original (see local.ts), so only the first play pays.
+
+export function isFlacFile(name = '', mime = ''): boolean {
+  return /\.flac$/i.test(name) || /audio\/(x-)?flac/i.test(mime);
+}
+
+/** Does this browser's media element decode FLAC natively? */
+export function nativeFlacSupported(): boolean {
+  try {
+    if (typeof Audio === 'undefined') return false;
+    const el = new Audio();
+    return !!(el.canPlayType('audio/flac') || el.canPlayType('audio/ogg; codecs=flac'));
+  } catch { return false; }
+}
+
+export interface FlacStreamInfo { sampleRate: number; channels: number; bitsPerSample: number; totalSamples: number; duration: number }
+
+/** Parse the STREAMINFO block (first metadata block) — gives duration
+ *  without decoding, for import on phones that cannot probe FLAC. */
+export function parseFlacStreamInfo(b: Uint8Array): FlacStreamInfo | null {
+  if (b.length < 42 || String.fromCharCode(...b.subarray(0, 4)) !== 'fLaC') return null;
+  if ((b[4] & 0x7f) !== 0) return null; // STREAMINFO must be first
+  const o = 8; // block body
+  const sampleRate = (b[o + 10] << 12) | (b[o + 11] << 4) | (b[o + 12] >> 4);
+  const channels = ((b[o + 12] >> 1) & 0x7) + 1;
+  const bitsPerSample = (((b[o + 12] & 1) << 4) | (b[o + 13] >> 4)) + 1;
+  const totalSamples = ((b[o + 13] & 0xf) * 2 ** 32)
+    + ((b[o + 14] << 24) | (b[o + 15] << 16) | (b[o + 16] << 8) | b[o + 17]);
+  if (!sampleRate) return null;
+  return {
+    sampleRate, channels, bitsPerSample, totalSamples,
+    duration: totalSamples ? Math.round(totalSamples / sampleRate) : 0,
+  };
+}
+
+/** Interleave Float32 channels to 16-bit PCM, decimating hi-res rates
+ *  (96/192k -> 48k, 88.2k -> 44.1k) so a phone is not handed a
+ *  100MB+ WAV. `phase` carries decimation alignment across chunks. */
+export function pcm16Chunk(
+  channelData: Float32Array[], step: number, phase: number,
+): { pcm: Int16Array; phase: number } {
+  const channels = Math.min(2, channelData.length);
+  const frames = channelData[0]?.length || 0;
+  const outFrames = Math.max(0, Math.ceil((frames - phase) / step));
+  const pcm = new Int16Array(outFrames * channels);
+  let w = 0;
+  for (let i = phase; i < frames; i += step) {
+    for (let c = 0; c < channels; c++) {
+      const v = Math.max(-1, Math.min(1, channelData[c][i] || 0));
+      pcm[w++] = Math.round(v * 32767);
+    }
+  }
+  const nextPhase = frames > phase ? (step - ((frames - phase) % step)) % step : phase - frames;
+  return { pcm, phase: nextPhase };
+}
+
+export function decimationStep(sampleRate: number): number {
+  if (sampleRate > 48000 && sampleRate % 48000 === 0) return sampleRate / 48000;
+  if (sampleRate === 88200) return 2;
+  return 1;
+}
+
+/** Wrap 16-bit PCM parts in a WAV container. Pure + tested. */
+export function wavBlob(parts: Int16Array[], sampleRate: number, channels: number): Blob {
+  const dataBytes = parts.reduce((n, p) => n + p.byteLength, 0);
+  const header = new ArrayBuffer(44);
+  const v = new DataView(header);
+  const ascii = (o: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  ascii(0, 'RIFF'); v.setUint32(4, 36 + dataBytes, true); ascii(8, 'WAVE');
+  ascii(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, channels, true); v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * channels * 2, true); v.setUint16(32, channels * 2, true);
+  v.setUint16(34, 16, true); ascii(36, 'data'); v.setUint32(40, dataBytes, true);
+  return new Blob([header, ...parts.map((p) => p.buffer as ArrayBuffer)], { type: 'audio/wav' });
+}
+
+/** Decode a FLAC blob to a playable WAV blob, streaming the input in
+ *  chunks so peak memory stays bounded on a phone. */
+export async function transcodeFlacToWav(blob: Blob): Promise<Blob> {
+  const { FLACDecoder } = await import('@wasm-audio-decoders/flac');
+  const decoder = new FLACDecoder();
+  try {
+    await decoder.ready;
+    const parts: Int16Array[] = [];
+    let sampleRate = 0; let channels = 0; let step = 1; let phase = 0; let frames = 0;
+    const consume = (decoded: { channelData: Float32Array[]; sampleRate: number }) => {
+      if (!decoded.channelData.length || !decoded.channelData[0]?.length) return;
+      if (!sampleRate) {
+        sampleRate = decoded.sampleRate;
+        channels = Math.min(2, decoded.channelData.length);
+        step = decimationStep(sampleRate);
+      }
+      const out = pcm16Chunk(decoded.channelData, step, phase);
+      phase = out.phase;
+      if (out.pcm.length) { parts.push(out.pcm); frames += out.pcm.length / channels; }
+    };
+    const CHUNK = 2 * 1024 * 1024;
+    for (let o = 0; o < blob.size; o += CHUNK) {
+      const bytes = new Uint8Array(await blob.slice(o, o + CHUNK).arrayBuffer());
+      consume(await decoder.decode(bytes));
+    }
+    consume(await decoder.flush());
+    if (!sampleRate || !frames) throw new Error('flac-decode-empty');
+    return wavBlob(parts, Math.round(sampleRate / step), channels);
+  } finally {
+    try { decoder.free(); } catch { /* already freed */ }
+  }
+}

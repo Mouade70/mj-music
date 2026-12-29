@@ -7,6 +7,7 @@
 // the blob never leaves the device and library sync strips the
 // embedded cover (see supabase.ts).
 import { db, type LocalFileRow } from '../db';
+import { isFlacFile, nativeFlacSupported, parseFlacStreamInfo, transcodeFlacToWav } from './flac';
 import type { Track } from '../types';
 
 export const AUDIO_EXTS = ['mp3', 'm4a', 'aac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'flac', 'webm', 'mp4'];
@@ -379,8 +380,15 @@ export async function importAudioFiles(
       // owned by IndexedDB and stays readable offline.
       const blob = new Blob([await file.arrayBuffer()], { type: mime });
       const [meta, probed] = await Promise.all([extractMeta(file), probeDuration(blob)]);
-      if (probed < 0) throw new Error('unsupported'); // media element refused it
-      const duration = Math.max(0, probed);
+      // FLAC on a phone without native FLAC (Galaxy S10e): the probe
+      // refuses it, but playback transcodes via WASM — never reject.
+      // Duration comes from the STREAMINFO block instead.
+      let duration = Math.max(0, probed);
+      if (probed < 0) {
+        if (!isFlacFile(file.name, mime)) throw new Error('unsupported');
+        const head = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+        duration = parseFlacStreamInfo(head)?.duration || 0;
+      }
       const fromName = filenameMeta(file.name);
       const id = localTrackId(file.name, file.size, file.lastModified);
       const existing = await db.localFiles.get(id).catch(() => undefined);
@@ -425,13 +433,31 @@ export async function localFilesSize(): Promise<number> {
 }
 
 const localUrls = new Map<string, string>();
-export async function localObjectUrlFor(trackId: string, fresh = false): Promise<string | null> {
+export async function localObjectUrlFor(trackId: string, fresh = false, forceTranscode = false): Promise<string | null> {
   if (!trackId.startsWith('local:')) return null;
   if (fresh) revokeLocalUrl(trackId);
   const cached = localUrls.get(trackId);
   if (cached) return cached;
   const row = await db.localFiles.get(trackId).catch(() => undefined);
   if (!row?.blob?.size) return null;
+  // FLAC the phone cannot decode natively: hand the player the cached
+  // WAV transcode, creating it (WASM decode) on first play.
+  if (isFlacFile(row.fileName || row.track?.fileName || '', row.mime) && (forceTranscode || !nativeFlacSupported())) {
+    let playBlob = row.playBlob?.size ? row.playBlob : undefined;
+    if (!playBlob) {
+      playBlob = await transcodeFlacToWav(row.blob).catch(() => undefined);
+      if (playBlob) {
+        const freshRow = await db.localFiles.get(trackId).catch(() => undefined);
+        if (freshRow) await db.localFiles.put({ ...freshRow, playBlob }).catch(() => {});
+      }
+    }
+    if (playBlob) {
+      const url = URL.createObjectURL(playBlob);
+      localUrls.set(trackId, url);
+      return url;
+    }
+    // Transcode failed: fall through and let the media element try.
+  }
   // Rows imported before the materialise fix may carry '' /
   // octet-stream types: re-wrap with the canonical MIME so the
   // phone's media element accepts them without a re-import.

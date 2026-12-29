@@ -2786,3 +2786,20 @@ html,body{background:var(--bg)}
 .icon-btn.accent{color:var(--accent);background:var(--accent-fill-soft,rgba(250,45,72,.12))}
 .local-import-box{margin-top:22px}
 .local-import-box .play-row{margin-top:10px}
+
+/* Artist discography grid (2026-12-29): albums clearly visible as a grid
+   with official artwork/year/track count, Apple Music style, instead of
+   a buried horizontal shelf. */
+.discography-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 14px;padding:4px 2px 8px}
+@media (min-width:640px){.discography-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (min-width:1024px){.discography-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.discography-card{display:flex;flex-direction:column;gap:3px;text-align:start;background:none;border:0;padding:0;cursor:pointer;color:inherit;min-width:0}
+.discography-card:active{transform:scale(.98)}
+.discography-art{width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;display:block;
+  box-shadow:0 14px 34px rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.14)}
+.discography-card .card-title{margin-top:7px;font-size:15px;font-weight:650;line-height:20px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.discography-card .card-sub{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.artist-page .discography-card .card-title{color:#fff}
+.artist-page .discography-card .card-sub{color:rgba(255,255,255,.66)}
+.row-unavailable{opacity:.55}

@@ -18,6 +18,9 @@ export interface TasteEvent { id?: number; kind: 'play'|'like'|'skip'|'search'|'
 export interface LocalFileRow {
   id: string; // track id (local:…)
   track: Track; blob: Blob; size: number; fileName: string; mime: string; at: number;
+  /** Transcoded playable copy (FLAC -> WAV) for phones whose media
+      element cannot decode the original format. Cached on first play. */
+  playBlob?: Blob;
 }
 
 class MJDB extends Dexie {
