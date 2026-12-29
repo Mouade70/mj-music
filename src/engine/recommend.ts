@@ -22,6 +22,7 @@ import {
 import { relatedArtists, lastfmSimilarTracks } from './related';
 import { keepOriginals } from './originals';
 import { filterToRegistry } from './registry';
+import { enrichArtwork } from './artwork';
 
 export type { TasteEvent };
 
@@ -291,6 +292,7 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
       tracks.forEach((t) => used.add(t.id));
       if (tracks.length) sections.push({ title: c.title, tracks });
     });
+    for (const s of sections) s.tracks = await enrichArtwork(s.tracks);
     return sections;
   }
 
@@ -398,5 +400,6 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
     if (section.title === 'Daily Mix') continue; // contains user favorites by design
     section.tracks = await filterToRegistry(section.tracks);
   }
+  for (const s of sections) s.tracks = await enrichArtwork(s.tracks);
   return sections.filter((s) => s.tracks.length);
 }

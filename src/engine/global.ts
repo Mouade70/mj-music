@@ -47,7 +47,7 @@ async function fetchJson(url: string, ms = 10000): Promise<any> {
   }
 }
 
-const upscale = (url: string) => url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/600x600bb.$1');
+const upscale = (url: string) => url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/1000x1000bb.$1');
 
 /** iTunes RSS Top Songs for a storefront, e.g. 'us', 'fr', 'gb', 'eg', 'in'. */
 export async function fetchItunesTopSongs(country = 'us', limit = 25): Promise<ChartEntry[]> {
@@ -182,7 +182,7 @@ export async function matchChartEntries(entries: ChartEntry[], limit = entries.l
         const gotArtist = new Set(fold(best?.artist || ''));
         const artistOk = !wantArtist.length || wantArtist.some((w) => gotArtist.has(w));
         if (best && bestScore >= 7 && artistOk) {
-          matched[i] = { ...best, cover: e.artwork && !best.cover ? e.artwork : best.cover, verified: true, official: true, artistVerified: true };
+          matched[i] = { ...best, cover: e.artwork || best.cover, verified: true, official: true, artistVerified: true };
         }
       } catch { /* one row failing must not sink the chart */ }
     }

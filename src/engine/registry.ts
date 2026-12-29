@@ -290,7 +290,7 @@ export async function fetchOfficialArtist(name: string): Promise<{
     const json = await fetchJson(`https://itunes.apple.com/lookup?id=${record.itunesId}&entity=album&limit=100`);
     for (const r of json.results || []) if (r.collectionName) albums.push({
       title: r.collectionName, date: (r.releaseDate || '').slice(0, 10),
-      cover: (r.artworkUrl100 || '').replace(/\/\d+x\d+bb\./, '/600x600bb.'),
+      cover: (r.artworkUrl100 || '').replace(/\/\d+x\d+bb\./, '/1000x1000bb.'),
       type: (r.trackCount || 0) <= 3 ? 'single' : 'album', source: 'itunes',
     });
   })().catch(() => {}));

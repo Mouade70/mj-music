@@ -6,6 +6,7 @@ import { LruCache } from './cache';
 import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
 import { fetchOfficialArtist, latestOfficialAlbum, filterToRegistry } from './registry';
+import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
 
 export const INSTANCES = [
   'https://saavn.vercel.app',
@@ -64,7 +65,7 @@ export function mapSong(r: any): Track | null {
     artistId: primary[0]?.id ? String(primary[0].id) : undefined,
     album: r.album?.name ? decode(r.album.name) : undefined,
     albumId: r.album?.id ? String(r.album.id) : undefined,
-    cover: img(r.image), duration: Number(r.duration) || 0,
+    cover: stripYouTubeThumb(img(r.image)), duration: Number(r.duration) || 0,
     year: r.year ? String(r.year) : undefined, language: r.language,
     explicit: saavnExplicitState(r.explicitContent), playCount: r.playCount || undefined, streams,
   };
@@ -73,11 +74,11 @@ export const mapAlbum = (r: any): Album => ({
   id: String(r.id), name: decode(r.name || r.title || ''),
   artist: (r.artists?.primary || []).map((a: any) => decode(a.name)).join(', '),
   artistId: r.artists?.primary?.[0]?.id ? String(r.artists.primary[0].id) : undefined,
-  cover: img(r.image), year: r.year ? String(r.year) : undefined,
+  cover: stripYouTubeThumb(img(r.image)), year: r.year ? String(r.year) : undefined,
   songCount: r.songCount, language: r.language,
 });
 export const mapArtist = (r: any): Artist => ({
-  id: String(r.id), name: decode(r.name || r.title || ''), cover: img(r.image), role: r.role,
+  id: String(r.id), name: decode(r.name || r.title || ''), cover: stripYouTubeThumb(img(r.image)), role: r.role,
 });
 
 /**
@@ -164,7 +165,7 @@ export async function getArtist(id: string): Promise<ArtistPage> {
       const found = await searchAlbums(`${latestOff.title} ${base.name}`, 6).catch(() => [] as Album[]);
       const hit = found.find((a) => coreTitle(a.name) === coreTitle(latestOff.title));
       latest = hit
-        ? { ...hit, cover: hit.cover || latestOff.cover, year: latestOff.date.slice(0, 4) }
+        ? { ...hit, cover: latestOff.cover || hit.cover, year: latestOff.date.slice(0, 4) }
         : { id: '', name: latestOff.title, artist: base.name, cover: latestOff.cover, year: latestOff.date.slice(0, 4) };
     }
   }
@@ -174,33 +175,43 @@ export async function getArtist(id: string): Promise<ArtistPage> {
     .map((t) => official?.record.verified
       ? { ...t, artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
       : t);
+  const [artTop, artAlbums, artSingles, artSimilar, artLatest] = await Promise.all([
+    enrichArtwork(topSongs.length ? topSongs : rawTop),
+    enrichAlbumArtwork(sortedAlbums),
+    enrichAlbumArtwork([...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0))),
+    enrichArtistArtwork((d.similarArtists || []).map(mapArtist)),
+    latest ? enrichAlbumArtwork([latest]).then((x) => x[0]) : Promise.resolve(undefined),
+  ]);
   return {
     artist: {
       ...base,
       cover: official?.image || base.cover,
       followers: official?.fans || d.followerCount,
       verified: !!official?.record.verified,
-      latest,
+      latest: artLatest,
     },
-    topSongs: topSongs.length ? topSongs : rawTop,
-    topAlbums: sortedAlbums,
-    singles: [...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)),
-    similar: (d.similarArtists || []).map(mapArtist),
+    topSongs: artTop,
+    topAlbums: artAlbums,
+    singles: artSingles,
+    similar: artSimilar,
   };
 }
 export async function getAlbum(id: string): Promise<AlbumPage> {
   const d = await api<any>(`/api/albums?id=${encodeURIComponent(id)}`);
-  return {
-    album: { ...mapAlbum(d), description: d.description ? decode(d.description) : undefined },
-    songs: (d.songs || []).map(mapSong).filter(Boolean) as Track[],
-  };
+  const rawAlbum = { ...mapAlbum(d), description: d.description ? decode(d.description) : undefined };
+  const [album, songs] = await Promise.all([
+    enrichAlbumArtwork([rawAlbum]).then((x) => x[0]),
+    enrichArtwork((d.songs || []).map(mapSong).filter(Boolean) as Track[]),
+  ]);
+  // Every song on the album shares the official album cover.
+  return { album, songs: album.cover ? songs.map((t) => ({ ...t, cover: album.cover })) : songs };
 }
 export async function suggestions(track: Track, limit = 20): Promise<Track[]> {
   if (track.source !== 'saavn') return [];
   const d = await api<any>(`/api/songs/${encodeURIComponent(track.sourceId)}/suggestions?limit=${limit}`);
   const list = Array.isArray(d) ? d : d.results || [];
-  return dedupe(list.map(mapSong).filter(Boolean) as Track[])
-    .filter((t) => t.id !== track.id && !BAD.test(t.title));
+  return enrichArtwork(dedupe(list.map(mapSong).filter(Boolean) as Track[])
+    .filter((t) => t.id !== track.id && !BAD.test(t.title)));
 }
 export async function resolveSong(id: string): Promise<Track | null> {
   const d = await api<any>(`/api/songs/${encodeURIComponent(id)}`);
@@ -217,10 +228,10 @@ export interface PlaylistHit { id: string; name: string; cover: string; songCoun
 export async function searchPlaylists(query: string, limit = 12): Promise<PlaylistHit[]> {
   const data = await api<any>(`/api/search/playlists?query=${encodeURIComponent(query)}&page=0&limit=${limit}`);
   return (data.results || []).filter((r: any) => r.id && r.name).map((r: any): PlaylistHit => ({
-    id: String(r.id), name: decode(r.name), cover: img(r.image), songCount: r.songCount, language: r.language,
+    id: String(r.id), name: decode(r.name), cover: stripYouTubeThumb(img(r.image)), songCount: r.songCount, language: r.language,
   }));
 }
 export async function getPlaylistTracks(id: string): Promise<Track[]> {
   const d = await api<any>(`/api/playlists?id=${encodeURIComponent(id)}&limit=50`);
-  return dedupe((d.songs || []).map(mapSong).filter(Boolean) as Track[]);
+  return enrichArtwork(dedupe((d.songs || []).map(mapSong).filter(Boolean) as Track[]));
 }

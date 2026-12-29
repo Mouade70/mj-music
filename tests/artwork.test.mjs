@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import './ts-loader.mjs';
+const art = await import('../src/engine/artwork.ts');
+const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+
+test('artwork: YouTube thumbs stripped, Apple upscaled to 1000', () => {
+  assert.equal(art.stripYouTubeThumb('https://i.ytimg.com/vi/x/hqdefault.jpg'), '');
+  assert.equal(art.isYouTubeThumb('https://img.youtube.com/vi/x/0.jpg'), true);
+  assert.match(art.upscaleAppleArt('https://is1-ssl.mzstatic.com/a/100x100bb.jpg'), /1000x1000bb/);
+});
+
+test('artwork: match needs artist + title/album, no stealing', () => {
+  const want = { title: 'Lover', artist: 'Taylor Swift', album: 'Lover', duration: 221 };
+  const row = (title, artist, album) => ({ title, artist, album, art: 'https://is1-ssl.mzstatic.com/x/1000x1000bb.jpg', duration: 221 });
+  assert.ok(art.artworkMatchScore(want, row('Lover', 'Taylor Swift', 'Lover')) >= 84);
+  assert.equal(art.artworkMatchScore(want, row('Lover', 'Someone Else', 'Lover')), -1);
+  assert.equal(art.artworkMatchScore(want, row('Other Song', 'Taylor Swift', 'Lover')), -1);
+  // Transliteration variant with exact artist + album (Amr Diab).
+  assert.ok(art.artworkMatchScore(
+    { title: 'Tamally Maak', artist: 'Amr Diab', album: 'Tamally Maak' },
+    row('Tamly Maak', 'Amr Diab', 'Tamally Maak')) >= 84);
+});
+
+test('artwork: official iTunes first, Deezer fallback, applied everywhere', () => {
+  const a = read('src/engine/artwork.ts');
+  assert.match(a, /itunes\.apple\.com\/search/);
+  assert.match(a, /api\.deezer\.com\/search/);
+  assert.match(a, /picture_xl/);
+  for (const f of ['src/engine/search.ts', 'src/engine/global.ts', 'src/engine/saavn.ts',
+    'src/engine/recommend.ts', 'src/App.tsx', 'src/store.ts', 'src/components/Collab.tsx']) {
+    assert.match(read(f), /enrichArtwork/, f);
+  }
+  assert.match(read('src/engine/search.ts'), /officialRefCover/);
+  assert.doesNotMatch(read('src/engine/search.ts'), /cover: t\.cover \|\| ref\.cover/);
+  assert.doesNotMatch(read('src/engine/global.ts'), /e\.artwork && !best\.cover/);
+});

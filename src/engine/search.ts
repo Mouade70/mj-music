@@ -21,6 +21,7 @@ import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
 import { keepOriginals, nonOriginalReason } from './originals';
 import { filterToRegistry, verifyArtists, artistKey } from './registry';
+import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCover, stripYouTubeThumb } from './artwork';
 import type { EnrichedTrack } from './filters';
 import {
   coreTitle,
@@ -83,7 +84,7 @@ async function fetchJson(url: string, ms = 9000): Promise<any> {
   }
 }
 
-const upscale = (url: string) => url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/600x600bb.$1');
+const upscale = (url: string) => url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/1000x1000bb.$1');
 
 /** MM005: iTunes trackExplicitness — 'cleaned'/'notExplicit' are confirmed clean. */
 export function itunesExplicitState(value: unknown): ExplicitState {
@@ -216,7 +217,7 @@ export function verifyAgainstRefs(tracks: EnrichedTrack[], refs: RefTrack[]): En
           : normalizeExplicitState(t.explicit),
       year: t.year || ref.year,
       album: t.source === 'saavn' && t.album ? t.album : ref.album || t.album,
-      cover: t.cover || ref.cover,
+      cover: officialRefCover(t, refs) || stripYouTubeThumb(t.cover),
       refRank: Math.max(t.refRank || 0, ref.rank || 0) || undefined,
     };
   });
@@ -477,18 +478,26 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   });
   const regAlbums = albums.filter((a) => shelfOk(a.artist));
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, regArtists, tracks);
+  // Official artwork everywhere: iTunes 1000px, Deezer fallback, no YT thumbs.
+  const artTracks = await enrichArtwork(tracks);
+  const byId = new Map(artTracks.map((t) => [t.id, t]));
+  const artOfficial = official.map((t) => byId.get(t.id) || t);
+  const artMore = more.map((t) => byId.get(t.id) || t);
+  const [artAlbums, artArtists] = await Promise.all([
+    enrichAlbumArtwork(regAlbums), enrichArtistArtwork(regArtists),
+  ]);
 
   const status = (r: PromiseSettledResult<unknown[]>) =>
     r.status === 'rejected' ? ('failed' as const) : r.value.length ? ('ok' as const) : ('empty' as const);
   return {
     query: q,
-    tracks,
-    official,
-    more,
-    albums: regAlbums,
-    artists: regArtists,
-    playlists,
-    topResult: pickTopResult(q, tracks, regArtists),
+    tracks: artTracks,
+    official: artOfficial,
+    more: artMore,
+    albums: artAlbums,
+    artists: artArtists,
+    playlists: playlists.map((pl) => ({ ...pl, cover: stripYouTubeThumb(pl.cover) })),
+    topResult: pickTopResult(q, artTracks, artArtists),
     suggestions,
     correctedQuery,
     refs,

@@ -5,6 +5,7 @@ import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
 import { RequestGuard } from './engine/cache';
+import { enrichArtwork, stripYouTubeThumb } from './engine/artwork';
 
 export type Repeat = 'off' | 'all' | 'one';
 interface PlayerState {
@@ -141,8 +142,15 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   playTracks: (tracks, start = 0, shuffle = false) => {
     if (!tracks.length) return;
     radioGuard.invalidate(); // pending radio work belongs to the old queue
-    set({ queue: tracks, index: start, shuffle, radio: false });
+    const clean = tracks.map((t) => ({ ...t, cover: stripYouTubeThumb(t.cover) }));
+    set({ queue: clean, index: start, shuffle, radio: false });
     rebuildOrder(get); void loadAndPlay(get, set);
+    void enrichArtwork(clean).then((art) => {
+      if (get().queue !== clean) return;
+      set({ queue: art });
+      const cur = art[get().index];
+      if (cur) updateMediaSession(cur);
+    }).catch(() => {});
   },
   playTrack: (t, context) => {
     const list = context?.length ? context : [t];
@@ -232,7 +240,8 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   jumpTo: (i) => { set({ index: i }); rebuildOrder(get); void loadAndPlay(get, set); },
   startRadio: async (t) => {
     const radioReq = radioGuard.next();
-    set({ queue: [t], index: 0, radio: true, shuffle: false });
+    set({ queue: [{ ...t, cover: stripYouTubeThumb(t.cover) }], index: 0, radio: true, shuffle: false });
+    void enrichArtwork([t]).then((art) => { if (get().radio && art[0]) set({ queue: [art[0], ...get().queue.slice(1)] }); }).catch(() => {});
     rebuildOrder(get); void loadAndPlay(get, set);
     try {
       const more = await suggestions(t, 24);

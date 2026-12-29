@@ -7,7 +7,7 @@ import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
 import { fetchLyrics, lyricIndexAt, leadFor, type LyricLine } from './engine/lyrics';
 import { alignLyricsForTrack } from './engine/align';
-import { enrichArtwork } from './engine/artwork';
+import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import { detectAndParse, fetchPlaylistFromUrl, type ImportedList } from './engine/importer';
 import { exportCSV, exportJSON, exportM3U8, downloadText } from './engine/mirror';
@@ -365,7 +365,7 @@ function NotificationsView(ctx: Ctx) {
       out.push(...found.slice(0, 2));
     }
     const seen = new Set<string>();
-    return out.filter((tr) => !seen.has(tr.id) && seen.add(tr.id)).slice(0, 8);
+    return enrichArtwork(out.filter((tr) => !seen.has(tr.id) && seen.add(tr.id)).slice(0, 8));
   }, []);
   const play = usePlayer((s) => s.playTrack);
   const empty = !ctx.announcement && !(followed.data?.length) && sync.state !== 'error';
@@ -391,7 +391,8 @@ function NotificationsView(ctx: Ctx) {
       <strong>{t.noNotifications}</strong><p className="dim">{t.noNotificationsSub}</p></div>}
   </div>;
 }
-function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
+function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
+  const src = stripYouTubeThumb(rawSrc || '');
   const [bad, setBad] = useState(false);
   useEffect(() => setBad(false), [src]);
   return src && !bad
@@ -472,19 +473,19 @@ function ListenNow(ctx: Ctx) {
     return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
   }), [country]);
   const made = useLive(() => madeForYou(), []);
-  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track), []);
-  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist }))).catch(async () =>
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), []);
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))).catch(async () =>
     ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), []);
   const artists = useLive(async () => {
     const junk = /publishing|universal|\bobo\b|\binc\.?\b|records|entertainment/i;
     const fromChart = [...new Map((chart.data || []).map((tr) => [tr.artist.split(',')[0].trim().toLowerCase(), tr])).values()]
       .filter((tr) => !junk.test(tr.artist))
       .map((tr) => ({ id: tr.artistId || tr.artist, name: tr.artist.split(',')[0], cover: tr.cover }));
-    if (fromChart.length >= 4) return fromChart.slice(0, 12);
+    if (fromChart.length >= 4) return enrichArtistArtwork(fromChart.slice(0, 12));
     const found = await searchArtists(chart.data?.[0]?.artist || 'Imagine Dragons', 12).catch(async () =>
       ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist));
     const seen = new Set<string>();
-    return found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; });
+    return enrichArtistArtwork(found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; }));
   }, [chart.data]);
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
@@ -528,7 +529,7 @@ function Browse(ctx: Ctx) {
   const { t } = ctx;
   const [country, setCountry] = useState(ctx.profile?.country || 'global');
   const chart = useLive(() => countryChartTracks(country, 20), [country]);
-  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist }))), []);
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))), []);
   return <div className="page">
     <PageHeader ctx={ctx} title={newLabel(t)} />
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
@@ -549,9 +550,9 @@ function Browse(ctx: Ctx) {
 /* ---------- Radio ---------- */
 function RadioView(ctx: Ctx) {
   const { t } = ctx;
-  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track, []);
+  const recent = useLive(async () => { const tr = (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track; return tr ? (await enrichArtwork([tr]))[0] : tr; }, []);
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
-    name: `${g} ${t.radio}`, tracks: await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16))),
+    name: `${g} ${t.radio}`, tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
   }))), []);
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
@@ -594,7 +595,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     const hist = await db.history.orderBy('at').reverse().limit(30).toArray().catch(() => []);
     const boostArtists = [...new Set(hist.map((h) => h.track.artist))];
     const r=await searchAll(deb, { boostArtists });
-    return {...r, official: await enrichArtwork(r.official)};
+    return r;
   }, [deb, retryKey]);
   useEffect(() => { if (deb && res.data) setRecent(pushRecentSearch(deb)); }, [deb, res.data]);
   const playTop = usePlayer((s) => s.playTrack);
@@ -707,8 +708,14 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
 /* ---------- Library ---------- */
 function Library(ctx: Ctx) {
   const { t } = ctx;
-  const playlists = useLive(() => db.playlists.orderBy('createdAt').reverse().toArray(), []);
-  const recent = useLive(async () => (await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track), []);
+  const playlists = useLive(async () => {
+    const pls = await db.playlists.orderBy('createdAt').reverse().toArray();
+    const firsts = await enrichArtwork(pls.map((x) => x.tracks[0]).filter(Boolean) as Track[]);
+    const byId = new Map(firsts.map((t) => [t.id, t]));
+    return pls.map((x) => x.tracks[0] && byId.has(x.tracks[0].id)
+      ? { ...x, tracks: [byId.get(x.tracks[0].id)!, ...x.tracks.slice(1)] } : x);
+  }, []);
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), []);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const items = [
@@ -839,9 +846,9 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
 
 function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
   const { t } = ctx;
-  const data = useLive(async () => ctx.kind === 'favorites'
+  const data = useLive(async () => enrichArtwork(ctx.kind === 'favorites'
     ? (await db.favorites.orderBy('at').reverse().toArray()).map((r) => r.track)
-    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track), [ctx.kind]);
+    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track)), [ctx.kind]);
   const play = usePlayer((s) => s.playTracks);
   const tracks = data.data || [];
   const [tmm, setTmm] = useState<string | null>(null);
@@ -889,7 +896,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
   const [pl, setPl] = useState<Playlist | null>(null);
   const [tmm, setTmm] = useState<string | null>(null);
   const [tmmBusy, setTmmBusy] = useState(false);
-  useEffect(() => { void db.playlists.get(ctx.id).then((p) => setPl(p || null)); }, [ctx.id]);
+  useEffect(() => { void db.playlists.get(ctx.id).then(async (p) => setPl(p ? { ...p, tracks: await enrichArtwork(p.tracks) } : null)); }, [ctx.id]);
   const play = usePlayer((s) => s.playTracks);
   if (!pl) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const move = async (i: number, d: number) => {
@@ -1060,7 +1067,8 @@ function DownloadsView(ctx: Ctx) {
   const [total, setTotal] = useState(0);
   const load = useCallback(async () => {
     const list = await listDownloads().catch(() => []);
-    setRows(list.map((d: { track: Track; size: number }) => ({ track: d.track, size: d.size })));
+    const art = await enrichArtwork(list.map((d: { track: Track }) => d.track));
+    setRows(list.map((d: { track: Track; size: number }, i: number) => ({ track: art[i] || d.track, size: d.size })));
     setTotal(await downloadsSize().catch(() => 0));
   }, []);
   useEffect(() => { void load(); }, [load]);

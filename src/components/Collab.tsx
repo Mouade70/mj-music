@@ -3,6 +3,7 @@ import { Icon } from '../icons';
 import { db } from '../db';
 import { usePlayer } from '../store';
 import { fmtTime, type Track } from '../types';
+import { enrichArtwork, stripYouTubeThumb } from '../engine/artwork';
 import type { Lang } from '../i18n';
 import {
   addToSharedPlaylist, collabOnline, collabSignedIn, createSharedPlaylist,
@@ -74,7 +75,7 @@ export function CollabSection({ lang }: { lang: Lang }) {
   const refresh = useCallback(async () => {
     try {
       const r = await listSharedPlaylists();
-      setLists(r.playlists);
+      setLists(await Promise.all(r.playlists.map(async (pl) => ({ ...pl, tracks: await enrichArtwork(pl.tracks) }))));
     } catch (e) {
       setLists([]);
       setMsg(errText(e));
@@ -225,7 +226,7 @@ export function CollabSection({ lang }: { lang: Lang }) {
                           aria-label={`${t.play}: ${tr.title} — ${tr.artist}`}
                           onClick={() => playTracks(pl.tracks, i)}>
                           {tr.cover
-                            ? <img className="row-art" src={tr.cover} alt="" loading="lazy" />
+                            ? <img className="row-art" src={stripYouTubeThumb(tr.cover)} alt="" loading="lazy" />
                             : <span className="row-art cover-empty"><Icon name="disc" size={20} /></span>}
                           <span className="row-main">
                             <span className="row-title">{tr.title}</span>
