@@ -22,6 +22,7 @@ import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './ra
 import { keepOriginals, nonOriginalReason } from './originals';
 import { filterToRegistry, verifyArtists, artistKey } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCover, stripYouTubeThumb } from './artwork';
+import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
 import {
   coreTitle,
@@ -32,6 +33,7 @@ import {
   stringSimilarity,
   tokens,
   fuzzyCoverage,
+  tokenSimilarity,
   transliterateArabic,
 } from './text';
 
@@ -46,7 +48,14 @@ export interface RefTrack {
   explicit: ExplicitState;
   year?: string;
   rank?: number; // Deezer rank / iTunes position-derived
-  source: 'itunes' | 'deezer';
+  source: 'itunes' | 'deezer' | 'musicbrainz' | 'listenbrainz';
+}
+
+/** What the user most likely means, inferred from reference catalogues. */
+export interface SearchIntent {
+  kind: 'artist' | 'song' | 'artist-song' | 'generic';
+  artist?: string;
+  title?: string;
 }
 
 export interface SearchResult {
@@ -66,6 +75,7 @@ export interface SearchResult {
   correctedQuery?: string;
   /** Reference rows used for verification (debug/UI "verified" badges). */
   refs: RefTrack[];
+  intent: SearchIntent;
   /** Per-source outcome, so the UI can be honest about partial results. */
   sources: Record<'saavn' | 'audius' | 'itunes' | 'deezer', 'ok' | 'empty' | 'failed'>;
 }
@@ -172,6 +182,81 @@ export async function searchDeezerRefs(query: string, limit = 15): Promise<RefTr
     );
 }
 
+/** MusicBrainz recording search: open encyclopedia, strong on classical/
+ *  jazz/rare repertoire iTunes+Deezer miss. Rate-limited, fails soft. */
+export async function searchMusicBrainzRefs(query: string, limit = 10): Promise<RefTrack[]> {
+  const url = 'https://musicbrainz.org/ws/2/recording/?' + new URLSearchParams({
+    query: query.replace(/"/g, ''), fmt: 'json', limit: String(limit),
+  });
+  const json = await fetchJson(url, 4500);
+  return (json.recordings || [])
+    .filter((r: any) => r.title && r['artist-credit']?.[0]?.name && (r.score ?? 0) >= 70)
+    .map((r: any, i: number): RefTrack => ({
+      title: r.title,
+      artist: r['artist-credit'].map((c: any) => c.name).join(' '),
+      album: r.releases?.[0]?.title || undefined,
+      cover: '',
+      duration: r.length ? Math.round(r.length / 1000) : 0,
+      explicit: 'unknown',
+      rank: 500_000 - i * 10_000,
+      source: 'musicbrainz',
+    }));
+}
+
+/** Race a promise against a deadline; on timeout use the fallback so a
+ *  slow enrichment stage can never hold results hostage (the old search
+ *  took 10-27s because registry+artwork ran unbounded after sources). */
+export function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    p.catch(() => fallback),
+    new Promise<T>((res) => setTimeout(() => res(fallback), ms)),
+  ]);
+}
+
+/**
+ * Infer intent from reference rows: "adele hello" / "hello adele" both
+ * mean artist=Adele title=Hello (top refs agree); "adele" means artist;
+ * "believer" means song. Intent drives ranking boosts and junk removal:
+ * same-title covers by other artists sink when the artist is known.
+ */
+export function parseIntent(query: string, refs: RefTrack[]): SearchIntent {
+  const variants = queryVariants(query);
+  const qTokens = new Set(variants.flatMap((v) => tokens(v)));
+  const hit = (w: string) => [...qTokens].some((x) => x === w || tokenSimilarity(x, w) >= 0.8);
+  if (!refs.length || !qTokens.size) return { kind: 'generic' };
+  // Vote: artist/title pairs whose tokens the query actually covers.
+  const votes = new Map<string, { artist: string; title: string; score: number }>();
+  refs.slice(0, 16).forEach((ref, i) => {
+    const aTok = tokens(primaryArtist(ref.artist));
+    const tTok = tokens(coreTitle(ref.title));
+    const aHit = aTok.filter(hit).length;
+    const tHit = tTok.filter(hit).length;
+    if (!aHit && !tHit) return;
+    const key = `${norm(primaryArtist(ref.artist))}|${coreTitle(ref.title)}`;
+    const cur = votes.get(key) || { artist: ref.artist, title: ref.title, score: 0 };
+    // Max, not sum: duplicate rows (Hello—Lionel Richie x2) must not
+    // outvote the exact artist+title pair; agreement adds only a nudge.
+    const s = (aHit / Math.max(1, aTok.length)) * 2 + (tHit / Math.max(1, tTok.length)) * 2
+      + Math.max(0, 0.6 - i * 0.05);
+    cur.score = Math.max(cur.score, s) + (cur.score ? 0.2 : 0);
+    votes.set(key, cur);
+  });
+  const best = [...votes.values()].sort((a, b) => b.score - a.score)[0];
+  if (!best) return { kind: 'generic' };
+  const aTok = tokens(primaryArtist(best.artist));
+  const tTok = tokens(coreTitle(best.title));
+  const aCover = aTok.filter(hit).length / Math.max(1, aTok.length);
+  const tCover = tTok.filter(hit).length / Math.max(1, tTok.length);
+  const extra = Math.min(...variants.map((v) => tokens(v)
+    .filter((w) => ![...aTok, ...tTok].some((x) => x === w || tokenSimilarity(x, w) >= 0.8)).length));
+  if (aCover >= 0.99 && tCover >= 0.99 && extra === 0)
+    return { kind: 'artist-song', artist: best.artist, title: best.title };
+  if (aCover >= 0.99 && extra === 0) return { kind: 'artist', artist: best.artist };
+  if (tCover >= 0.99 && extra === 0) return { kind: 'song', title: best.title, artist: best.artist };
+  if (aCover >= 0.5 && tCover >= 0.5) return { kind: 'artist-song', artist: best.artist, title: best.title };
+  return { kind: 'generic' };
+}
+
 /** How well a playable track matches a reference row, 0..1-ish. */
 export function refMatchScore(t: Track, ref: RefTrack): number {
   const titleSim = stringSimilarity(coreTitle(t.title), coreTitle(ref.title));
@@ -229,11 +314,15 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
   const quality = (t: EnrichedTrack) =>
     (t.verified ? 4 : 0) + (t.source === 'saavn' ? 2 : 0) + Math.min(1, (t.playCount || 0) / 1e7);
   for (const t of tracks) {
+    const live = (x: EnrichedTrack) => /\blive\b/i.test(x.title);
     const dup = kept.findIndex(
       (k) =>
         coreTitle(k.title) === coreTitle(t.title) &&
         primaryArtist(k.artist) === primaryArtist(t.artist) &&
-        Math.abs(k.duration - t.duration) <= 4,
+        live(k) === live(t) &&
+        // Same recording re-uploaded with drifted duration (Believer x2
+        // in top-3 was the visible bug); >20s apart = different version.
+        Math.abs(k.duration - t.duration) <= 20,
     );
     if (dup === -1) kept.push(t);
     else if (quality(t) > quality(kept[dup])) {
@@ -353,9 +442,13 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     topResult: null,
     suggestions: [],
     refs: [],
+    intent: { kind: 'generic' },
     sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty' },
   };
   if (!q) return empty;
+  const cacheKey = `${norm(q)}|${(opts.boostArtists || []).join(',')}`;
+  const hitCache = searchCache.get(cacheKey);
+  if (hitCache && Date.now() - hitCache.at < 5 * 60_000) return hitCache.result;
 
   const settled = await Promise.allSettled([
     // Saavn catalogue is Latin-spelled for Arabic artists: query both forms.
@@ -365,19 +458,35 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     ]).then((lists) => dedupe(lists.flat())),
     searchAudius(latin || q, 10),
     // iTunes understands Arabic natively; Deezer prefers Latin.
-    searchItunesRefs(q, 15),
-    searchDeezerRefs(latin || q, 15),
+    searchItunesRefs(q, 20),
+    searchDeezerRefs(latin || q, 20),
+    searchMusicBrainzRefs(latin || q, 10),
     opts.shelves === false ? Promise.resolve([] as Album[]) : searchAlbums(latin || q, 12),
     opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 10),
     opts.shelves === false ? Promise.resolve([] as PlaylistHit[]) : searchPlaylists(latin || q, 12),
   ]);
-  const [saavnR, audiusR, itunesR, deezerR, albumsR, artistsR, playlistsR] = settled;
+  const [saavnR, audiusR, itunesR, deezerR, mbR, albumsR, artistsR, playlistsR] = settled;
   const value = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
     r.status === 'fulfilled' ? r.value : fallback;
 
   const saavn = value(saavnR, [] as Track[]);
   const audius = value(audiusR, [] as EnrichedTrack[]);
-  const refs = [...value(itunesR, [] as RefTrack[]), ...value(deezerR, [] as RefTrack[])];
+  // Interleave sources so top refs carry cross-catalogue agreement.
+  const refLists = [value(itunesR, [] as RefTrack[]), value(deezerR, [] as RefTrack[]),
+    value(mbR, [] as RefTrack[])];
+  let refs: RefTrack[] = [];
+  for (let i = 0; i < Math.max(...refLists.map((l) => l.length), 0); i++)
+    for (const l of refLists) if (l[i]) refs.push(l[i]);
+  const intent = parseIntent(q, refs);
+  // Artist intent: ListenBrainz most-listened recordings join the refs
+  // (real-listener popularity) — bounded, fails soft.
+  if (intent.kind === 'artist' && intent.artist) {
+    const lb = await withDeadline(listenbrainzTopRecordings(intent.artist, 15), 2500, []);
+    if (lb.length) refs = [...refs, ...lb.map((r, i): RefTrack => ({
+      title: r.title, artist: r.artist, cover: '', duration: 0,
+      explicit: 'unknown', rank: 800_000 - i * 10_000, source: 'listenbrainz',
+    }))];
+  }
   const albums = value(albumsR, [] as Album[]).filter((a) =>
     !nonOriginalReason({ title: a.name, artist: a.artist }, q) &&
     Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.4);
@@ -398,9 +507,15 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // This is what surfaces e.g. Amr Diab's Qusad Einy; cover-only titles
   // (Tamally Maak on Saavn) are honestly dropped, never faked.
   if (opts.discover !== false && refs.length) {
+    const seenRef = new Set<string>();
     const missing = refs
-      .filter((ref) => !playable.some((t) => refMatchScore(t, ref) >= 0.82))
-      .slice(0, 4);
+      .filter((ref) => {
+        const k = `${coreTitle(ref.title)}|${primaryArtist(ref.artist)}`;
+        if (seenRef.has(k)) return false;
+        seenRef.add(k);
+        return !playable.some((t) => refMatchScore(t, ref) >= 0.82);
+      })
+      .slice(0, 3);
     if (missing.length) {
       const found = await Promise.all(
         missing.map(async (ref) => {
@@ -416,6 +531,18 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
         playable = verifyAgainstRefs(dedupeAcrossSources([...playable, ...extra]), refs);
       }
     }
+    // Intent song has no playable original (Adele "Hello" on Saavn is
+    // covers only): bring the artist's real playable top songs instead
+    // of topping results with same-title junk by strangers.
+    if (intent.kind === 'artist-song' && intent.artist && intent.title &&
+        !playable.some((t) => t.verified && coreTitle(t.title) === coreTitle(intent.title!)
+          && primaryArtist(t.artist) === primaryArtist(intent.artist!))) {
+      const own = await withDeadline(searchSongs(intent.artist, 15), 4000, [] as Track[]);
+      const ownVerified = verifyAgainstRefs(keepOriginals(own, q), refs)
+        .filter((t) => primaryArtist(t.artist) === primaryArtist(intent.artist!));
+      if (ownVerified.length)
+        playable = verifyAgainstRefs(dedupeAcrossSources([...playable, ...ownVerified]), refs);
+    }
   }
 
   // Verified Artist Registry: unknown-artist (AI flood) tracks are dropped
@@ -423,7 +550,16 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // artists with a real discography title, or the exact artist the user
   // typed survive. When refs identify the intended artist, same-title
   // junk by other artists must be a verified recording to stay.
-  playable = await filterToRegistry(playable, { query: q, explicitArtistQuery: true });
+  // Registry is a filter, not a gatekeeper for latency: 4s deadline,
+  // then keep reference-verified + ref-artist rows (still no AI flood).
+  const shelfPromise = withDeadline(verifyArtists([
+    ...artists.map((a) => a.name), ...albums.map((a) => a.artist),
+  ]), 2500, new Map());
+  playable = await withDeadline(
+    filterToRegistry(playable.slice(0, 60), { query: q, explicitArtistQuery: true }),
+    3000,
+    playable.filter((t) => t.verified || refs.some((r) => artistKey(r.artist) === artistKey(t.artist))),
+  );
   if (refs.length) {
     const refArtists = new Set(refs.map((r) => artistKey(r.artist)));
     const qKey = artistKey(q);
@@ -446,6 +582,19 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // "Believer" as an exact match instead of an obscure exact-typo title.
   const pre = buildSuggestions(q, refs, artists, []);
   const rankQueries = [...variants, ...(pre.correctedQuery ? [pre.correctedQuery] : [])];
+  const intentBoost = (t: RankedTrack): RankedTrack => {
+    let s = t.score;
+    const aMatch = intent.artist && primaryArtist(t.artist) === primaryArtist(intent.artist);
+    const tCore = coreTitle(t.title);
+    const tMatch = intent.title && (tCore === coreTitle(intent.title)
+      || norm(transliterateArabic(t.title)) === norm(intent.title)
+      || tCore === norm(transliterateArabic(intent.title)));
+    if (aMatch && tMatch) s += 90;
+    else if (aMatch) s += 75;
+    else if (tMatch && intent.artist) s -= 70; // same title, wrong artist = cover junk
+    else if (tMatch) s += 30;
+    return { ...t, score: s };
+  };
   const tracks = rankTracks(
     playable,
     q,
@@ -453,15 +602,16 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     pre.correctedQuery ? [pre.correctedQuery] : [],
     opts.boostArtists || [],
   )
+    .map(intentBoost)
+    .sort((a, b) => b.score - a.score || (b.playCount ?? 0) - (a.playCount ?? 0))
     // Relevance threshold: drop catalogue junk that matches no query token
     // (verified reference matches always stay — they are the real song).
-    .filter((t) => queryCoverage(t, rankQueries) >= 0.5 || (t.verified && queryCoverage(t, rankQueries) >= 0.34))
+    .filter((t) => queryCoverage(t, rankQueries) >= 0.5 || (t.verified && queryCoverage(t, rankQueries) >= 0.34)
+      || (intent.artist !== undefined && primaryArtist(t.artist) === primaryArtist(intent.artist)))
     .slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
   // Artist/album shelves: registry artists only (refs count as proof).
-  const shelfRecords = await verifyArtists([
-    ...artists.map((a) => a.name), ...albums.map((a) => a.artist),
-  ]).catch(() => new Map());
+  const shelfRecords = await shelfPromise;
   const refArtistKeys = new Set(refs.map((r) => artistKey(r.artist)));
   const shelfOk = (name: string) =>
     refArtistKeys.has(artistKey(name)) || shelfRecords.get(artistKey(name))?.verified ||
@@ -477,19 +627,31 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     seenArtist.add(k); return true;
   });
   const regAlbums = albums.filter((a) => shelfOk(a.artist));
+  // Intent artist must appear as a shelf/top result even when Saavn's
+  // artist search returns junk ("Hello I'm Adele" for "adele hello").
+  if (intent.artist && !regArtists.some((a) => artistKey(a.name) === artistKey(intent.artist!))) {
+    const refCover = refs.find((r) => artistKey(r.artist) === artistKey(intent.artist!) && r.cover)?.cover || '';
+    regArtists.unshift({ id: `ref:${artistKey(intent.artist)}`, name: intent.artist, cover: refCover });
+  }
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, regArtists, tracks);
-  // Official artwork everywhere: iTunes 1000px, Deezer fallback, no YT thumbs.
-  const artTracks = await enrichArtwork(tracks);
-  const byId = new Map(artTracks.map((t) => [t.id, t]));
+  // Official artwork: enrich only rows lacking an official cover, top
+  // slice, with a deadline — artwork must never delay results by 10s.
+  const needArt = tracks.filter((t) => !t.cover || /ytimg|youtube\.com\/vi/.test(t.cover)).slice(0, 15);
+  const enriched = needArt.length
+    ? await withDeadline(enrichArtwork(needArt), 1800, needArt)
+    : [];
+  const byId = new Map(enriched.map((t) => [t.id, t]));
+  const artTracks = tracks.map((t) => byId.get(t.id) || t);
   const artOfficial = official.map((t) => byId.get(t.id) || t);
   const artMore = more.map((t) => byId.get(t.id) || t);
   const [artAlbums, artArtists] = await Promise.all([
-    enrichAlbumArtwork(regAlbums), enrichArtistArtwork(regArtists),
+    withDeadline(enrichAlbumArtwork(regAlbums), 1500, regAlbums),
+    withDeadline(enrichArtistArtwork(regArtists), 1500, regArtists),
   ]);
 
   const status = (r: PromiseSettledResult<unknown[]>) =>
     r.status === 'rejected' ? ('failed' as const) : r.value.length ? ('ok' as const) : ('empty' as const);
-  return {
+  const result: SearchResult = {
     query: q,
     tracks: artTracks,
     official: artOfficial,
@@ -501,6 +663,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     suggestions,
     correctedQuery,
     refs,
+    intent,
     sources: {
       saavn: status(saavnR),
       audius: status(audiusR),
@@ -508,7 +671,14 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       deezer: status(deezerR),
     },
   };
+  if (result.tracks.length) {
+    searchCache.set(cacheKey, { at: Date.now(), result });
+    while (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value as string);
+  }
+  return result;
 }
+
+const searchCache = new Map<string, { at: number; result: SearchResult }>();
 
 /**
  * Lightweight autocomplete for the search box (no playable-track fetch):
@@ -519,9 +689,9 @@ export async function searchSuggestions(query: string): Promise<string[]> {
   if (q.length < 2) return [];
   const latin = queryVariants(q)[1];
   const [itunes, deezer, artists] = await Promise.all([
-    searchItunesRefs(q, 8).catch(() => [] as RefTrack[]),
-    searchDeezerRefs(latin || q, 8).catch(() => [] as RefTrack[]),
-    searchArtists(latin || q, 5).catch(() => [] as Artist[]),
+    withDeadline(searchItunesRefs(q, 8), 2500, [] as RefTrack[]),
+    withDeadline(searchDeezerRefs(latin || q, 8), 2500, [] as RefTrack[]),
+    withDeadline(searchArtists(latin || q, 5), 2500, [] as Artist[]),
   ]);
   return buildSuggestions(q, [...itunes, ...deezer], artists, []).suggestions;
 }
