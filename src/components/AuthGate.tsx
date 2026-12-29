@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LogoMark } from './Logo';
 import { LANGUAGES, type Lang, type Strings } from '../i18n';
-import { COUNTRIES, flagUrl, guessCountry, type Profile } from '../engine/profile';
+import { COUNTRIES, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
   currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
   pullLibrary, requestPasswordReset, resendSignupCode, resetPasswordWithCode,
@@ -28,6 +28,13 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   const [mode, setMode] = useState<Mode>('signin');
   const [name, setName] = useState('');
   const [country, setCountry] = useState(() => guessCountry());
+  const countryTouched = useRef(false);
+  // Auto country by IP; a manual pick always wins and stays editable.
+  useEffect(() => {
+    void detectCountryByIp().then((code) => {
+      if (!countryTouched.current) setCountry(code);
+    }).catch(() => {});
+  }, []);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -46,7 +53,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 
   const finish = async () => {
     await pullLibrary().catch(() => false);
-    onDone({ name, country });
+    onDone({ name, country, countrySet: countryTouched.current });
   };
   // OAuth return (or an existing session): never show the login form again.
   const finished = useRef(false);
@@ -178,7 +185,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
                 {flagUrl(country) && <img className="flag-img flag-auth" src={flagUrl(country)!}
                   srcSet={`${flagUrl(country)} 1x, ${flagUrl(country, 80)} 2x`} alt="" aria-hidden="true" />}
                 <select className="auth-input" value={country} aria-label={t.country}
-                  onChange={(e) => setCountry(e.target.value)}>
+                  onChange={(e) => { countryTouched.current = true; setCountry(e.target.value); }}>
                   {COUNTRIES.map((c) => (
                     <option key={c.code} value={c.code}>{lang === 'ar' ? c.ar : c.en}</option>
                   ))}
@@ -236,7 +243,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 
         {msg && <p className="auth-msg" role="status">{msg}</p>}
         {(mode === 'signin' || mode === 'signup') && (
-          <button className="auth-guest" onClick={() => onDone({ name: '', country })}>
+          <button className="auth-guest" onClick={() => onDone({ name: '', country, countrySet: countryTouched.current })}>
             {t.continueGuest}</button>
         )}
       </div>

@@ -6,6 +6,8 @@
 // (the services block direct browser reads with CORS), never ask for a
 // password, and fall back to direct reads / export files when needed.
 
+import { decode } from '../types';
+
 export interface ImportItem {
   title: string;
   artist: string;
@@ -25,7 +27,7 @@ export type ImportedPlaylist = ImportedList;
 /* ---------------- shared helpers ---------------- */
 
 function clean(s: unknown): string {
-  return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
+  return typeof s === 'string' ? decode(s).replace(/\s+/g, ' ').trim() : '';
 }
 
 function toItem(title: unknown, artist: unknown, album?: unknown): ImportItem | null {
@@ -238,6 +240,10 @@ function parsePlist(xml: string): any {
   const decodeEntities = (s: string) =>
     s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+        const cp = parseInt(h, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
       .replace(/&#(\d+);/g, (_, n) => {
         const cp = Number(n);
         return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';

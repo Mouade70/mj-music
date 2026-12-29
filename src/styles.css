@@ -2636,3 +2636,48 @@ html[lang^="ar"] .settings-heading{letter-spacing:0;text-transform:none;font-siz
 .country-check{color:var(--accent);flex:none}
 @media (prefers-reduced-motion:reduce){.settings-sub{animation:none}}
 .settings-main-title{margin-top:0}
+
+/* ============================================================
+   Light-theme contrast + playlist header (2026-12-29 screenshot)
+   Light was washed out: near-white fills, white-on-grey play,
+   translucent dock over artwork. Stronger neutral fills and
+   secondary labels in light only; primary is solid red.
+   ============================================================ */
+:root{
+  --bg-grouped:#F2F2F2;
+  --surface-2:#EDEDED;
+  --label-2:rgba(0,0,0,.68);
+  --label-3:rgba(0,0,0,.42);
+  --separator:rgba(0,0,0,.16);
+  --fill:rgba(120,120,120,.28);
+  --fill-2:rgba(120,120,120,.18);
+  --fill-3:rgba(120,120,120,.12);
+  --search-fill:#E8E8E8;
+  --glass-bg:rgba(250,250,250,.82);
+  --glass-border:rgba(0,0,0,.12);
+}
+.btn{background:var(--fill-2);color:var(--accent);font-weight:600}
+.btn:hover{background:var(--fill)}
+.btn.btn-primary{background:var(--accent-fill);color:#fff;opacity:1}
+.btn.btn-primary:disabled{opacity:.45}
+.btn-ghost{background:var(--fill-2);color:var(--label)}
+.tabbar > .tab{color:#6E6E6E}
+.tabbar > .tab.active{color:var(--accent)}
+.mini-title{color:var(--label)}
+.detail-sub{color:var(--label-2)}
+/* playlist header: artwork, title, one primary row, one tidy
+   secondary export row — no crammed mixed-size buttons */
+.playlist-head{width:100%}
+.playlist-head .detail-meta{width:100%;max-width:560px;margin-inline:auto;
+  display:flex;flex-direction:column;align-items:center;gap:4px}
+.playlist-head .detail-title{text-wrap:balance;overflow-wrap:anywhere}
+.playlist-head .play-row{width:100%;display:flex;gap:10px;margin-top:14px}
+.playlist-head .play-row .btn{flex:1;max-width:none;min-height:50px}
+.playlist-head .export-row{margin-top:10px;flex-wrap:wrap}
+.playlist-head .export-row .btn-small{flex:1 1 30%;min-height:42px;
+  padding:0 10px;white-space:nowrap;background:var(--fill-3);color:var(--label)}
+.playlist-head .export-row .btn-small:last-child{flex-basis:100%}
+@media (min-width:700px){
+  .playlist-head .export-row .btn-small{flex:1 1 0}
+  .playlist-head .export-row .btn-small:last-child{flex-basis:0}
+}

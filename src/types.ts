@@ -42,6 +42,26 @@ export const fmtTime = (s: number) => {
   const m = Math.floor(s / 60), sec = Math.floor(s % 60);
   return `${m}:${String(sec).padStart(2, '0')}`;
 };
-export const decode = (s: string) => (s || '')
-  .replace(/&quot;/g, '"').replace(/&#039;|&apos;/g, "'").replace(/&amp;/g, '&')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+const NAMED_ENTITIES: Record<string, string> = {
+  quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', nbsp: ' ',
+};
+/** Decode HTML entities incl. numeric/hex (&#x27; -> ') and double-encoded
+    text (&amp;#x27;), as imported playlist names often carry them. */
+export const decode = (s: string) => {
+  let out = s || '';
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+        const cp = parseInt(h, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);/g, (_, n) => {
+        const cp = Number(n);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&([a-zA-Z]+);/g, (m, name) => NAMED_ENTITIES[name.toLowerCase()] ?? m);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+};

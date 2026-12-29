@@ -107,6 +107,30 @@ export function guessCountry(tz?: string, locale?: string): string {
   if (locales.some((l) => l?.toLowerCase().startsWith('ar'))) return 'dz';
   return 'global';
 }
+/** Country from the visitor IP (free, no key): ipapi.co, then ipwho.is.
+    Only the country code is read; nothing is stored from the response.
+    Falls back to the timezone/locale guess when offline/blocked or when
+    the detected country is not one we list. Editable afterwards. */
+export async function detectCountryByIp(
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const endpoints: [string, (d: any) => unknown][] = [
+    ['https://ipapi.co/json/', (d) => d?.country_code],
+    ['https://ipwho.is/', (d) => (d?.success === false ? null : d?.country_code)],
+  ];
+  for (const [url, pick] of endpoints) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3500);
+      const res = await fetchFn(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+      if (!res.ok) continue;
+      const code = pick(await res.json());
+      if (typeof code === 'string' && isCountryCode(code) && code.toLowerCase() !== 'global')
+        return code.toLowerCase();
+    } catch { /* try next / fall through to timezone guess */ }
+  }
+  return guessCountry();
+}
 const KEY = 'mj-profile';
 function readStored(): Profile | null {
   try {

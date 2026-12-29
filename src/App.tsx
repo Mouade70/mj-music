@@ -3,7 +3,7 @@ import { Icon } from './icons';
 import { GlassSurface } from './Glass';
 import { T, LANGUAGES, detectLang, isRtlLang, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
-import { fmtTime } from './types';
+import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
 import { fetchLyrics, lyricIndexAt, leadFor, type LyricLine } from './engine/lyrics';
 import { alignLyricsForTrack } from './engine/align';
@@ -15,7 +15,7 @@ import { createTuneMyMusicLink, createTuneMyMusicLiked } from './engine/tunemymu
 import { countryChartTracks } from './engine/global';
 import { downloadTrack, listDownloads, deleteDownload, downloadsSize } from './engine/downloads';
 import { searchAll, searchSuggestions } from './engine/search';
-import { COUNTRIES, countryName, flagUrl, guessCountry, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
+import { COUNTRIES, countryName, flagUrl, guessCountry, detectCountryByIp, loadProfile, saveProfile, loadRecentSearches, pushRecentSearch, clearRecentSearches, type Profile } from './engine/profile';
 import { matchItems } from './engine/match';
 import { applyFilters, facetCounts, sortTracks, type ExplicitFilter, type SortKey } from './engine/filters';
 import { usePlayer, useCurrent, audio } from './store';
@@ -83,6 +83,14 @@ export default function App() {
       }
     })();
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
+    // Country auto-detect by IP until the user picks one themselves.
+    const stored = loadProfile();
+    if (stored && !stored.countrySet)
+      void detectCountryByIp().then((code) => {
+        const cur = loadProfile();
+        if (cur && !cur.countrySet && code !== cur.country)
+          setProfile({ ...cur, country: code, countrySet: false });
+      }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const t = T[lang];
@@ -91,7 +99,7 @@ export default function App() {
   const clearError = usePlayer((s) => s.clearError);
   useEffect(() => { document.documentElement.lang = lang; document.documentElement.dir = isRtlLang(lang) ? 'rtl' : 'ltr'; localStorage.setItem('mj-lang', lang); }, [lang]);
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('mj-theme', theme);
-    document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', '#000000')); }, [theme]);
+    document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff')); }, [theme]);
   useEffect(() => { if (error) { const id = setTimeout(clearError, 4000); return () => clearTimeout(id); } }, [error, clearError]);
   // Account connect was removed — erase anything it stored in this browser.
   useEffect(() => {
@@ -747,9 +755,9 @@ function PlaylistView(ctx: Ctx & { id: number }) {
     const next = { ...pl, tracks }; setPl(next); await db.playlists.put(next);
   };
   return <div className="page">
-    <div className="detail-head">
-      <Cover src={pl.tracks[0]?.cover || ''} alt={pl.name} className="detail-art" />
-      <div><h1 className="detail-title">{pl.name}</h1>
+    <div className="detail-head playlist-head">
+      <Cover src={pl.tracks[0]?.cover || ''} alt={decode(pl.name)} className="detail-art" />
+      <div className="detail-meta"><h1 className="detail-title">{decode(pl.name)}</h1>
         <p className="detail-sub">{pl.tracks.length} {t.tracks}</p>
         <div className="play-row">
           <button className="btn btn-primary" disabled={!pl.tracks.length} onClick={() => play(pl.tracks)}><Icon name="play" size={16} />{t.play}</button>
@@ -758,20 +766,20 @@ function PlaylistView(ctx: Ctx & { id: number }) {
         <div className="play-row export-row">
           {([['CSV', exportCSV], ['JSON', exportJSON], ['M3U8', exportM3U8]] as const).map(([label, fn]) => (
             <button key={label} className="btn btn-small" disabled={!pl.tracks.length}
-              onClick={() => { const f = fn(pl.name, pl.tracks); downloadText(f.filename, f.text); }}>
+              onClick={() => { const f = fn(decode(pl.name), pl.tracks); downloadText(f.filename, f.text); }}>
               <Icon name="download" size={14} />{label}</button>
           ))}
           <button className="btn btn-small" disabled={!pl.tracks.length || tmmBusy}
             onClick={async () => {
               setTmmBusy(true); setTmm(null);
-              try { setTmm(await createTuneMyMusicLink(pl.name, pl.tracks)); }
+              try { setTmm(await createTuneMyMusicLink(decode(pl.name), pl.tracks)); }
               catch { setTmm(t.error); }
               setTmmBusy(false);
             }}>
             {tmmBusy ? <Spinner size={14} /> : <BrandIcon id="tunemymusic" size={18} />}{tmmBusy ? t.tmmCreating : t.tmmSend}</button>
         </div>
         {tmm && (tmm.startsWith('http')
-          ? <TuneMyMusicPanel {...ctx} url={tmm} name={pl.name} tracks={pl.tracks} />
+          ? <TuneMyMusicPanel {...ctx} url={tmm} name={decode(pl.name)} tracks={pl.tracks} />
           : <p className="import-result" role="status">{tmm}</p>)}
         </div>
     </div>
