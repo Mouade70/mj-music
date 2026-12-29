@@ -9,7 +9,7 @@ test('manifest is a real installable app manifest', () => {
   for (const needle of [
     "display: 'standalone'", 'window-controls-overlay', 'share_target',
     'file_handlers', 'launch_handler', 'shortcuts',
-    'maskable', "start_url: '/?source=pwa'", 'manifest-v5.webmanifest',
+    'maskable', "start_url: '/?source=pwa'", 'manifest-v6.webmanifest',
   ]) assert.ok(cfg.includes(needle), needle);
 });
 

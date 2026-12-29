@@ -35,7 +35,7 @@ const cache = new LruCache<string, ChartEntry[]>({
   ttlMs: 30 * 60_000,
 });
 
-async function fetchJson(url: string, ms = 10000): Promise<any> {
+async function fetchJson(url: string, ms = 4000): Promise<any> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -76,7 +76,7 @@ export async function fetchItunesTopSongs(country = 'us', limit = 25): Promise<C
 }
 
 /** Deezer JSONP read (browser) — the API supports ?output=jsonp&callback=. */
-function deezerJsonp(url: string, ms = 10000): Promise<any> {
+function deezerJsonp(url: string, ms = 4000): Promise<any> {
   return new Promise((resolve, reject) => {
     const cb = `__mjDeezer${Date.now()}${Math.floor(Math.random() * 1e6)}`;
     const script = document.createElement('script');
@@ -187,7 +187,12 @@ export async function matchChartEntries(entries: ChartEntry[], limit = entries.l
       } catch { /* one row failing must not sink the chart */ }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
+  // Startup deadline: return partial matches instead of holding the
+  // whole home screen hostage to the slowest Saavn search.
+  await Promise.race([
+    Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker)),
+    new Promise((r) => setTimeout(r, 5000)),
+  ]);
   return dedupe(matched.filter((t): t is Track => !!t)).slice(0, limit);
 }
 

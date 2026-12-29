@@ -20,6 +20,6 @@ test('admin restored: role fetch retries auth, settings Admin row', () => {
 });
 test('no red bottom bar: neutral theme/manifest', () => {
   assert.doesNotMatch(vite, /theme_color: '#FA2D48'/);
-  assert.match(vite, /manifest-v5/);
+  assert.match(vite, /manifest-v6/);
   assert.match(index, /prefers-color-scheme: light/);
 });

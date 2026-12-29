@@ -11,7 +11,7 @@ export default defineConfig({
       filename: 'sw.ts',
       registerType: 'prompt',
       injectRegister: false,
-      manifestFilename: 'manifest-v5.webmanifest',
+      manifestFilename: 'manifest-v6.webmanifest',
       manifest: {
         id: '/',
         name: 'MJ Music',
