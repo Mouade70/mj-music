@@ -4,7 +4,7 @@
 // else can never steal artwork. Artwork only: previews are never read.
 import type { Album, Artist, Track } from '../types';
 import { LruCache } from './cache';
-import { coreTitle, norm, primaryArtist, stringSimilarity } from './text';
+import { cleanArtistName, coreTitle, norm, primaryArtist, stringSimilarity } from './text';
 
 export const isYouTubeThumb = (url = '') =>
   /(^|\.)ytimg\.com|youtube\.com\/(vi|vi_webp)\/|i\.ytimg|img\.youtube/i.test(url);
@@ -315,7 +315,8 @@ export async function enrichAlbumArtwork<T extends Album>(albums: T[]): Promise<
 
 /** Artists: Deezer official picture_xl (iTunes has no artist image). */
 export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promise<T[]> {
-  const out = artists.map((a) => isYouTubeThumb(a.cover) ? { ...a, cover: '' } : a);
+  const out = artists.map((a) => ({ ...a, name: cleanArtistName(a.name),
+    cover: isYouTubeThumb(a.cover) || /artist-default|default-music/i.test(a.cover) ? '' : a.cover }));
   loadArtCache();
   await pool(out, async (a, i) => {
     if (!a.name || isDeezerArt(a.cover)) return;

@@ -3,7 +3,7 @@
 import type { Track, Album, Artist, ArtistPage, AlbumPage, ExplicitState } from '../types';
 import { decode } from '../types';
 import { LruCache } from './cache';
-import { coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
+import { cleanArtistName, coreTitle, fuzzyCoverage, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
 import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
@@ -82,7 +82,7 @@ export function mapSong(r: any): Track | null {
   return {
     id: `saavn:${r.id}`, source: 'saavn', sourceId: String(r.id),
     title: decode(r.name),
-    artist: primary.map((a: any) => decode(a.name)).join(', ') || 'Unknown artist',
+    artist: primary.map((a: any) => cleanArtistName(decode(a.name))).filter(Boolean).join(', ') || 'Unknown artist',
     artistId: primary[0]?.id ? String(primary[0].id) : undefined,
     album: r.album?.name ? decode(r.album.name) : undefined,
     albumId: r.album?.id ? String(r.album.id) : undefined,
@@ -93,13 +93,17 @@ export function mapSong(r: any): Track | null {
 }
 export const mapAlbum = (r: any): Album => ({
   id: String(r.id), name: decode(r.name || r.title || ''),
-  artist: (r.artists?.primary || []).map((a: any) => decode(a.name)).join(', '),
+  artist: (r.artists?.primary || []).map((a: any) => cleanArtistName(decode(a.name))).filter(Boolean).join(', '),
   artistId: r.artists?.primary?.[0]?.id ? String(r.artists.primary[0].id) : undefined,
   cover: stripYouTubeThumb(img(r.image)), year: r.year ? String(r.year) : undefined,
   songCount: r.songCount, language: r.language,
 });
 export const mapArtist = (r: any): Artist => ({
-  id: String(r.id), name: decode(r.name || r.title || ''), cover: stripYouTubeThumb(img(r.image)), role: r.role,
+  id: String(r.id), name: cleanArtistName(decode(r.name || r.title || '')),
+  // Saavn's grey default-artist PNG is not a photo: treat as missing so
+  // official Deezer artwork (or the artist's own track cover) fills in.
+  cover: /artist-default|default-music/i.test(img(r.image)) ? '' : stripYouTubeThumb(img(r.image)),
+  role: r.role,
 });
 
 /**

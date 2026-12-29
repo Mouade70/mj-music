@@ -629,7 +629,7 @@ function DiscographyGrid({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
 }
 function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
   if (!artists.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
-  return <div className="shelf">{artists.map((a) => (
+  return <div className="shelf artist-shelf">{artists.map((a) => (
     <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
       <span className="card-title center">{a.name}</span>
@@ -821,7 +821,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
             <span className="top-play"><Icon name="play" size={20} /></span>
           </button>)}
       </Section>}
-      {(cat==='all'||cat==='artists') && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
+      {cat==='artists' && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {facets && <div className="chip-row">
       <button aria-pressed={!genre} className={'chip'+(!genre?' active':'')} onClick={()=>setGenre('')}>{t.all}</button>
       {facets.genres.slice(0,8).map(({value:g,count:n})=><button key={g} aria-pressed={genre===g} className={'chip'+(genre===g?' active':'')} onClick={()=>setGenre(genre===g?'':g)}>{localizedTerm(g, ctx.lang)} {n}</button>)}
@@ -830,13 +830,14 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       <button aria-pressed={sort==='newest'} className={'chip'+(sort==='newest'?' active':'')} onClick={()=>setSort(sort==='newest'?'relevance':'newest')}>{t.newest}</button>
     </div>}
       {explicit==='clean' && <p className="filter-note">{t.cleanNote}</p>}
-      {failedSources.length > 0 && failedSources.length < 4 && (
+      {failedSources.length > 0 && !res.data.official.length && !res.data.more.length && !res.data.artists.length && !res.data.albums.length && !res.data.playlists.length && (
         <p className="partial-banner" role="status">
           {t.partialResults}
           <button type="button" className="partial-retry" onClick={() => setRetryKey((k) => k + 1)}>{t.retry}</button>
         </p>)}
     {res.data.correctedQuery && res.data.correctedQuery.toLowerCase()!==deb.toLowerCase() && <p className="empty">{t.didYouMean}: <button className="link-btn" onClick={() => setQ(res.data!.correctedQuery!)}>{res.data.correctedQuery}</button></p>}
     {(cat==='all'||cat==='songs') && filt(res.data.official).length > 0 && <Section title={t.songs} t={t}><Rows tracks={filt(res.data.official)} ctx={ctx} /></Section>}
+      {cat==='all' && res.data.artists.length > 0 && <Section title={t.artists} t={t}><ArtistShelf artists={res.data.artists} ctx={ctx} /></Section>}
       {(cat==='all'||cat==='albums') && res.data.albums.length > 0 && <Section title={t.albums} t={t}><AlbumShelf albums={res.data.albums} ctx={ctx} /></Section>}
       {(cat==='all'||cat==='songs') && res.data.more.length > 0 && <Section title={t.moreResults} t={t}><Rows tracks={filt(res.data.more)} ctx={ctx} /></Section>}
       {(cat==='all'||cat==='playlists') && res.data.playlists.length > 0 && <Section title={t.playlists} t={t}>

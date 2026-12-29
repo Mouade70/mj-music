@@ -25,6 +25,7 @@ import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCove
 import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
 import {
+  cleanArtistName,
   coreTitle,
   hasArabic,
   norm,
@@ -644,10 +645,16 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const artTracks = tracks.map((t) => byId.get(t.id) || t);
   const artOfficial = official.map((t) => byId.get(t.id) || t);
   const artMore = more.map((t) => byId.get(t.id) || t);
-  const [artAlbums, artArtists] = await Promise.all([
+  const [artAlbums, enrichedArtists] = await Promise.all([
     withDeadline(enrichAlbumArtwork(regAlbums), 1500, regAlbums),
     withDeadline(enrichArtistArtwork(regArtists), 1500, regArtists),
   ]);
+  // No official portrait (e.g. RFK): the artist's own song cover beats a
+  // giant empty microphone placeholder.
+  const artArtists = enrichedArtists.map((a) => a.cover ? a : {
+    ...a, name: cleanArtistName(a.name),
+    cover: artTracks.find((t) => t.cover && primaryArtist(t.artist) === primaryArtist(a.name))?.cover || '',
+  });
 
   const status = (r: PromiseSettledResult<unknown[]>) =>
     r.status === 'rejected' ? ('failed' as const) : r.value.length ? ('ok' as const) : ('empty' as const);

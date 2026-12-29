@@ -57,6 +57,22 @@ export function primaryArtist(artist: string): string {
   return norm((artist || '').split(/,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b/i)[0]);
 }
 
+/** Display-clean artist name: catalogue junk like "RFK ]" / "RFK [" /
+ *  trailing separators must never reach the UI. Balanced stylised names
+ *  ("[Alexandros]", "P!nk") are kept. */
+export function cleanArtistName(name: string): string {
+  let n = (name || '').replace(/\s+/g, ' ').trim();
+  n = n.replace(/^[\s\]}\)]+/, '').replace(/[\s\[{(]+$/, '');
+  // Unbalanced closing brackets are junk; balanced pairs stay.
+  for (const [open, close] of [['[', ']'], ['(', ')'], ['{', '}']] as const) {
+    while (n.endsWith(close) && n.split(close).length > n.split(open).length)
+      n = n.slice(0, -1).trim();
+    while (n.startsWith(open) && n.split(open).length > n.split(close).length)
+      n = n.slice(1).trim();
+  }
+  return n.replace(/[\s,;|/\\-]+$/, '').trim();
+}
+
 /** Clean an artist string for exact-match APIs (LRCLIB): primary artist, original casing. */
 export function cleanArtist(artist: string): string {
   return (artist || '')
