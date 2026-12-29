@@ -8,11 +8,24 @@ import { rankTracks } from './rank';
 import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
 
+// Self-host first: set VITE_SAAVN_INSTANCES (comma-separated) to your own
+// jiosaavn-api deployment(s) — see docs/ENGINE_PROVIDERS.md (bom1 guide).
+// Public instances stay as fallback so the app never dies with one host.
+const configuredInstances = (() => {
+  try {
+    const raw = (import.meta as { env?: Record<string, string> }).env?.VITE_SAAVN_INSTANCES || '';
+    return raw.split(',').map((s) => s.trim().replace(/\/$/, '')).filter((s) => /^https?:\/\//.test(s));
+  } catch {
+    return [];
+  }
+})();
+
 export const INSTANCES = [
+  ...configuredInstances,
   'https://saavn.vercel.app',
   'https://saavnx.vercel.app',
   'https://jiosaavnsearch-up.vercel.app',
-];
+].filter((v, i, a) => a.indexOf(v) === i);
 let lastGood = 0;
 // MM007: bounded (200 entries, 5 min TTL) instead of an ever-growing Map.
 const cache = new LruCache<string, unknown>({ maxEntries: 300, ttlMs: 15 * 60_000 });

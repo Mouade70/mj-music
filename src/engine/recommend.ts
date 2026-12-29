@@ -20,6 +20,7 @@ import {
   type GraphList, type WeightedSignal,
 } from './taste';
 import { relatedArtists, lastfmSimilarTracks } from './related';
+import { listenbrainzSimilarTracks, listenbrainzWeeklySeeds } from './listenbrainz';
 import { keepOriginals } from './originals';
 import { filterToRegistry } from './registry';
 import { enrichArtwork } from './artwork';
@@ -286,6 +287,15 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
       ? CHART_SEEDS.map((_, i) => chart.slice(i * per, (i + 1) * per))
       : await Promise.all(CHART_SEEDS.map(async (c) =>
           filterToRegistry(await safe(searchSongs(c.query, 20), [] as Track[]))));
+    // Open weekly chart (ListenBrainz real listeners) as an extra shelf
+    // source when the commercial charts came back thin.
+    if (chart.length < 12) {
+      const seeds = await safe(listenbrainzWeeklySeeds(12), [] as string[]);
+      const lbTracks = dedupeTracks(
+        interleave(await Promise.all(seeds.slice(0, 6).map((q) => safe(searchSongs(q, 2), [] as Track[])))),
+        new Set());
+      if (lbTracks.length >= 4) lists[0] = dedupeTracks([...lists[0], ...lbTracks], new Set());
+    }
     const used = new Set<string>();
     CHART_SEEDS.forEach((c, i) => {
       const tracks = dedupeTracks(lists[i], used).slice(0, SHELF_SIZE);
@@ -343,15 +353,18 @@ export async function madeForYou(): Promise<MadeForYouSection[]> {
   const becauseSeed =
     recentTracks.find((t) => t.source === 'saavn') || favoriteTracks.find((t) => t.source === 'saavn');
   if (becauseSeed) {
-    const [suggLists, lfSeeds] = await Promise.all([
+    const [suggLists, lfSeeds, lbSeeds] = await Promise.all([
       seedLists([becauseSeed], 24),
       lastfmSimilarTracks(becauseSeed.artist.split(',')[0], becauseSeed.title, 8),
+      // Open multi-user graph (ListenBrainz): similar recordings to the seed.
+      listenbrainzSimilarTracks(becauseSeed.artist.split(',')[0], becauseSeed.title, 8),
     ]);
-    const lfLists: GraphList[] = lfSeeds.length
+    const graphSeeds = [...new Set([...lbSeeds, ...lfSeeds])];
+    const lfLists: GraphList[] = graphSeeds.length
       ? [{
-          anchor: becauseSeed, label: `lastfm:${becauseSeed.id}`, weight: 1.1,
+          anchor: becauseSeed, label: `graph:${becauseSeed.id}`, weight: 1.15,
           tracks: interleave(await Promise.all(
-            lfSeeds.slice(0, 4).map((q) => safe(searchSongs(q, 3), [] as Track[])))),
+            graphSeeds.slice(0, 5).map((q) => safe(searchSongs(q, 3), [] as Track[])))),
         }]
       : [];
     const extra = [...lfLists, ...suggLists];

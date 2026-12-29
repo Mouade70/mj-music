@@ -231,15 +231,66 @@ const COUNTRY_CODES: Record<string, string> = {
 // Storefronts whose iTunes chart is empty (DZ/MA/TN verified): seed from
 // local-catalogue searches instead of silently showing France.
 const LOCAL_QUERIES: Record<string, string[]> = {
-  dz: ['Cheb Khaled', 'Soolking', 'Rai Algerien hits', 'Cheb Mami', 'Lounis Ait Menguellet'],
-  ma: ['Saad Lamjarred', 'Moroccan hits', 'Douzi', 'Hatim Ammor'],
-  tn: ['Balti', 'Tunisian hits', 'Saber Rebai', 'Latifa'],
+  dz: ['Cheb Khaled', 'Soolking', 'Cheb Mami', 'Lounis Ait Menguellet', 'Didine Canon 16', 'Mister You', 'Cheb Hasni', 'Cheb Bilal', 'Kader Japonais'],
+  ma: ['Saad Lamjarred', 'Douzi', 'Hatim Ammor', 'Zouhair Bahaoui', 'Moroccan hits'],
+  tn: ['Balti', 'Saber Rebai', 'Latifa', 'Tunisian hits'],
   ly: ['Libyan hits', 'Arabic hits'],
   ps: ['Mohammed Assaf', 'Palestinian hits'],
+  eg: ['Amr Diab', 'Tamer Hosny', 'Mohamed Ramadan', 'Sherine', 'Wegz'],
+  sa: ['Mohammed Abdu', 'Rashed Al-Majed', 'Abdul Majeed Abdullah'],
+  lb: ['Fairuz', 'Elissa', 'Nancy Ajram', 'Wael Kfoury'],
+  iq: ['Kadim Al Sahir', 'Iraqi hits'],
+  jo: ['Jordanian hits', 'Arabic hits'],
+  kw: ['Nawal Al Kuwaitia', 'Kuwaiti hits'],
+  qa: ['Qatari hits', 'Arabic hits'],
+  ae: ['Hussain Al Jassmi', 'Emirati hits'],
 };
+
+/**
+ * Arabic catalogue chart: real storefront charts that actually publish
+ * Arabic repertoire (EG/SA/AE iTunes — DZ/MA/TN feeds are empty, verified
+ * live 2026-12-29), matched to full streams like the global chart.
+ * This is the Arabic improvement source: official Arabic chart rows first,
+ * Maghreb local seeds blended in by the caller for DZ/MA/TN.
+ */
+export async function arabicChartTracks(limit = 20): Promise<Track[]> {
+  const settled = await Promise.allSettled([
+    fetchItunesTopSongs('eg', Math.max(limit, 20)),
+    fetchItunesTopSongs('sa', Math.ceil(limit / 2)),
+  ]);
+  // AE chart is mostly global pop; EG/SA carry the Arabic repertoire.
+  const [eg, sa] = settled.map((x) => (x.status === 'fulfilled' ? x.value : []));
+  const queues = [eg, sa].map((q) => [...q]);
+  const seen = new Set<string>();
+  const entries: ChartEntry[] = [];
+  while (entries.length < limit && queues.some((q) => q.length)) {
+    for (const q of queues) {
+      const next = q.shift();
+      if (!next) continue;
+      const k = normKey(next);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      entries.push(next);
+      if (entries.length >= limit) break;
+    }
+  }
+  if (!entries.length) return [];
+  const tracks = await matchChartEntries(entries, limit);
+  return enrichArtwork(keepOriginals(tracks));
+}
 async function localCountryTracks(cc: string, limit: number): Promise<Track[]> {
   const queries = LOCAL_QUERIES[cc]; if (!queries) return [];
-  const lists = await Promise.all(queries.map((q) => searchSongs(q, 8).catch(() => [] as Track[])));
+  const lists = await Promise.all(queries.map(async (q) => {
+    const hits = await searchSongs(q, 8).catch(() => [] as Track[]);
+    // Artist-name seeds must return that artist — Saavn text search
+    // otherwise surfaces same-word junk ("Khaled — Nikko Akala").
+    if (/hits|rai|ambient/i.test(q)) return hits;
+    const want = q.toLowerCase();
+    return hits.filter((t) => {
+      const got = t.artist.toLowerCase().split(/,|&|feat\.?/)[0].trim();
+      return got === want || got.includes(want) || want.includes(got);
+    });
+  }));
   const seen = new Set<string>(); const out: Track[] = [];
   // Round-robin so one artist does not fill the whole chart.
   for (let i = 0; out.length < limit && lists.some((l) => l[i]); i++)
@@ -263,9 +314,15 @@ export async function countryChartTracks(country: string, limit = 20): Promise<T
     if (tracks.length >= 4) return enrichArtwork(tracks);
   }
   const local = await localCountryTracks(cc, limit);
-  if (local.length >= 4) return enrichArtwork(local);
+  // Arabic repertoire: official EG/SA/AE chart rows fill the catalogue
+  // Saavn alone misses (Amr Diab/Fairuz class), local Maghreb seeds first.
+  const arabic = LOCAL_QUERIES[cc]
+    ? await arabicChartTracks(limit).catch(() => [] as Track[])
+    : [];
+  const blended = dedupe([...local, ...arabic]).slice(0, limit);
+  if (blended.length >= 4) return enrichArtwork(blended);
   // Last resort: blend local seeds with the global chart, local first.
   const global = await globalChartTracks(limit).catch(() => [] as Track[]);
-  const merged = dedupe([...local, ...global]).slice(0, limit);
+  const merged = dedupe([...blended, ...global]).slice(0, limit);
   return merged.length ? enrichArtwork(merged) : global;
 }

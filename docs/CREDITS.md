@@ -68,3 +68,16 @@ see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
   (itself GPL-3.0-only): switchable player layouts (Apple / Expressive),
   animated canvas backdrop, dynamic accent colour from artwork,
   simple + advanced (custom-band) equalizer, and library backup/restore.
+
+## ListenBrainz / MusicBrainz / Wikidata — open recommendation data
+
+- ListenBrainz Labs similar-artists/similar-recordings, popularity and
+  sitewide stats: https://listenbrainz.org — open data by the MetaBrainz
+  Foundation (CC0). Used via public APIs, no key, no user identity sent
+  (artist/track names only).
+- MusicBrainz artist search (MBID resolution): https://musicbrainz.org —
+  core data CC0.
+- Wikidata P434 (MusicBrainz ID) fallback resolution:
+  https://www.wikidata.org — CC0.
+- No client code was copied from Navidrome/Spotube/Metrolist or any other
+  player; the provider-abstraction pattern was reimplemented clean-room.

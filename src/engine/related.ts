@@ -2,9 +2,13 @@
 // - Deezer public API /search/artist + /artist/{id}/related (JSONP: the
 //   public endpoints send no CORS header, output=jsonp is the documented
 //   workaround). Related artists come from Deezer's listening graph.
+// - ListenBrainz Labs similar-artists (open listening graph, no key) —
+//   real multi-user collaborative filtering, see listenbrainz.ts.
 // - Last.fm artist.getSimilar / track.getSimilar when the user pastes a
 //   free Last.fm API key in Settings (localStorage only, never synced).
 // Both fail soft to [] — recommendations must never break on a graph outage.
+
+import { listenbrainzSimilarArtists } from './listenbrainz';
 
 const cache = new Map<string, { at: number; value: string[] }>();
 const TTL = 6 * 3600_000;
@@ -108,13 +112,14 @@ export async function lastfmSimilarTracks(artist: string, title: string, limit =
 
 /** Related artists from every available graph, deduped, seed excluded. */
 export async function relatedArtists(artist: string, limit = 8): Promise<string[]> {
-  const [dz, lf] = await Promise.all([
+  const [lb, dz, lf] = await Promise.all([
+    listenbrainzSimilarArtists(artist, limit),
     deezerRelatedArtists(artist, limit),
     lastfmSimilarArtists(artist, limit),
   ]);
   const seen = new Set([artist.toLowerCase()]);
   const out: string[] = [];
-  for (const name of [...lf, ...dz]) {
+  for (const name of [...lb, ...lf, ...dz]) {
     const k = name.toLowerCase();
     if (seen.has(k)) continue;
     seen.add(k);

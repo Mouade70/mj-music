@@ -13,3 +13,6 @@ export * from './global';
 export * from './artwork';
 export * from './recommend';
 export * from './importer';
+export * from './listenbrainz';
+export * from './providers';
+export * from './related';
