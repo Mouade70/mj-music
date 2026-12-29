@@ -1,7 +1,14 @@
 import Dexie, { type Table } from 'dexie';
 import type { Track } from './types';
 
-export interface Playlist { id?: number; name: string; createdAt: number; tracks: Track[] }
+export interface Playlist {
+  id?: number; // local Dexie row id (device-local, meaningless elsewhere)
+  uid?: string; // stable identity across sync/backup/devices
+  sourceKey?: string; // import identity (service + remote playlist id)
+  name: string; createdAt: number; updatedAt?: number; tracks: Track[];
+  cover?: string; // custom cover (data URL) or chosen track artwork
+  coverSource?: 'custom' | 'track';
+}
 export interface Fav { trackId: string; track: Track; at: number }
 export interface HistoryRow { trackId: string; track: Track; at: number }
 export interface TasteEvent { id?: number; kind: 'play'|'like'|'skip'|'search'|'complete'; track?: Track; query?: string; at: number }

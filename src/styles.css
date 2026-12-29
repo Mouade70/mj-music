@@ -2736,3 +2736,48 @@ html,body{background:var(--bg)}
 
 /* Perf: windowed-rows sentinel + offscreen shelves skip rendering */
 .rows-sentinel{height:1px}
+
+/* Playlist covers + add feedback (2026-12-29 user report: duplicate
+   playlists, blank gray covers, silent add-to-playlist) */
+.playlist-cover{position:relative;display:grid;overflow:hidden;background:var(--fill-2)}
+.playlist-cover .collage-cell{width:100%;height:100%;object-fit:cover;display:block;min-height:0}
+.playlist-cover.collage-1{grid-template-columns:1fr}
+.playlist-cover.collage-2{grid-template-columns:1fr 1fr}
+.playlist-cover.collage-3{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.playlist-cover.collage-3 .collage-cell:first-child{grid-row:span 2}
+.playlist-cover.collage-4{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.playlist-cover-empty{place-items:center;color:rgba(255,255,255,.85);
+  background:linear-gradient(145deg,#FA2D48,#1C1C1C 58%,#1C1C1C)}
+.playlist-cover-initial{position:absolute;inset-inline-end:10px;bottom:6px;
+  font-size:22px;font-weight:800;color:rgba(255,255,255,.9)}
+.card-art.playlist-cover{width:100%;aspect-ratio:1;border-radius:12px}
+.detail-art.playlist-cover{width:min(280px,72vw);aspect-ratio:1;border-radius:12px}
+.playlist-cover-btn{position:relative;display:block;padding:0;border:0;background:none;cursor:pointer}
+.playlist-cover-btn:active{transform:scale(.985)}
+.playlist-cover-edit{position:absolute;inset-inline-end:10px;bottom:10px;
+  display:inline-flex;align-items:center;gap:4px;padding:6px 11px;border-radius:999px;
+  background:rgba(0,0,0,.55);color:#fff;font-size:13px;font-weight:600;
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.cover-choices{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:8px 0 4px}
+.cover-choice{position:relative;padding:0;border:0;background:none;cursor:pointer;border-radius:10px}
+.cover-choice-art{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;display:block}
+.cover-choice.selected{outline:3px solid var(--accent);outline-offset:2px}
+.cover-choice-check{position:absolute;inset-inline-end:5px;bottom:5px;width:24px;height:24px;
+  border-radius:50%;display:grid;place-items:center;background:var(--accent);color:#fff}
+.menu-playlist{gap:12px}
+.menu-playlist-art{width:48px;height:48px;border-radius:9px;flex:none}
+.menu-playlist .row-main{flex:1;min-width:0}
+.menu-add-state{width:30px;height:30px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:var(--fill-3);color:var(--label-2);transition:background .2s var(--ease),color .2s var(--ease)}
+.menu-add-state.is-check{background:var(--accent);color:#fff}
+.menu-added{animation:menu-added-pop .45s var(--spring)}
+@keyframes menu-added-pop{0%{transform:scale(1)}40%{transform:scale(1.025)}100%{transform:scale(1)}}
+.menu-create{display:grid;gap:8px;padding:4px 0}
+.menu-create .text-input{margin:0}
+.toast-success{display:flex;align-items:center;gap:10px;text-align:start;z-index:120}
+.toast-art{width:38px;height:38px;border-radius:8px;object-fit:cover;flex:none}
+.toast-check{width:26px;height:26px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:var(--accent);color:#fff;animation:toast-check-pop .45s var(--spring)}
+@keyframes toast-check-pop{0%{transform:scale(.4)}60%{transform:scale(1.2)}100%{transform:scale(1)}}
+.toast-msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.menu-added,.toast-check{animation:none}}

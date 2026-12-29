@@ -15,6 +15,7 @@
 
 import { db } from '../db';
 import { buildTaste } from './recommend';
+import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
 import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
 
 export interface SupabaseConfig { url: string; anonKey: string }
@@ -406,7 +407,7 @@ export async function pushLibrary(): Promise<{ playlists: number; favorites: num
   const s = loadSession();
   if (!s) throw new Error('signed-out');
   const [playlists, favorites, history, events] = await Promise.all([
-    db.playlists.toArray(), db.favorites.toArray(),
+    cleanupPlaylists(), db.favorites.toArray(),
     db.history.orderBy('at').reverse().limit(200).toArray(),
     db.events.orderBy('at').reverse().limit(300).toArray(),
   ]);
@@ -488,20 +489,12 @@ export async function pullLibrary(): Promise<boolean> {
     `/libraries?user_id=eq.${s.userId}&select=playlists,favorites,history`);
   const row = rows[0];
   if (!row) return false;
-  await db.transaction('rw', db.playlists, db.favorites, db.history, async () => {
-    for (const p of (row.playlists || []) as { name: string; createdAt?: number; tracks?: { id: string }[] }[]) {
-      const existing = await db.playlists.where('name').equals(p.name).first().catch(() => undefined);
-      if (!existing) {
-        await db.playlists.add({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: (p.tracks || []) as never[] });
-      } else {
-        // Same-name playlist on both sides (e.g. Spotify import made as
-        // guest, older copy in the account): union by track id so the
-        // following push can never delete either side's songs.
-        const have = new Set((existing.tracks as { id: string }[]).map((x) => x.id));
-        const extra = (p.tracks || []).filter((x) => x?.id && !have.has(x.id));
-        if (extra.length) await db.playlists.put({ ...existing, tracks: [...existing.tracks, ...extra] as never[] });
-      }
-    }
+  // Merge by stable uid/sourceKey/name+overlap, union by track id.
+  // The old lookup used
+  // db.playlists.where('name') — `name` is not an index, so it always
+  // failed and every pull duplicated the whole library.
+  await mergeRemotePlaylists((row.playlists || []) as never[]);
+  await db.transaction('rw', db.favorites, db.history, async () => {
     for (const f of row.favorites || []) await db.favorites.put(f as never);
     for (const h of row.history || []) await db.history.put(h as never);
   });

@@ -34,6 +34,7 @@ import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetch
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
+import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, mergeRemotePlaylists, playlistCoverArtworks, setPlaylistCover, trackKey, upsertImportedPlaylist } from './engine/playlists';
 import { swrPeek, swrWrite, swrDedupe, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
 
@@ -104,6 +105,19 @@ export default function App() {
   const prevTab = useRef<Route>({ name: 'listen' });
   const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  const [toast, setToast] = useState<{ msg: string; cover?: string } | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const onToast = (e: Event) => {
+      setToast((e as CustomEvent).detail);
+      clearTimeout(timer); timer = setTimeout(() => setToast(null), 2800);
+    };
+    window.addEventListener('mj-toast', onToast);
+    return () => { window.removeEventListener('mj-toast', onToast); clearTimeout(timer); };
+  }, []);
+  // Merge duplicate playlists left by the old sync bug (union of
+  // tracks, nothing lost), then push the cleaned library.
+  useEffect(() => { void cleanupPlaylists().then(() => scheduleLibrarySync(1500)).catch(() => {}); }, []);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
   const [announcement, setAnnouncement] = useState('');
   const [banned, setBanned] = useState<{ reason: string } | null>(null);
@@ -303,6 +317,10 @@ export default function App() {
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
+      {toast && <div className="toast toast-success" role="status" aria-live="polite">
+        {toast.cover && <Cover src={toast.cover} alt="" className="toast-art" />}
+        <span className="toast-check" aria-hidden="true"><Icon name="check" size={16} /></span>
+        <span className="toast-msg">{toast.msg}</span></div>}
       {!nowOpen && <div className={`dock ${minimized && !searching ? 'minimized' : ''} ${searching ? 'searching' : ''} ${current ? 'has-mini' : ''}`}>
         {current && <MiniPlayer t={t} onOpen={() => setNowOpen(true)} />}
         <div className="tabrow">
@@ -473,6 +491,27 @@ const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: s
         onError={() => setBadFor(src)} />
     : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
 });
+/** Visible + haptic confirmation (add-to-playlist used to be silent,
+    so users tapped again and thought nothing happened). */
+export function showToast(msg: string, cover?: string) {
+  try { navigator.vibrate?.(18); } catch { /* unsupported */ }
+  window.dispatchEvent(new CustomEvent('mj-toast', { detail: { msg, cover } }));
+}
+const fillName = (tpl: string, name: string) => tpl.replace('{name}', decode(name));
+/** Playlist cover: custom photo, else auto collage of up to 4 track
+    artworks, else a designed gradient — never a blank gray square. */
+function PlaylistCover({ playlist, className = '' }: { playlist: Playlist; className?: string }) {
+  const arts = playlist.cover ? [playlist.cover] : playlistCoverArtworks(playlist);
+  if (!arts.length) return (
+    <span className={`${className} playlist-cover playlist-cover-empty`} aria-hidden="true">
+      <Icon name="disc" size={34} />
+      <span className="playlist-cover-initial">{decode(playlist.name).trim().slice(0, 1).toUpperCase()}</span>
+    </span>);
+  return (
+    <span className={`${className} playlist-cover collage-${Math.min(arts.length, 4)}`} aria-hidden="true">
+      {arts.slice(0, 4).map((src, i) => <Cover key={src + i} src={src} alt="" className="collage-cell" />)}
+    </span>);
+}
 function Section({ title, children, onSeeAll, t }: { title: string; children: React.ReactNode; onSeeAll?: () => void; t?: Strings }) {
   return <section className="section"><div className="section-head"><h2>{title}</h2>
     {onSeeAll && <button className="see-all" onClick={onSeeAll}>{t?.seeAll}<Icon name="chevR" size={14} className="rtl-flip" /></button>}
@@ -802,13 +841,16 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
 /* ---------- Library ---------- */
 function Library(ctx: Ctx) {
   const { t } = ctx;
+  const [refresh, setRefresh] = useState(0);
   const playlists = useLive(async () => {
-    const pls = await db.playlists.orderBy('createdAt').reverse().toArray();
-    const firsts = await enrichArtwork(pls.map((x) => x.tracks[0]).filter(Boolean) as Track[]);
-    const byId = new Map(firsts.map((t) => [t.id, t]));
-    return pls.map((x) => x.tracks[0] && byId.has(x.tracks[0].id)
-      ? { ...x, tracks: [byId.get(x.tracks[0].id)!, ...x.tracks.slice(1)] } : x);
-  }, [], { key: 'library-playlists' });
+    const pls = await listPlaylists(); // deduped + merged
+    // Enrich the first 4 tracks of each playlist for the collage.
+    const heads = pls.flatMap((x) => x.tracks.slice(0, 4));
+    const enriched = await enrichArtwork(heads);
+    const byId = new Map(enriched.map((tr) => [tr.id, tr]));
+    return pls.map((x) => ({ ...x,
+      tracks: x.tracks.map((tr, i) => (i < 4 && byId.get(tr.id)) || tr) }));
+  }, [refresh], { key: 'library-playlists' });
   const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -840,9 +882,9 @@ function Library(ctx: Ctx) {
           <span className="card-title">{t.newPlaylist}</span>
         </button>
         {(playlists.data || []).map((p) => (
-          <button key={p.id} className="card" onClick={() => ctx.go({ name: 'playlist', id: p.id! })}>
-            <Cover src={p.tracks[0]?.cover || ''} alt={p.name} className="card-art" />
-            <span className="card-title">{p.name}</span>
+          <button key={p.uid || p.id} className="card" onClick={() => ctx.go({ name: 'playlist', id: p.id! })}>
+            <PlaylistCover playlist={p} className="card-art" />
+            <span className="card-title">{decode(p.name) || t.playlists}</span>
             <span className="card-sub">{p.tracks.length} {t.tracks}</span>
           </button>))}
       </div>
@@ -860,8 +902,11 @@ function Library(ctx: Ctx) {
         <h3>{t.newPlaylist}</h3>
         <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t.name} autoFocus />
         <button className="btn btn-primary" disabled={!name.trim()} onClick={async () => {
-          await db.playlists.add({ name: name.trim(), createdAt: Date.now(), tracks: [] }); scheduleLibrarySync();
-          setCreating(false); setName(''); location.reload();
+          const { playlist, created } = await createPlaylist(name.trim());
+          scheduleLibrarySync();
+          setCreating(false); setName(''); setRefresh((r) => r + 1);
+          showToast(fillName(created ? t.playlistCreated : t.playlistExists, playlist.name));
+          if (!created && playlist.id != null) ctx.go({ name: 'playlist', id: playlist.id });
         }}>{t.create}</button>
         <button className="btn" onClick={() => setCreating(false)}>{t.cancel}</button>
       </div></div>}
@@ -903,8 +948,8 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
   const doneBack = async () => {
     setBusy(true);
     const plName = `${name} · ${destName}`;
-    const existing = (await db.playlists.toArray()).find((x) => x.name === plName);
-    if (!existing) await db.playlists.add({ name: plName, createdAt: Date.now(), tracks });
+    const { created } = await upsertImportedPlaylist(plName, tracks, `tmm:${url}`);
+    const existing = !created;
     scheduleLibrarySync();
     const uploaded = currentSession() ? await runLibrarySync() : false;
     setSaved(`${existing ? t.tmmAlreadyMj : t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks} · ${uploaded ? t.librarySaved : currentSession() ? t.libraryUploadFailed : t.signInToUpload}`);
@@ -985,12 +1030,32 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
     {tracks.length ? <Rows tracks={tracks} ctx={ctx} /> : <p className="empty">{ctx.kind === 'favorites' ? t.emptyFav : t.emptyHist}</p>}
   </div>;
 }
+/** Downscale an uploaded cover to a 600px JPEG data URL so it can
+    live in IndexedDB and sync with the library JSON. */
+async function fileToCoverDataUrl(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file);
+  const size = Math.min(600, Math.max(bmp.width, bmp.height));
+  const scale = size / Math.max(bmp.width, bmp.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
 function PlaylistView(ctx: Ctx & { id: number }) {
   const { t } = ctx;
   const [pl, setPl] = useState<Playlist | null>(null);
   const [tmm, setTmm] = useState<string | null>(null);
   const [tmmBusy, setTmmBusy] = useState(false);
-  useEffect(() => { void db.playlists.get(ctx.id).then(async (p) => setPl(p ? { ...p, tracks: await enrichArtwork(p.tracks) } : null)); }, [ctx.id]);
+  const [editingCover, setEditingCover] = useState(false);
+  useEffect(() => { void cleanupPlaylists().then(() => db.playlists.get(ctx.id))
+    .then(async (p) => setPl(p ? { ...p, tracks: await enrichArtwork(p.tracks) } : null)); }, [ctx.id]);
+  const applyCover = async (cover: string | undefined, source?: 'custom' | 'track') => {
+    if (!pl?.id) return;
+    const next = await setPlaylistCover(pl.id, cover, source);
+    if (next) setPl({ ...next, tracks: pl.tracks });
+    scheduleLibrarySync(); setEditingCover(false);
+    showToast(t.coverUpdated, cover);
+  };
   const play = usePlayer((s) => s.playTracks);
   if (!pl) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const move = async (i: number, d: number) => {
@@ -1001,7 +1066,36 @@ function PlaylistView(ctx: Ctx & { id: number }) {
   };
   return <div className="page">
     <div className="detail-head playlist-head">
-      <Cover src={pl.tracks[0]?.cover || ''} alt={decode(pl.name)} className="detail-art" />
+      <button type="button" className="playlist-cover-btn" aria-label={t.editCover}
+        onClick={() => setEditingCover(true)}>
+        <PlaylistCover playlist={pl} className="detail-art" />
+        <span className="playlist-cover-edit"><Icon name="plus" size={15} />{t.editCover}</span>
+      </button>
+      {editingCover && <div className="sheet-backdrop" onClick={() => setEditingCover(false)}>
+        <div className="sheet" role="dialog" aria-modal="true" aria-label={t.editCover}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key === 'Escape') setEditingCover(false); }}>
+          <h3>{t.editCover}</h3>
+          <label className="btn btn-primary file-btn">{t.uploadCover}
+            <input type="file" accept="image/*" hidden onChange={async (e) => {
+              const f = e.target.files?.[0]; if (!f) return;
+              try { await applyCover(await fileToCoverDataUrl(f), 'custom'); } catch { /* bad image */ }
+            }} /></label>
+          {playlistCoverArtworks(pl).length > 0 && <>
+            <p className="menu-label">{t.chooseFromSongs}</p>
+            <div className="cover-choices">
+              {[...new Set(pl.tracks.map((tr) => tr.cover).filter(Boolean))].slice(0, 12).map((src) => (
+                <button key={src} type="button" aria-label={t.chooseFromSongs}
+                  className={pl.cover === src ? 'cover-choice selected' : 'cover-choice'}
+                  onClick={() => void applyCover(src, 'track')}>
+                  <Cover src={src} alt="" className="cover-choice-art" />
+                  {pl.cover === src && <span className="cover-choice-check"><Icon name="check" size={16} /></span>}
+                </button>))}
+            </div></>}
+          <button type="button" className="btn" onClick={() => void applyCover(undefined)}>
+            {t.autoCover}</button>
+          <button type="button" className="btn" onClick={() => setEditingCover(false)}>{t.cancel}</button>
+        </div></div>}
       <div className="detail-meta"><h1 className="detail-title">{decode(pl.name)}</h1>
         <p className="detail-sub">{pl.tracks.length} {t.tracks}</p>
         <div className="play-row">
@@ -1231,11 +1325,7 @@ function ImportView(ctx: Ctx) {
     // Re-importing the same Spotify/Apple/... playlist updates it in
     // place (union by track id) instead of piling up duplicates.
     const name = list.name || t.importLib;
-    const existing = (await db.playlists.toArray()).find((x) => x.name === name);
-    if (existing) {
-      const have = new Set(existing.tracks.map((x) => x.id));
-      await db.playlists.put({ ...existing, tracks: [...existing.tracks, ...tracks.filter((x) => !have.has(x.id))] });
-    } else await db.playlists.add({ name, createdAt: Date.now(), tracks });
+    await upsertImportedPlaylist(name, tracks);
     scheduleLibrarySync();
     // Upload the transferred library to the account right now and say
     // so; as guest it stays pending and uploads after sign-in.
@@ -1323,12 +1413,12 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     try {
       const data = JSON.parse(await f.text());
       if (data?.app !== 'mj-music' || data?.kind !== 'backup') throw new Error('bad');
-      await db.transaction('rw', db.playlists, db.favorites, db.history, async () => {
-        for (const p of data.playlists || []) await db.playlists.put({ name: p.name, createdAt: p.createdAt || Date.now(), tracks: p.tracks || [] });
+      await mergeRemotePlaylists(data.playlists || []);
+      await db.transaction('rw', db.favorites, db.history, async () => {
         for (const x of data.favorites || []) await db.favorites.put(x);
         for (const x of data.history || []) await db.history.put(x);
-      scheduleLibrarySync();
       });
+      scheduleLibrarySync();
       setBackupMsg(t.backupDone);
     } catch { setBackupMsg(t.backupBad); }
   };
@@ -1790,7 +1880,16 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
   const quality = usePlayer((s) => s.quality);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [dl, setDl] = useState<'idle' | 'busy' | 'done'>('idle');
-  useEffect(() => { void db.playlists.toArray().then(setPlaylists); }, []);
+  const [addState, setAddState] = useState<Record<number, 'busy' | 'done' | 'already'>>({});
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [createBusy, setCreateBusy] = useState(false);
+  useEffect(() => { void listPlaylists().then(async (pls) => {
+    const heads = pls.flatMap((x) => x.tracks.slice(0, 4));
+    const byId = new Map((await enrichArtwork(heads)).map((tr) => [tr.id, tr]));
+    setPlaylists(pls.map((x) => ({ ...x,
+      tracks: x.tracks.map((tr, i) => (i < 4 && byId.get(tr.id)) || tr) })));
+  }); }, []);
   const item = (icon: string, label: string, fn: () => void) => (
     <button className="menu-item" onClick={() => { fn(); close(); }}><Icon name={icon} size={20} />{label}</button>);
   useEffect(() => {
@@ -1798,6 +1897,18 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [close]);
+  const addTo = async (p: Playlist) => {
+    if (p.id == null || addState[p.id]) return; // double-tap guard
+    setAddState((s) => ({ ...s, [p.id!]: 'busy' }));
+    try {
+      const { playlist, added } = await addTrackToPlaylist(p.id, track);
+      scheduleLibrarySync();
+      setAddState((s) => ({ ...s, [p.id!]: added ? 'done' : 'already' }));
+      setPlaylists((pls) => pls.map((x) => (x.id === p.id ? playlist : x)));
+      showToast(fillName(added ? t.addedToPlaylist : t.alreadyInPlaylist, playlist.name), track.cover);
+      setTimeout(close, 750);
+    } catch { setAddState((s) => { const n = { ...s }; delete n[p.id!]; return n; }); }
+  };
   return <div className="sheet-backdrop" onClick={close}>
     <div className="sheet menu" role="dialog" aria-modal="true"
       aria-label={`${track.title} — ${track.artist}`}
@@ -1809,7 +1920,7 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
       {item('radio', t.startRadio, () => void startRadio(track))}
       <button className="menu-item" disabled={dl !== 'idle'} onClick={async () => {
         setDl('busy');
-        try { await downloadTrack(track, quality); setDl('done'); setTimeout(close, 700); }
+        try { await downloadTrack(track, quality); setDl('done'); showToast(t.downloaded, track.cover); setTimeout(close, 700); }
         catch { setDl('idle'); }
       }}>{dl === 'busy' ? <Spinner size={20} /> : <Icon name="download" size={20} />}{dl === 'done' ? t.downloaded : dl === 'busy' ? t.importing : t.download}</button>
       {track.artistId && item('compass', t.goArtist, () => go({ name: 'artist', id: track.artistId! }))}
@@ -1819,19 +1930,51 @@ function TrackMenu({ t, track, go, close }: { t: Strings; track: Track; go: (r: 
         else void navigator.clipboard?.writeText(`${d.text} ${d.url}`).catch(() => {}); })}
       {item('lyrics', t.lyrics, () => { usePlayer.getState().playTrack(track, [track]);
         window.dispatchEvent(new CustomEvent('mj-open-lyrics')); })}
-      {item('heart', t.favorites, () => { void db.favorites.put({ trackId: track.id, track, at: Date.now() })
-        .then(() => scheduleLibrarySync()); })}
       <button className="menu-item" onClick={async () => {
-        const id = await db.playlists.add({ name: track.title, createdAt: Date.now(), tracks: [track] });
-        scheduleLibrarySync(); close(); go({ name: 'playlist', id: id as number });
-      }}><Icon name="plus" size={20} />{t.newPlaylist}</button>
+        await db.favorites.put({ trackId: track.id, track, at: Date.now() });
+        scheduleLibrarySync(); showToast(fillName(t.addedToPlaylist, t.favorites), track.cover); close();
+      }}><Icon name="heart" size={20} />{t.favorites}</button>
+      {!creating
+        ? <button className="menu-item" onClick={() => setCreating(true)}>
+            <Icon name="plus" size={20} />{t.newPlaylist}</button>
+        : <div className="menu-create">
+            <input className="text-input" value={newName} autoFocus
+              onChange={(e) => setNewName(e.target.value)} placeholder={t.playlistName}
+              aria-label={t.playlistName} />
+            <button className="btn btn-primary" disabled={!newName.trim() || createBusy}
+              onClick={async () => {
+                setCreateBusy(true);
+                const { playlist, created } = await createPlaylist(newName.trim(), [track]);
+                scheduleLibrarySync();
+                showToast(fillName(created ? t.playlistCreated : t.addedToPlaylist, playlist.name), track.cover);
+                close();
+                if (playlist.id != null) go({ name: 'playlist', id: playlist.id });
+              }}>{t.create}</button>
+          </div>}
       {playlists.length > 0 && <p className="menu-label">{t.addPlaylist}</p>}
-      {playlists.map((p) => (
-        <button key={p.id} className="menu-item" onClick={async () => {
-          await db.playlists.put({ ...p, tracks: [...p.tracks, track] }); scheduleLibrarySync(); close();
-        }}><Icon name="plus" size={20} />{p.name}</button>))}
+      {playlists.map((p) => {
+        const state = p.id != null ? addState[p.id] : undefined;
+        const contains = p.tracks.some((tr) => trackKey(tr) === trackKey(track));
+        return (
+          <button key={p.uid || p.id} disabled={!!state}
+            className={`menu-item menu-playlist ${state === 'done' || state === 'already' ? 'menu-added' : ''}`}
+            aria-label={`${t.addPlaylist}: ${decode(p.name)}`}
+            onClick={() => void addTo(p)}>
+            <PlaylistCover playlist={p} className="menu-playlist-art" />
+            <span className="row-main">
+              <span className="row-title">{decode(p.name) || t.playlists}</span>
+              <span className="row-sub">{state === 'done' ? t.added
+                : state === 'already' || contains ? fillName(t.alreadyInPlaylist, p.name)
+                : `${p.tracks.length} ${t.tracks}`}</span>
+            </span>
+            <span className={`menu-add-state ${state || contains ? 'is-check' : ''}`} aria-hidden="true">
+              {state === 'busy' ? <Spinner size={18} />
+                : state || contains ? <Icon name="check" size={18} />
+                : <Icon name="plus" size={18} />}
+            </span>
+          </button>);
+      })}
       <button className="btn" onClick={close}>{t.cancel}</button>
     </div>
   </div>;
 }
-
