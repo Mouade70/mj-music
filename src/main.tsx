@@ -5,8 +5,10 @@ import { audio, isIntendedPlaying } from './store';
 import { applyUpdate, initPwa, setUpdateReady } from './pwa';
 import './styles.css';
 import './white-edge.css';
+import { initNative, isNativeApp } from './native';
 
 initPwa();
+initNative();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode><App /></StrictMode>,
@@ -20,7 +22,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
   setTimeout(() => shell.remove(), 300);
 }));
 
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !isNativeApp()) {
   let reloading = false;
   const reloadWhenSafe = () => {
     if (reloading) return;

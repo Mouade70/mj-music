@@ -1,4 +1,11 @@
-node_modules
-dist
-*.local
-.DS_Store
+node_modules/
+dist/
+.env
+.env.local
+android/local.properties
+android/app/build/
+android/build/
+android/.gradle/
+android/capacitor-cordova-android-plugins/build/
+*.keystore
+*.jks

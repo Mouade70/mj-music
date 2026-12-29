@@ -8,6 +8,7 @@
 
 import { decode } from '../types';
 import { fetchWithTimeout } from './timeout';
+import { apiBase } from '../native';
 
 export interface ImportItem {
   title: string;
@@ -334,7 +335,7 @@ export function parseAppleXML(text: string, name = 'Apple Music import'): Import
 export async function fetchViaImportApi(url: string): Promise<ImportedList> {
   let res: Response;
   try {
-    res = await fetchWithTimeout(`/api/import?url=${encodeURIComponent(url.trim())}`, {}, 45_000);
+    res = await fetchWithTimeout(`${apiBase()}/api/import?url=${encodeURIComponent(url.trim())}`, {}, 45_000);
   } catch {
     throw new TypeError('import api unreachable');
   }
