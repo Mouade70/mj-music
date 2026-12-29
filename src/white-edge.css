@@ -43,3 +43,18 @@ html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!i
 .shelf{min-height:0!important;background:transparent!important}
 .shelf:has(.skeleton){min-height:196px!important}
 .pick-card,.pick-card.skeleton{box-shadow:none!important;border:none!important}
+
+/* Round 4 — the "blind zone" (user, 2026-12-29): measured in
+   Chromium 390px RTL, every home shelf sat at x=40 width=350
+   instead of x=0 width=390, leaving a 40px strip on the left
+   where no element ever paints, cards starting at x=60.
+   Cause: the QA layer's .shelf{max-width:100%} caps the shelf at
+   the page content box (350px), defeating its negative
+   margin-inline bleed (-20px each side). In RTL the capped box
+   anchors to the right, so the blind strip lands on the left;
+   in LTR it lands on the right. Home is all shelves, the player
+   has none — hence home-only. Restore the bleed explicitly. */
+.shelf,.hscroll{
+  max-width:none!important;
+  width:calc(100% + var(--page-pad) * 2)!important;
+}
