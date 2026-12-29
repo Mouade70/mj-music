@@ -1,0 +1,16 @@
+/* White edge regression (2026-12-29, last 3 patches): the dock
+   scroll-edge fade painted a white gradient band over content,
+   shelf scrollbars/shadows clipped into a pale strip under the
+   cards, and rise-in transforms left a white sliver at the shelf
+   edge. None of these may paint again. */
+.dock::before{display:none!important}
+.shelf,.hscroll,.chip-row,.mood-row,.segmented{
+  scrollbar-width:none!important;-ms-overflow-style:none;
+  background:transparent}
+.shelf::-webkit-scrollbar,.hscroll::-webkit-scrollbar,
+.chip-row::-webkit-scrollbar,.mood-row::-webkit-scrollbar,
+.segmented::-webkit-scrollbar{
+  display:none!important;width:0!important;height:0!important}
+.pick-shelf{padding-block:0 4px}
+.pick-card,.pick-card.skeleton{box-shadow:none}
+.pick-shelf>*{animation:none!important}
