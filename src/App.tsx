@@ -187,11 +187,13 @@ export default function App() {
     <div className="app notranslate" translate="no">
       <div className="ban-screen" role="alertdialog" aria-modal="true">
         <Logo size={64} />
-        <h1>{lang === 'ar' ? 'حسابك محظور' : 'Your account is banned'}</h1>
-        <p>{lang === 'ar' ? 'ما تقدرش تستعمل MJ Music بهذا الحساب.' : 'You cannot use MJ Music with this account.'}</p>
+        <h1>{t.bannedTitle}</h1>
+        <p>{t.bannedSupport}</p>
         {banned.reason && <p className="dim">{banned.reason}</p>}
-        <button type="button" className="btn btn-primary" onClick={() => void signOut().then(() => location.reload())}>
-          {lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}</button>
+        <a className="btn btn-primary ban-support" href="mailto:djallelmouade06@gmail.com?subject=MJ%20Music%20ban%20appeal">
+          {t.contactSupport}<span dir="ltr">djallelmouade06@gmail.com</span></a>
+        <button type="button" className="btn btn-ghost" onClick={() => void signOut().then(() => location.reload())}>
+          {t.signOut}</button>
       </div>
     </div>
   );

@@ -72,6 +72,7 @@ export const fr: Record<string, string> = {
   account: 'Compte', profileSection: 'Profil', appearanceSection: 'Apparence', playbackSection: 'Lecture',
   librarySection: 'Bibliothèque', dataSection: 'Données', aboutSection: 'À propos', languageSection: 'Langue',
   signOut: 'Se déconnecter', syncNow: 'Synchroniser maintenant', checkEmail: 'Vérifiez votre boîte e-mail pour le code de vérification.',
+  bannedTitle: 'Vous avez été banni pour activité suspecte', bannedSupport: 'Si vous pensez qu’il y a un problème, contactez l’assistance.', contactSupport: 'Contacter l’assistance',
 };
 
 export const de: Record<string, string> = {
@@ -145,6 +146,7 @@ export const de: Record<string, string> = {
   account: 'Konto', profileSection: 'Profil', appearanceSection: 'Erscheinungsbild', playbackSection: 'Wiedergabe',
   librarySection: 'Mediathek', dataSection: 'Daten', aboutSection: 'Über', languageSection: 'Sprache',
   signOut: 'Abmelden', syncNow: 'Jetzt synchronisieren', checkEmail: 'Prüfe dein E-Mail-Postfach auf den Bestätigungscode.',
+  bannedTitle: 'Du wurdest wegen verdächtiger Aktivitäten gesperrt', bannedSupport: 'Wenn du glaubst, dass ein Problem vorliegt, kontaktiere den Support.', contactSupport: 'Support kontaktieren',
 };
 
 export const es: Record<string, string> = {
@@ -218,4 +220,5 @@ export const es: Record<string, string> = {
   account: 'Cuenta', profileSection: 'Perfil', appearanceSection: 'Apariencia', playbackSection: 'Reproducción',
   librarySection: 'Biblioteca', dataSection: 'Datos', aboutSection: 'Acerca de', languageSection: 'Idioma',
   signOut: 'Cerrar sesión', syncNow: 'Sincronizar ahora', checkEmail: 'Revisa tu correo electrónico para ver el código de verificación.',
+  bannedTitle: 'Has sido bloqueado por actividad sospechosa', bannedSupport: 'Si crees que hay un problema, contacta con soporte.', contactSupport: 'Contactar con soporte',
 };

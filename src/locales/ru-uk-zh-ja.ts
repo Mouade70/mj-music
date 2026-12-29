@@ -72,6 +72,7 @@ export const ru: Record<string, string> = {
   playbackSection: 'Воспроизведение', librarySection: 'Медиатека и данные', dataSection: 'Данные',
   aboutSection: 'О приложении', languageSection: 'Язык', signOut: 'Выйти',
   syncNow: 'Синхронизировать', checkEmail: 'Проверьте почту — там код подтверждения.',
+  bannedTitle: 'Вы заблокированы за подозрительную активность', bannedSupport: 'Если вы считаете, что произошла ошибка, обратитесь в поддержку.', contactSupport: 'Связаться с поддержкой',
 };
 
 export const uk: Record<string, string> = {
@@ -146,6 +147,7 @@ export const uk: Record<string, string> = {
   playbackSection: 'Відтворення', librarySection: 'Медіатека й дані', dataSection: 'Дані',
   aboutSection: 'Про застосунок', languageSection: 'Мова', signOut: 'Вийти',
   syncNow: 'Синхронізувати', checkEmail: 'Перевірте пошту — там код підтвердження.',
+  bannedTitle: 'Вас заблоковано через підозрілу активність', bannedSupport: 'Якщо ви вважаєте, що сталася помилка, зверніться до підтримки.', contactSupport: 'Звернутися до підтримки',
 };
 
 export const zh: Record<string, string> = {
@@ -220,6 +222,7 @@ export const zh: Record<string, string> = {
   playbackSection: '播放', librarySection: '资料库与数据', dataSection: '数据',
   aboutSection: '关于', languageSection: '语言', signOut: '退出登录',
   syncNow: '立即同步', checkEmail: '请查收邮箱中的验证码。',
+  bannedTitle: '您因可疑活动已被封禁', bannedSupport: '如果您认为有问题，请联系支持。', contactSupport: '联系支持',
 };
 
 export const ja: Record<string, string> = {
@@ -294,4 +297,5 @@ export const ja: Record<string, string> = {
   playbackSection: '再生', librarySection: 'ライブラリとデータ', dataSection: 'データ',
   aboutSection: 'アプリについて', languageSection: '言語', signOut: 'サインアウト',
   syncNow: '今すぐ同期', checkEmail: '確認コードが記載されたメールを確認してください。',
+  bannedTitle: '不審なアクティビティのため、アカウントが停止されました', bannedSupport: '問題があると思われる場合は、サポートにお問い合わせください。', contactSupport: 'サポートに問い合わせる',
 };
