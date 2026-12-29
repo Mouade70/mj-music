@@ -43,18 +43,21 @@ async function apiFetch<T>(path: string): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i < INSTANCES.length; i++) {
     const base = INSTANCES[(lastGood + i) % INSTANCES.length];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 9000);
       const res = await fetch(base + path, { signal: ctrl.signal });
-      clearTimeout(timer);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (!json?.success || json.data == null) throw new Error('bad payload');
       lastGood = (lastGood + i) % INSTANCES.length;
       cache.set(path, json.data);
       return json.data as T;
-    } catch (e) { lastErr = e; }
+    } catch (e) { lastErr = e; } finally {
+      // Always release the timer — including fetch/JSON failures, where
+      // the old success-path clearTimeout was never reached.
+      clearTimeout(timer);
+    }
   }
   throw lastErr instanceof Error ? lastErr : new Error('All music sources are unreachable');
 }

@@ -265,22 +265,58 @@ export async function signOut() {
   saveSession(null);
 }
 
-async function forceRefresh(): Promise<Session> {
+/**
+ * Single-flight: concurrent callers share ONE refresh promise.
+ * Refresh tokens rotate — parallel refreshes with the same token
+ * race, and the loser can invalidate the winner's session.
+ */
+export function singleFlight<T>(fn: () => Promise<T>): () => Promise<T> {
+  let inflight: Promise<T> | null = null;
+  return () => {
+    if (!inflight) {
+      inflight = fn().finally(() => { inflight = null; });
+    }
+    return inflight;
+  };
+}
+
+let refreshInflight: Promise<Session> | null = null;
+let refreshTokenInFlight = '';
+
+function refreshSession(): Promise<Session> {
   const s = loadSession();
-  if (!s?.refreshToken) throw new Error('signed-out');
-  const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: s.refreshToken });
-  const next = { ...s, ...sessionFrom(data), userId: s.userId || sessionFrom(data).userId, email: s.email || sessionFrom(data).email };
-  saveSession(next);
-  return next;
+  if (!s?.refreshToken) return Promise.reject(new Error('signed-out'));
+  // Join the in-flight refresh for this token instead of racing it.
+  if (refreshInflight && refreshTokenInFlight === s.refreshToken) return refreshInflight;
+  const token = s.refreshToken;
+  refreshTokenInFlight = token;
+  refreshInflight = (async () => {
+    const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: token });
+    const parsed = sessionFrom(data);
+    const current = loadSession();
+    // Signed out (or signed in as someone else) while refreshing:
+    // never resurrect/overwrite that newer state.
+    if (!current || current.refreshToken !== token) {
+      if (current) return current;
+      throw new Error('signed-out');
+    }
+    const next = { ...current, ...parsed, userId: current.userId || parsed.userId, email: current.email || parsed.email };
+    saveSession(next);
+    return next;
+  })().finally(() => {
+    if (refreshTokenInFlight === token) { refreshInflight = null; refreshTokenInFlight = ''; }
+  });
+  return refreshInflight;
+}
+
+async function forceRefresh(): Promise<Session> {
+  return refreshSession();
 }
 async function freshToken(): Promise<Session> {
   const s = loadSession();
   if (!s) throw new Error('signed-out');
   if (Date.now() < s.expiresAt - 60_000 || !s.refreshToken) return s;
-  const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: s.refreshToken });
-  const next = { ...s, ...sessionFrom(data), userId: s.userId, email: s.email };
-  saveSession(next);
-  return next;
+  return refreshSession();
 }
 
 /** PostgREST call. RLS decides what this token may touch. */

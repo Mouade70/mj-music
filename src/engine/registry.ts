@@ -40,11 +40,31 @@ export interface ArtistEvidence {
   image?: string;
   /** How many catalogues actually answered (0 = all unreachable). */
   answered: number;
+  /** How many catalogues were tried but unreachable. A negative
+   *  verdict is only conclusive when nothing was unreachable. */
+  unreachable?: number;
+}
+export type RegistryStatus = 'verified' | 'unknown' | 'unreachable' | 'inconclusive';
+
+/**
+ * Per-artist verdict. `unknown` = catalogues answered and the artist
+ * is not verifiably there (drop). `unreachable` = nothing answered
+ * (keep, no badge). `inconclusive` = some answered negatively but
+ * another catalogue that could verify alone was unreachable (keep,
+ * no badge) — one artist's outage must not drop another's tracks,
+ * and a partial outage must not read as absence.
+ */
+export function registryStatus(ev: ArtistEvidence): RegistryStatus {
+  if (judgeArtistEvidence(ev)) return 'verified';
+  if (!ev.answered) return 'unreachable';
+  if ((ev.unreachable ?? 0) > 0) return 'inconclusive';
+  return 'unknown';
 }
 export interface ArtistRecord extends ArtistEvidence {
   name: string;
   key: string;
   verified: boolean;
+  status?: RegistryStatus;
   sources: string[];
   /** Core titles from the artist's official discography (Deezer top +
    *  iTunes lookup). A shelf track must be a real recording of theirs,
@@ -176,8 +196,10 @@ function cached(key: string): ArtistRecord | null {
   loadLs();
   const hit = mem.get(key);
   if (!hit) return null;
+  const status = hit.rec.status ?? registryStatus(hit.rec);
+  if (status === 'unreachable' || status === 'inconclusive') return null;
   const ttl = hit.rec.verified ? POS_TTL : NEG_TTL;
-  return Date.now() - hit.at < ttl ? hit.rec : null;
+  return Date.now() - hit.at < ttl ? { ...hit.rec, status } : null;
 }
 
 /** Look one artist up in the authoritative catalogues (cached). */
@@ -188,13 +210,14 @@ export async function lookupArtist(rawName: string): Promise<ArtistRecord> {
   const hit = cached(key);
   if (hit) return hit;
 
-  const ev: ArtistEvidence = { answered: 0 };
+  const ev: ArtistEvidence = { answered: 0, unreachable: 0 };
   const [itunes, deezer] = await Promise.allSettled([lookupItunes(name, key), lookupDeezer(name, key)]);
   if (itunes.status === 'fulfilled') { ev.answered++; if (itunes.value) ev.itunesId = itunes.value; }
+  else ev.unreachable = (ev.unreachable ?? 0) + 1;
   if (deezer.status === 'fulfilled') {
     ev.answered++;
     if (deezer.value) { ev.deezerId = deezer.value.id; ev.deezerFans = deezer.value.fans; ev.deezerAlbums = deezer.value.albums; if (deezer.value.image) ev.image = deezer.value.image; }
-  }
+  } else ev.unreachable = (ev.unreachable ?? 0) + 1;
   // MusicBrainz only as tie-breaker for a single weak catalogue hit —
   // it is rate-limited (1 req/s) and must not slow the common path.
   const catalogues = [ev.itunesId, ev.deezerId].filter(Boolean).length;
@@ -203,15 +226,19 @@ export async function lookupArtist(rawName: string): Promise<ArtistRecord> {
       const mb = await lookupMusicBrainz(name, key);
       ev.answered++;
       if (mb) ev.musicbrainzId = mb;
-    } catch { /* tie-breaker unavailable: verdict stands */ }
+    } catch { ev.unreachable = (ev.unreachable ?? 0) + 1; }
   }
   const sources = [
     ev.itunesId ? 'itunes' : '', ev.deezerId ? 'deezer' : '', ev.musicbrainzId ? 'musicbrainz' : '',
   ].filter(Boolean);
   const verified = judgeArtistEvidence(ev);
   const discography = verified ? await fetchDiscography(ev) : undefined;
-  const rec: ArtistRecord = { name, key, verified, sources, discography, ...ev };
-  if (ev.answered > 0) { mem.delete(key); mem.set(key, { rec, at: Date.now() }); while (mem.size > 600) mem.delete(mem.keys().next().value as string); saveLs(); }
+  const status = registryStatus(ev);
+  const rec: ArtistRecord = { name, key, verified, status, sources, discography, ...ev };
+  // Cache only conclusive verdicts: an inconclusive/unreachable
+  // negative cached for days would keep dropping a real artist
+  // long after the catalogue recovered.
+  if (status === 'verified' || status === 'unknown') { mem.delete(key); mem.set(key, { rec, at: Date.now() }); while (mem.size > 600) mem.delete(mem.keys().next().value as string); saveLs(); }
   return rec;
 }
 
@@ -253,7 +280,6 @@ export async function filterToRegistry<T extends Track>(
   const clean = tracks.filter((t) => !nonOriginalReason(t, q));
   const need = clean.filter((t) => !(t.verified || t.official || t.artistVerified));
   const records = need.length ? await verifyArtists(need.map((t) => t.artist)) : new Map();
-  const anyAnswered = [...records.values()].some((r) => r.answered > 0);
   const qKey = artistKey(q);
   return clean.flatMap((t) => {
     if (t.verified || t.official || t.artistVerified)
@@ -261,7 +287,11 @@ export async function filterToRegistry<T extends Track>(
     const rec = records.get(artistKey(t.artist));
     if (rec?.verified && inDiscography(t.title, rec.discography))
       return [{ ...t, artistVerified: true, artistSources: rec.sources, artistFans: rec.deezerFans }];
-    if (!anyAnswered) return [t]; // catalogues unreachable: degrade, no badge
+    // Per-artist decision: THIS artist's catalogues unreachable or
+    // inconclusive -> degrade (keep, no badge). Another artist
+    // answering must not turn this one's outage into a drop.
+    const status = rec ? (rec.status ?? registryStatus(rec)) : 'unreachable';
+    if (status === 'unreachable' || status === 'inconclusive') return [t];
     if (opts.explicitArtistQuery && qKey && artistKey(t.artist) === qKey) return [t];
     return [];
   });

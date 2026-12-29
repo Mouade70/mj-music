@@ -74,68 +74,127 @@ function normalize(a: Float32Array): Float32Array {
   return out;
 }
 
-/** Frame analysis of decoded PCM. Pure — unit-testable in Node. */
+/**
+ * Streaming frame analysis. PCM arrives in bounded chunks (ring
+ * buffer of a few thousand samples); only per-frame features
+ * (~40/s, two Float32Arrays) accumulate. Peak PCM memory is the
+ * ring + one incoming chunk, never the whole song — the old path
+ * held the compressed buffer + AudioBuffer + two full channel
+ * copies + the worker's copies at once.
+ */
+export class PcmFeatureStream {
+  private readonly hop: number;
+  private readonly win: number;
+  private readonly hopSec = 0.025;
+  private readonly cap = 1 << 15;
+  private readonly ringL = new Float32Array(1 << 15);
+  private readonly ringR = new Float32Array(1 << 15);
+  private total = 0; // samples received
+  private nextFrame = 0; // absolute sample index of next frame start
+  private readonly noveltyRaw: number[] = [];
+  private readonly activityRaw: number[] = [];
+  private prevSpec: Float32Array | null = null;
+  private prevEnergy = 0;
+  private readonly re: Float32Array;
+  private readonly im: Float32Array;
+  private readonly hann: Float32Array;
+  private readonly loBin: number;
+  private readonly hiBin: number;
+
+  private readonly sampleRate: number;
+  constructor(sampleRate: number) {
+    this.sampleRate = sampleRate;
+    this.hop = Math.max(1, Math.round(sampleRate * this.hopSec));
+    this.win = sampleRate <= 12000 ? 512 : 1024;
+    this.re = new Float32Array(this.win);
+    this.im = new Float32Array(this.win);
+    this.hann = new Float32Array(this.win);
+    for (let i = 0; i < this.win; i++) this.hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (this.win - 1)));
+    const binHz = sampleRate / this.win;
+    this.loBin = Math.max(1, Math.floor(300 / binHz));
+    this.hiBin = Math.min(this.win / 2 - 1, Math.ceil(3400 / binHz));
+  }
+
+  /** Samples of PCM currently retained (ring occupancy bound). */
+  get retainedSamples(): number { return Math.min(this.total - this.nextFrame, this.cap); }
+
+  push(left: Float32Array, right: Float32Array = left): void {
+    let offset = 0;
+    while (offset < left.length) {
+      const room = this.cap - (this.total - this.nextFrame);
+      const n = Math.min(left.length - offset, Math.max(1, room));
+      for (let i = 0; i < n; i++) {
+        const at = (this.total + i) % this.cap;
+        this.ringL[at] = left[offset + i];
+        this.ringR[at] = right[offset + i] ?? left[offset + i];
+      }
+      this.total += n;
+      offset += n;
+      this.emitFrames();
+    }
+  }
+
+  private emitFrames(): void {
+    while (this.nextFrame + this.win <= this.total) {
+      const start = this.nextFrame;
+      let sideEnergy = 0;
+      for (let i = 0; i < this.win; i++) {
+        const at = (start + i) % this.cap;
+        const l = this.ringL[at], r = this.ringR[at];
+        this.re[i] = ((l + r) / 2) * this.hann[i]; // centre = lead vocal
+        this.im[i] = 0;
+        const side = (l - r) / 2;
+        sideEnergy += side * side;
+      }
+      fftMag(this.re, this.im);
+      const spec = new Float32Array(this.hiBin - this.loBin + 1);
+      let band = 0, flux = 0;
+      for (let b = this.loBin; b <= this.hiBin; b++) {
+        const mag = Math.hypot(this.re[b], this.im[b]) / this.win;
+        spec[b - this.loBin] = mag;
+        band += mag;
+        if (this.prevSpec) flux += Math.max(0, mag - this.prevSpec[b - this.loBin]);
+      }
+      const centreRatio = band / (band + Math.sqrt(sideEnergy / this.win) * 8 + 1e-9);
+      this.activityRaw.push(band * (0.35 + 0.65 * centreRatio));
+      this.noveltyRaw.push(flux * (0.4 + 0.6 * centreRatio) + Math.max(0, band - this.prevEnergy) * 0.5);
+      this.prevSpec = spec;
+      this.prevEnergy = band;
+      this.nextFrame += this.hop;
+    }
+  }
+
+  finish(): AudioFeatures {
+    const activity = Float32Array.from(this.activityRaw);
+    const smooth = new Float32Array(activity.length);
+    for (let f = 0; f < activity.length; f++) {
+      let sum = 0, c = 0;
+      for (let k = -2; k <= 2; k++) {
+        const j = f + k;
+        if (j >= 0 && j < activity.length) { sum += activity[j]; c++; }
+      }
+      smooth[f] = sum / c;
+    }
+    return {
+      hop: this.hopSec,
+      novelty: normalize(Float32Array.from(this.noveltyRaw)),
+      activity: normalize(smooth),
+      duration: this.total / this.sampleRate,
+    };
+  }
+}
+
+/** Frame analysis of decoded PCM. Pure — unit-testable in Node.
+ *  Feeds the streaming analyser in slices; no channel copies. */
 export function analyzePcm(channels: Float32Array[], sampleRate: number): AudioFeatures {
-  const len = channels[0]?.length ?? 0;
-  const hopSec = 0.025;
-  const hop = Math.max(1, Math.round(sampleRate * hopSec));
-  const win = 1024;
-  const frames = Math.max(0, Math.floor((len - win) / hop));
-  const novelty = new Float32Array(frames);
-  const activity = new Float32Array(frames);
-  const left = channels[0];
-  const right = channels[1] ?? channels[0];
-  const re = new Float32Array(win);
-  const im = new Float32Array(win);
-  const hann = new Float32Array(win);
-  for (let i = 0; i < win; i++) hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (win - 1)));
-  const binHz = sampleRate / win;
-  const loBin = Math.max(1, Math.floor(300 / binHz));
-  const hiBin = Math.min(win / 2 - 1, Math.ceil(3400 / binHz));
-  let prevSpec: Float32Array | null = null;
-  let prevEnergy = 0;
-  for (let f = 0; f < frames; f++) {
-    const start = f * hop;
-    let sideEnergy = 0;
-    for (let i = 0; i < win; i++) {
-      const l = left[start + i] ?? 0;
-      const r = right[start + i] ?? 0;
-      re[i] = ((l + r) / 2) * hann[i]; // centre = lead vocal
-      im[i] = 0;
-      const side = (l - r) / 2;
-      sideEnergy += side * side;
-    }
-    fftMag(re, im);
-    const spec = new Float32Array(hiBin - loBin + 1);
-    let band = 0, flux = 0;
-    for (let b = loBin; b <= hiBin; b++) {
-      const mag = Math.hypot(re[b], im[b]) / win;
-      spec[b - loBin] = mag;
-      band += mag;
-      if (prevSpec) flux += Math.max(0, mag - prevSpec[b - loBin]);
-    }
-    const centreRatio = band / (band + Math.sqrt(sideEnergy / win) * 8 + 1e-9);
-    activity[f] = band * (0.35 + 0.65 * centreRatio);
-    novelty[f] = flux * (0.4 + 0.6 * centreRatio) + Math.max(0, band - prevEnergy) * 0.5;
-    prevSpec = spec;
-    prevEnergy = band;
+  const stream = new PcmFeatureStream(sampleRate);
+  const left = channels[0] ?? new Float32Array(0);
+  const right = channels[1] ?? left;
+  const SLICE = sampleRate * 2;
+  for (let o = 0; o < left.length; o += SLICE) {
+    stream.push(left.subarray(o, o + SLICE), right.subarray(o, o + SLICE));
   }
-  // Smooth activity a little (vocal phrases, not spikes).
-  const smooth = new Float32Array(frames);
-  for (let f = 0; f < frames; f++) {
-    let s = 0, c = 0;
-    for (let k = -2; k <= 2; k++) {
-      const j = f + k;
-      if (j >= 0 && j < frames) { s += activity[j]; c++; }
-    }
-    smooth[f] = s / c;
-  }
-  return {
-    hop: hopSec,
-    novelty: normalize(novelty),
-    activity: normalize(smooth),
-    duration: len / sampleRate,
-  };
+  return stream.finish();
 }
 
 const at = (a: Float32Array, hop: number, t: number): number => {
@@ -314,6 +373,51 @@ function applyCache(lines: LyricLine[], c: CachedAlign): LyricLine[] | null {
  * or null when alignment is unavailable/low-confidence (keep originals).
  * Uses the 96kbps Saavn variant when possible: same timing, 3x faster.
  */
+const ALIGN_MAX_COMPRESSED = 16 * 1024 * 1024;
+const ALIGN_MAX_SECONDS = 15 * 60;
+
+/** Stream the compressed audio with a hard cap, filling one
+ *  preallocated buffer when Content-Length is known (no chunk list
+ *  + merge copy). Compressed 96kbps is ~3MB; PCM is the big one. */
+async function fetchCapped(url: string): Promise<ArrayBuffer | null> {
+  const res = await fetch(url).catch(() => null);
+  if (!res?.ok) return null;
+  const declared = Number(res.headers.get('content-length')) || 0;
+  if (declared > ALIGN_MAX_COMPRESSED) return null;
+  if (!res.body?.getReader) {
+    const buf = await res.arrayBuffer().catch(() => null);
+    return buf && buf.byteLength <= ALIGN_MAX_COMPRESSED ? buf : null;
+  }
+  const reader = res.body.getReader();
+  if (declared > 0) {
+    const out = new Uint8Array(declared);
+    let filled = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      if (filled + value.byteLength > declared) { await reader.cancel().catch(() => {}); return null; }
+      out.set(value, filled);
+      filled += value.byteLength;
+    }
+    return filled === declared ? out.buffer : out.buffer.slice(0, filled);
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > ALIGN_MAX_COMPRESSED) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out.buffer;
+}
+
 export async function alignLyricsForTrack(
   trackId: string, streamUrl: string, lines: LyricLine[],
 ): Promise<LyricLine[] | null> {
@@ -324,34 +428,55 @@ export async function alignLyricsForTrack(
   }
   if (!streamUrl) return null;
   const url = streamUrl.replace(/_(320|160)\.mp4/, '_96.mp4');
-  const res = await fetch(url).catch(() => null);
-  if (!res?.ok) return null;
-  const buf = await res.arrayBuffer().catch(() => null);
+  const buf = await fetchCapped(url);
   if (!buf || buf.byteLength < 100_000) return null;
-  const ctx = new OfflineAudioContext(2, 1, 22050);
+  // Decode at 11025Hz: vocal band is 300-3400Hz, so this halves PCM
+  // memory vs 22050 with no feature loss. decodeAudioData itself
+  // still materialises one AudioBuffer (browser API limit) — but we
+  // no longer copy both channels whole, nor ship them whole to the
+  // worker: 5s segments are transferred one at a time with ack
+  // backpressure, and the worker retains only features.
+  const ctx = new OfflineAudioContext(2, 1, 11025);
   const decoded = await ctx.decodeAudioData(buf).catch(() => null);
-  if (!decoded) return null;
-  const channels: Float32Array[] = [];
-  for (let c = 0; c < Math.min(2, decoded.numberOfChannels); c++) {
-    channels.push(decoded.getChannelData(c).slice());
-  }
-  const result = await new Promise<AlignResult | null>((resolve) => {
+  if (!decoded || decoded.duration > ALIGN_MAX_SECONDS) return null;
+  const left = decoded.getChannelData(0);
+  const right = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : left;
+  const segment = decoded.sampleRate * 5;
+
+  const runInline = (): AlignResult | null => {
     try {
-      const worker = new Worker(new URL('./align.worker.ts', import.meta.url), { type: 'module' });
-      const timer = setTimeout(() => { worker.terminate(); resolve(null); }, 30_000);
-      worker.onmessage = (e: MessageEvent<AlignResult>) => {
-        clearTimeout(timer); worker.terminate(); resolve(e.data);
-      };
-      worker.onerror = () => { clearTimeout(timer); worker.terminate(); resolve(null); };
+      const stream = new PcmFeatureStream(decoded.sampleRate);
+      for (let o = 0; o < left.length; o += segment) {
+        stream.push(left.subarray(o, o + segment), right.subarray(o, o + segment));
+      }
+      return alignLines(lines, stream.finish());
+    } catch { return null; }
+  };
+
+  const result = await new Promise<AlignResult | null>((resolve) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./align.worker.ts', import.meta.url), { type: 'module' });
+    } catch { resolve(runInline()); return; }
+    const timer = setTimeout(() => { worker.terminate(); resolve(null); }, 60_000);
+    let offset = 0;
+    const sendNext = () => {
+      if (offset >= left.length) { worker.postMessage({ type: 'finish' }); return; }
+      const l = left.slice(offset, offset + segment);
+      const r = right === left ? l : right.slice(offset, offset + segment);
+      offset += segment;
       worker.postMessage(
-        { channels, sampleRate: decoded.sampleRate, lines },
-        channels.map((c) => c.buffer),
+        { type: 'chunk', left: l, right: r },
+        r === l ? [l.buffer] : [l.buffer, r.buffer],
       );
-    } catch {
-      // Worker unavailable: run inline (still correct, may jank briefly).
-      try { resolve(alignLines(lines, analyzePcm(channels, decoded.sampleRate))); }
-      catch { resolve(null); }
-    }
+    };
+    worker.onmessage = (e: MessageEvent<{ type?: string } & AlignResult>) => {
+      if (e.data?.type === 'ack') { sendNext(); return; }
+      clearTimeout(timer); worker.terminate(); resolve(e.data);
+    };
+    worker.onerror = () => { clearTimeout(timer); worker.terminate(); resolve(runInline()); };
+    worker.postMessage({ type: 'start', sampleRate: decoded.sampleRate, lines });
+    sendNext();
   });
   if (!result?.applied) return null;
   writeCache(trackId, result.lines, result);

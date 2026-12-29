@@ -136,14 +136,82 @@ export function resumeDecision(
   status: number,
   received: number,
   contentRange: string | null,
+  expectedTotal?: number,
 ): 'append' | 'restart' | 'fail' {
-  if (received <= 0) return status === 200 || status === 206 ? 'restart' : 'fail';
+  if (received < 0 || (expectedTotal != null && received > expectedTotal)) return 'fail';
+  if (received <= 0) {
+    if (status === 206) {
+      const range = parseContentRange(contentRange);
+      return range && isValidRange(range, expectedTotal) && range.start === 0 ? 'restart' : 'fail';
+    }
+    return status === 200 ? 'restart' : 'fail';
+  }
   if (status === 200) return 'restart';
   if (status === 206) {
     const range = parseContentRange(contentRange);
-    return range && range.start === received ? 'append' : 'fail';
+    return range && range.start === received && isValidRange(range, expectedTotal) ? 'append' : 'fail';
   }
   return 'fail';
+}
+
+/** A Content-Range is only believable when end >= start, end < total
+ *  (when total is known), and it agrees with the total we already
+ *  recorded for this partial. Anything else is a corrupt/mismatched
+ *  resume and must not be appended to stored bytes. */
+export function isValidRange(
+  range: { start: number; end: number; total?: number },
+  expectedTotal?: number,
+): boolean {
+  if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end)) return false;
+  if (range.start < 0 || range.end < range.start) return false;
+  if (range.total != null) {
+    if (!Number.isSafeInteger(range.total) || range.total <= 0) return false;
+    if (range.end >= range.total) return false;
+    if (expectedTotal != null && range.total !== expectedTotal) return false;
+  }
+  if (expectedTotal != null && range.end >= expectedTotal) return false;
+  return true;
+}
+
+/**
+ * Exact byte count this response body must deliver, from its headers:
+ * 206 -> Content-Range end-start+1; 200 -> Content-Length. Returns
+ * undefined when the server gives no trustworthy length, and -1 when
+ * the headers contradict each other (range length != content-length,
+ * or the range would run past the known total).
+ */
+export function expectedResponseBytes(
+  status: number,
+  contentRange: string | null,
+  contentLength: string | null,
+  alreadyReceived = 0,
+  expectedTotal?: number,
+): number | undefined {
+  const length = Number(contentLength);
+  const hasLength = Number.isSafeInteger(length) && length >= 0 && contentLength != null && contentLength !== '';
+  if (status === 206) {
+    const range = parseContentRange(contentRange);
+    if (!range || !isValidRange(range, expectedTotal)) return -1;
+    const span = range.end - range.start + 1;
+    if (hasLength && length !== span) return -1;
+    if (expectedTotal != null && alreadyReceived + span > expectedTotal) return -1;
+    return span;
+  }
+  if (status === 200) {
+    if (!hasLength) return undefined;
+    if (expectedTotal != null && length !== expectedTotal) return -1;
+    return length;
+  }
+  return -1;
+}
+
+/** Final size verdict: exact match required when total is known —
+ *  oversize is corruption, not a bonus. */
+export function sizeVerdict(size: number, total?: number): 'ok' | 'short' | 'oversize' {
+  if (total == null) return size > 0 ? 'ok' : 'short';
+  if (size < total) return 'short';
+  if (size > total) return 'oversize';
+  return 'ok';
 }
 
 const abortError = () => {
@@ -170,7 +238,9 @@ async function downloadOnce(
 
   // Resume state from a previous attempt at the same quality.
   let partial = await downloadsDb.partials.get(track.id).catch(() => undefined);
-  if (partial && (partial.quality !== quality || !partial.blob?.size)) {
+  if (partial && (partial.quality !== quality || !partial.blob?.size
+    || partial.received !== partial.blob.size
+    || (partial.total != null && partial.received > partial.total))) {
     await downloadsDb.partials.delete(track.id).catch(() => {});
     partial = undefined;
   }
@@ -198,13 +268,25 @@ async function downloadOnce(
 
   const retries = opts.retries ?? 3;
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  let failures = 0;
+  // Iterations are not only failures: a server may answer a resume
+  // with a capped 206 chunk, so keep requesting the next range until
+  // the known total is reached (bounded, failures still capped).
+  for (let attempt = 0; attempt < 100; attempt++) {
     if (opts.signal?.aborted) throw abortError();
+    // Snapshot so a corrupt/oversize response can be rejected without
+    // poisoning the stored partial with its bytes.
+    const snap = { received, chunks: [...chunks], total };
     try {
       const headers: Record<string, string> = {};
       if (received > 0) headers.Range = `bytes=${received}-`;
       const res = await fetch(url, { headers, signal: opts.signal });
-      const decision = resumeDecision(res.status, received, res.headers.get('content-range'));
+      if (res.status === 416 && received > 0 && total == null) {
+        total = received; // range probe past EOF: we already hold it all
+        lastError = null;
+        break;
+      }
+      const decision = resumeDecision(res.status, received, res.headers.get('content-range'), total);
       if (decision === 'fail') {
         throw new Error(`Download failed (HTTP ${res.status}). Try again or pick another quality.`);
       }
@@ -214,15 +296,23 @@ async function downloadOnce(
         total = undefined;
       }
       const range = parseContentRange(res.headers.get('content-range'));
+      // Header cross-validation BEFORE reading the body: range span,
+      // content-length and the recorded total must all agree.
+      const expected = expectedResponseBytes(
+        res.status, res.headers.get('content-range'),
+        res.headers.get('content-length'), received, total);
+      if (expected === -1) {
+        throw new Error('Download source sent inconsistent size headers. Try again or pick another quality.');
+      }
+      const attemptStart = received;
+      const attemptExpected = expected;
       total =
         range?.total ??
-        (Number(res.headers.get('content-length')) || undefined) ??
+        (res.status === 200 ? (Number(res.headers.get('content-length')) || undefined) : undefined) ??
         total;
-      // A 206 without a total in Content-Range: content-length is the rest.
-      if (res.status === 206 && !range?.total) {
-        const rest = Number(res.headers.get('content-length'));
-        if (rest) total = received + rest;
-      }
+      // A 206 without a stated total does NOT prove end-of-file (the
+      // server may cap chunks): total stays unknown and the loop
+      // probes the next range; a 416 then proves completion.
       type = res.headers.get('content-type') || type;
 
       if (res.body && typeof res.body.getReader === 'function') {
@@ -232,6 +322,14 @@ async function downloadOnce(
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
+            if (attemptExpected != null && received - attemptStart + value.byteLength > attemptExpected) {
+              await reader.cancel().catch(() => {});
+              throw new Error('Download source sent more bytes than it promised.');
+            }
+            if (total != null && received + value.byteLength > total) {
+              await reader.cancel().catch(() => {});
+              throw new Error('Download source sent more bytes than the file size.');
+            }
             chunks.push(value);
             received += value.byteLength;
             sincePersist += value.byteLength;
@@ -250,10 +348,19 @@ async function downloadOnce(
         }
       } else {
         const blob = await res.blob();
+        if ((attemptExpected != null && blob.size !== attemptExpected)
+          || (total != null && received + blob.size > total)) {
+          throw new Error('Download source sent an unexpected number of bytes.');
+        }
         chunks = received ? [...chunks, blob] : [blob];
         received += blob.size;
       }
+      if (attemptExpected != null && received - attemptStart !== attemptExpected) {
+        throw new Error('Download interrupted — progress saved, tap download to resume.');
+      }
       lastError = null;
+      if (total != null && received < total) { await persistPartial(); continue; }
+      if (total == null && res.status === 206) { await persistPartial(); continue; }
       break;
     } catch (e) {
       if (opts.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
@@ -262,10 +369,18 @@ async function downloadOnce(
         throw abortError();
       }
       lastError = e instanceof Error ? e : new Error('Download failed.');
-      await persistPartial();
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      // Corrupt/oversize responses must not poison the partial: roll
+      // back to the pre-attempt bytes before persisting/retrying.
+      if (/more bytes|inconsistent size|unexpected number/.test(lastError.message)
+        || (total != null && received > total)) {
+        received = snap.received;
+        chunks = snap.chunks;
+        total = snap.total;
       }
+      await persistPartial();
+      failures++;
+      if (failures > retries) break;
+      await new Promise((r) => setTimeout(r, 600 * failures));
     }
   }
   if (lastError) {
@@ -278,9 +393,16 @@ async function downloadOnce(
 
   const blob = new Blob(chunks, { type });
   if (!blob.size) throw new Error('Download came back empty. Try again.');
-  if (total && blob.size < total) {
+  const verdict = sizeVerdict(blob.size, total);
+  if (verdict === 'short') {
     await persistPartial();
     throw new Error('Download interrupted — progress saved, tap download to resume.');
+  }
+  if (verdict === 'oversize') {
+    // Never store a blob bigger than the file it claims to be, and
+    // drop the corrupt partial so the next attempt starts clean.
+    await downloadsDb.partials.delete(track.id).catch(() => {});
+    throw new Error('Download was corrupted (larger than the source file). Try again.');
   }
 
   const row: DownloadRow = {
@@ -479,7 +601,7 @@ export function exportFilename(track: Track, blobType?: string): string {
   const ext = EXT_BY_TYPE[(blobType || '').split(';')[0].trim().toLowerCase()] || 'm4a';
   const base = `${track.artist} - ${track.title}`
     // eslint-disable-next-line no-control-regex -- strip control chars from filenames
-    .replace(/[\\/:*?"<>| -]/g, ' ')
+    .replace(/[\\/:*?"<>|\u0000-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120)
