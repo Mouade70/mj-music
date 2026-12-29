@@ -321,9 +321,35 @@ function transliterateWord(word: string): string {
  * their real catalogue name; loanwords use their real English spelling;
  * everything else gets phonetic mapping (ق=g, ي=i, و=o — كينق -> king).
  */
+/** Famous Arabic song titles whose catalogue spelling is not guessable
+ *  from phonetics (تملي معاك -> "tmli maak" finds nothing; Tamally Maak
+ *  is the real catalogue title). Checked before artist substitution. */
+const KNOWN_SONGS: Record<string, string> = {
+  'تملي معاك': 'Tamally Maak', 'نور العين': 'Nour El Ain',
+  'قصاد عيني': 'Qusad Einy', 'قساد عيني': 'Qusad Einy',
+  'الليلة': 'El Leila', 'حبيبي يا نور العين': 'Habibi Ya Nour El Ain',
+  'معلم': 'LM3ALLEM', 'المعلم': 'LM3ALLEM', 'انتي': 'Enty',
+  'بشرة خير': 'Boshret Kheir', 'تلات دقات': '3 Daqat',
+  'الغزالة رايقة': 'El Ghazala Ray2a', 'اختياراتي': 'Ekhtiyaratty',
+  'حبيبة قلبي': 'Habibet Albi', 'يا بنت قلبي': 'Ya Bent Albi',
+  'على بالي': 'Ala Baly', 'قمرين': 'Amarain', 'ليلي نهاري': 'Leily Nahary',
+  'دي دي': 'Didi', 'عبد القادر': 'Abdel Kader', 'عايشة': 'Aicha',
+  'سيدي منصور': 'Sidi Mansour', 'يا رايح': 'Ya Rayah',
+  'نسم علينا الهوى': 'Nassam Alayna El Hawa', 'كيفك انت': 'Kifak Inta',
+  'حلوة يا بلدي': 'Helwa Ya Baladi', 'زهرة المدائن': 'Zahrat El Madaen',
+  'الف ليلة وليلة': 'Alf Leila We Leila', 'انت عمري': 'Enta Omry',
+  'لسه فاكر': 'Lessa Faker', 'اهواك': 'Ahwak', 'جانا الهوى': 'Gana El Hawa',
+  'مهرجان': 'Mahragan', 'بنت الجيران': 'Bent El Geran',
+  'عود البطل': 'Oud El Batal', 'شيماء': 'Shaimaa',
+  'دلع': 'Dalaa', 'وحشتيني': 'Wahashtini', 'كلمات': 'Kalimat',
+  'احبك جدا': 'Ohebboka Jeddan', 'زيديني عشقا': 'Zidini Ishqan',
+};
+
 export function transliterateArabic(s: string): string {
   const trimmed = (s || '').trim();
   if (!hasArabic(trimmed)) return trimmed;
+  const song = KNOWN_SONGS[trimmed] || KNOWN_SONGS[norm(trimmed)];
+  if (song) return song;
   const known = KNOWN_ARTISTS[trimmed] || KNOWN_ARTISTS[norm(trimmed)];
   if (known) return known;
   for (const [ar, latin] of Object.entries(KNOWN_ARTISTS)) {
@@ -356,15 +382,30 @@ function spellingAlternatives(latin: string): string[] {
  * for Arabic artists — "عمرو دياب" returns junk mixes there, verified live,
  * while iTunes understands the Arabic form natively).
  */
+const QUERY_STOP = new Set([
+  'song', 'songs', 'music', 'audio', 'official', 'lyrics', 'chanson',
+  'chansons', 'musique', 'اغنيه', 'اغاني', 'اغنية', 'أغنية', 'أغاني',
+  'موسيقى', 'كلمات', 'استمع', 'تحميل', 'mp3',
+]);
+
 export function queryVariants(query: string): string[] {
   const q = (query || '').trim().replace(/\s+/g, ' ');
   if (!q) return [];
   const out = [q];
+  // Accent-free form: "dernière danse" catalogues are split FR/US.
+  const plain = norm(q);
+  if (plain && plain !== q.toLowerCase() && /[^\x00-\x7F]/.test(q) && !hasArabic(q)) out.push(plain);
   if (hasArabic(q)) {
     const latin = transliterateArabic(q);
     if (latin && norm(latin) !== norm(q)) {
       out.push(latin, ...spellingAlternatives(latin));
     }
   }
-  return [...new Set(out)];
+  // Stopword-stripped form: "اغاني راي" / "lofi song" search the thing,
+  // not the word "song" (which floods results with titled-"Song" junk).
+  const stripped = tokens(q).filter((w) => !QUERY_STOP.has(w)).join(' ');
+  if (stripped && stripped !== plain && stripped.split(' ').length >= 1) {
+    out.push(hasArabic(stripped) ? transliterateArabic(stripped) : stripped);
+  }
+  return [...new Set(out.filter(Boolean))];
 }
