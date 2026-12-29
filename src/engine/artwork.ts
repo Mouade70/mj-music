@@ -68,8 +68,9 @@ function saveArtCache(): void {
   }, 500);
 }
 const inflight = new Map<string, Promise<string | null>>();
+const saavnInflight = new Map<string, Promise<string | null>>();
 let generation = 0;
-export function clearArtworkCache(): void { generation++; cache.clear(); artStamp.clear(); inflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
+export function clearArtworkCache(): void { generation++; cache.clear(); artStamp.clear(); inflight.clear(); saavnInflight.clear(); saavnInflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function fetchJson(url: string, ms = 8000): Promise<any> {
@@ -237,11 +238,21 @@ function lookup(want: Want, needCover = false): Promise<string | null> {
   if (cache.has(key)) {
     const hit = cache.get(key) ?? null;
     if (hit || !needCover) return Promise.resolve(hit);
-    // Cached miss but this track has NO cover: one Saavn attempt.
-    return saavnArt(want).then((art) => {
-      if (art) { cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache(); }
+    // Cached miss but this track has NO cover: one Saavn attempt,
+    // deduped across concurrent enrichments, and a failed attempt
+    // refreshes the negative stamp so it is not retried every enrich.
+    const pendingSaavn = saavnInflight.get(key);
+    if (pendingSaavn) return pendingSaavn;
+    let job!: Promise<string | null>;
+    job = saavnArt(want).then((art) => {
+      cache.set(key, art); artStamp.set(key, Date.now()); saveArtCache();
       return art;
-    }).catch(() => null);
+    }).catch(() => {
+      artStamp.set(key, Date.now()); saveArtCache(); // throttle retries
+      return null;
+    }).finally(() => { if (saavnInflight.get(key) === job) saavnInflight.delete(key); });
+    saavnInflight.set(key, job);
+    return job;
   }
   const pending = inflight.get(key);
   if (pending) return pending;

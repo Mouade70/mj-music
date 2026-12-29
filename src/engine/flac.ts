@@ -68,8 +68,7 @@ export function decimationStep(sampleRate: number): number {
 }
 
 /** Wrap 16-bit PCM parts in a WAV container. Pure + tested. */
-export function wavBlob(parts: Int16Array[], sampleRate: number, channels: number): Blob {
-  const dataBytes = parts.reduce((n, p) => n + p.byteLength, 0);
+export function wavHeader(dataBytes: number, sampleRate: number, channels: number): ArrayBuffer {
   const header = new ArrayBuffer(44);
   const v = new DataView(header);
   const ascii = (o: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
@@ -78,7 +77,68 @@ export function wavBlob(parts: Int16Array[], sampleRate: number, channels: numbe
   v.setUint16(22, channels, true); v.setUint32(24, sampleRate, true);
   v.setUint32(28, sampleRate * channels * 2, true); v.setUint16(32, channels * 2, true);
   v.setUint16(34, 16, true); ascii(36, 'data'); v.setUint32(40, dataBytes, true);
-  return new Blob([header, ...parts.map((p) => p.buffer as ArrayBuffer)], { type: 'audio/wav' });
+  return header;
+}
+export function wavBlob(parts: Int16Array[], sampleRate: number, channels: number): Blob {
+  const dataBytes = parts.reduce((n, p) => n + p.byteLength, 0);
+  return new Blob([wavHeader(dataBytes, sampleRate, channels),
+    ...parts.map((p) => p.buffer as ArrayBuffer)], { type: 'audio/wav' });
+}
+export const WAV_FLUSH_BYTES = 4 * 1024 * 1024;
+/** Streaming WAV sink: PCM flushes out of JS heap (OPFS seekable file,
+ *  else incremental disk-backed Blob composition). Retained PCM is
+ *  bounded by one flush buffer however long the FLAC is. */
+export class StreamingWavWriter {
+  private pending: Int16Array[] = []; private pendingBytes = 0;
+  private blob: Blob | null = null;
+  private opfs: { writable: any; handle: any; name: string } | null = null;
+  dataBytes = 0;
+  get retainedBytes() { return this.pendingBytes; }
+  static async create(): Promise<StreamingWavWriter> {
+    const w = new StreamingWavWriter();
+    try {
+      const root = await (navigator as any).storage?.getDirectory?.();
+      if (root) {
+        const name = `mj-flac-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`;
+        const handle = await root.getFileHandle(name, { create: true });
+        const writable = await handle.createWritable();
+        await writable.write(new Uint8Array(44));
+        w.opfs = { writable, handle, name };
+      }
+    } catch { w.opfs = null; }
+    if (!w.opfs) w.blob = new Blob([], { type: 'audio/wav' });
+    return w;
+  }
+  async write(pcm: Int16Array): Promise<void> {
+    if (!pcm.length) return;
+    this.pending.push(pcm); this.pendingBytes += pcm.byteLength;
+    this.dataBytes += pcm.byteLength;
+    if (this.pendingBytes >= WAV_FLUSH_BYTES) await this.flush();
+  }
+  private async flush(): Promise<void> {
+    if (!this.pending.length) return;
+    const parts = this.pending; this.pending = []; this.pendingBytes = 0;
+    if (this.opfs) { for (const p of parts) await this.opfs.writable.write(p.buffer as ArrayBuffer); }
+    else this.blob = new Blob([this.blob!, ...parts.map((p) => p.buffer as ArrayBuffer)], { type: 'audio/wav' });
+  }
+  async finish(sampleRate: number, channels: number): Promise<Blob> {
+    await this.flush();
+    const header = wavHeader(this.dataBytes, sampleRate, channels);
+    if (this.opfs) {
+      const { writable, handle, name } = this.opfs; this.opfs = null;
+      await writable.write({ type: 'write', position: 0, data: header });
+      await writable.close();
+      const file = await handle.getFile();
+      const owned = new Blob([file.slice(0, file.size)], { type: 'audio/wav' });
+      try { const root = await (navigator as any).storage.getDirectory(); await root.removeEntry(name); } catch { /* temp */ }
+      return owned;
+    }
+    return new Blob([header, this.blob!], { type: 'audio/wav' });
+  }
+  async abort(): Promise<void> {
+    this.pending = []; this.pendingBytes = 0; this.blob = null;
+    if (this.opfs) { try { await this.opfs.writable.abort(); } catch { /* gone */ } this.opfs = null; }
+  }
 }
 
 /** Decode a FLAC blob to a playable WAV blob, streaming the input in
@@ -86,11 +146,11 @@ export function wavBlob(parts: Int16Array[], sampleRate: number, channels: numbe
 export async function transcodeFlacToWav(blob: Blob): Promise<Blob> {
   const { FLACDecoder } = await import('@wasm-audio-decoders/flac');
   const decoder = new FLACDecoder();
+  const writer = await StreamingWavWriter.create();
   try {
     await decoder.ready;
-    const parts: Int16Array[] = [];
     let sampleRate = 0; let channels = 0; let step = 1; let phase = 0; let frames = 0;
-    const consume = (decoded: { channelData: Float32Array[]; sampleRate: number }) => {
+    const consume = async (decoded: { channelData: Float32Array[]; sampleRate: number }) => {
       if (!decoded.channelData.length || !decoded.channelData[0]?.length) return;
       if (!sampleRate) {
         sampleRate = decoded.sampleRate;
@@ -99,17 +159,18 @@ export async function transcodeFlacToWav(blob: Blob): Promise<Blob> {
       }
       const out = pcm16Chunk(decoded.channelData, step, phase);
       phase = out.phase;
-      if (out.pcm.length) { parts.push(out.pcm); frames += out.pcm.length / channels; }
+      if (out.pcm.length) { frames += out.pcm.length / channels; await writer.write(out.pcm); }
     };
     const CHUNK = 2 * 1024 * 1024;
     for (let o = 0; o < blob.size; o += CHUNK) {
       const bytes = new Uint8Array(await blob.slice(o, o + CHUNK).arrayBuffer());
-      consume(await decoder.decode(bytes));
+      await consume(await decoder.decode(bytes));
     }
-    consume(await decoder.flush());
+    await consume(await decoder.flush());
     if (!sampleRate || !frames) throw new Error('flac-decode-empty');
-    return wavBlob(parts, Math.round(sampleRate / step), channels);
-  } finally {
+    return await writer.finish(Math.round(sampleRate / step), channels);
+  } catch (e) { await writer.abort(); throw e; }
+  finally {
     try { decoder.free(); } catch { /* already freed */ }
   }
 }

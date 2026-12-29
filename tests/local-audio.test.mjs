@@ -163,7 +163,7 @@ test('local playback: materialised blob, fresh URL retry, no silent failure', ()
   const local = readSrc('../src/engine/local.ts');
   const store = readSrc('../src/store.ts');
   // bytes copied into an IDB-owned Blob, not the picker's File object
-  assert.match(local, /new Blob\(\[await file\.arrayBuffer\(\)\], \{ type: mime \}\)/);
+  assert.match(local, /materialiseBlob\(file, mime\)/); // chunked copy, bounded heap
   assert.doesNotMatch(local, /blob: file,/);
   // unsupported formats rejected at import instead of listing unplayable,
   // except FLAC: phones without native FLAC (Galaxy S10e) transcode via

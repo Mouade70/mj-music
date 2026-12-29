@@ -351,6 +351,24 @@ async function pictureDataUrl(pic?: LocalMeta['picture']): Promise<string> {
   return `data:${pic.mime};base64,${btoa(bin)}`;
 }
 
+/** Copy a picker File into an owned Blob in bounded slices: peak
+ *  heap is one chunk, never file.arrayBuffer() whole-file (a 500MB
+ *  rain recording must not allocate 500MB). Each chunk is composed
+ *  into the Blob (disk-backed) and released before the next read.
+ *  Still materialises the bytes, so the Android content-provider
+ *  dead-File failure cannot recur. */
+export const IMPORT_CHUNK_BYTES = 4 * 1024 * 1024;
+export async function materialiseBlob(
+  file: Blob, mime: string, chunkBytes = IMPORT_CHUNK_BYTES,
+): Promise<Blob> {
+  let blob = new Blob([], { type: mime });
+  for (let o = 0; o < file.size; o += chunkBytes) {
+    const chunk = await file.slice(o, Math.min(file.size, o + chunkBytes)).arrayBuffer();
+    blob = new Blob([blob, chunk], { type: mime });
+  }
+  return blob;
+}
+
 export interface LocalImportResult {
   added: Track[];
   failed: { name: string; error: string }[];
@@ -378,7 +396,7 @@ export async function importAudioFiles(
       // retrieved blob can be unreadable (content-provider backed),
       // so the track lists fine but never plays. A copied Blob is
       // owned by IndexedDB and stays readable offline.
-      const blob = new Blob([await file.arrayBuffer()], { type: mime });
+      const blob = await materialiseBlob(file, mime);
       const [meta, probed] = await Promise.all([extractMeta(file), probeDuration(blob)]);
       // FLAC on a phone without native FLAC (Galaxy S10e): the probe
       // refuses it, but playback transcodes via WASM — never reject.
