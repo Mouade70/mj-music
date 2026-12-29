@@ -4,6 +4,7 @@ export interface Profile {
   /** true once the user picked a country themselves (incl. 'global');
       unset/'global' without it means "not chosen yet" -> auto-detect. */
   countrySet?: boolean;
+  avatarUrl?: string;
 }
 export interface Country { code: string; en: string; ar: string }
 export const COUNTRIES: Country[] = [
@@ -142,6 +143,7 @@ function readStored(): Profile | null {
       name: typeof p.name === 'string' ? p.name : '',
       country: normalizeCountry(p.country),
       countrySet: p.countrySet === true,
+      avatarUrl: typeof p.avatarUrl === 'string' && /^https:\/\//.test(p.avatarUrl) ? p.avatarUrl : undefined,
     };
   } catch { return null; }
 }
@@ -163,6 +165,7 @@ export function saveProfile(p: Profile): Profile {
   const clean: Profile = {
     name: p.name.trim().slice(0, 40), country,
     ...(countrySet ? { countrySet: true } : {}),
+    ...(p.avatarUrl && /^https:\/\//.test(p.avatarUrl) ? { avatarUrl: p.avatarUrl } : prev?.avatarUrl ? { avatarUrl: prev.avatarUrl } : {}),
   };
   localStorage.setItem(KEY, JSON.stringify(clean));
   window.dispatchEvent(new CustomEvent('mj-profile', { detail: clean }));

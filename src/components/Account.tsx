@@ -33,7 +33,7 @@ const L = {
 
 export function AccountPanel({ lang, name, country, onProfile }: {
   lang: Lang; name: string; country: string;
-  onProfile: (name: string, country: string) => void;
+  onProfile: (name: string, country: string, avatarUrl?: string) => void;
 }) {
   const t = lang === 'ar' ? L.ar : L.en;
   const [email, setEmail] = useState('');
@@ -43,6 +43,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [busy, setBusy] = useState(false);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcement, setAnnouncement] = useState('');
+  const [adminErr, setAdminErr] = useState('');
   const session = currentSession();
 
   const refresh = useCallback(async () => {
@@ -50,13 +51,14 @@ export function AccountPanel({ lang, name, country, onProfile }: {
     try {
       const p = await fetchMyProfile();
       setMe(p);
-      if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country);
+      if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country, p.avatarUrl || undefined);
       if (p?.role === 'admin') {
-        setUsers(await adminListUsers().catch(() => []));
-        const c = await fetchAppConfig();
+        try { setUsers(await adminListUsers()); setAdminErr(''); }
+        catch (e) { setAdminErr(e instanceof Error ? e.message : 'error'); }
+        const c = await fetchAppConfig().catch(() => null);
         setAnnouncement(c?.announcement || '');
       }
-    } catch { setMe(null); }
+    } catch (e) { setAdminErr(e instanceof Error ? e.message : 'error'); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -135,6 +137,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
 
     {me?.role === 'admin' && <>
       <h2 className="settings-heading">{t.admin} · {t.users} ({users.length})</h2>
+      {adminErr && <p className="account-msg" role="alert">{adminErr}</p>}
       <div className="settings-group account-box">
         {users.map((u) => (
           <div key={u.id} className="admin-user">

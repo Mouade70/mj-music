@@ -23,7 +23,7 @@ export interface AccountProfile {
   avatarUrl: string; role: 'user' | 'admin';
 }
 export interface AppConfig { announcement: string; flags: Record<string, boolean> }
-interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string }
+interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string; name?: string; avatarUrl?: string }
 
 const CFG_KEY = 'mj-supabase-config';
 const SESSION_KEY = 'mj-supabase-session';
@@ -87,12 +87,15 @@ export const authErrorCode = (e: unknown) =>
 
 function sessionFrom(data: Record<string, unknown>): Session {
   const user = (data.user || {}) as Record<string, unknown>;
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
   return {
     accessToken: String(data.access_token || ''),
     refreshToken: String(data.refresh_token || ''),
     expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
     userId: String(user.id || ''),
     email: String(user.email || ''),
+    name: String(meta.full_name || meta.name || ''),
+    avatarUrl: String(meta.avatar_url || meta.picture || ''),
   };
 }
 
@@ -244,12 +247,20 @@ export async function signOut() {
   saveSession(null);
 }
 
+async function forceRefresh(): Promise<Session> {
+  const s = loadSession();
+  if (!s?.refreshToken) throw new Error('signed-out');
+  const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: s.refreshToken });
+  const next = { ...s, ...sessionFrom(data), userId: s.userId || sessionFrom(data).userId, email: s.email || sessionFrom(data).email };
+  saveSession(next);
+  return next;
+}
 async function freshToken(): Promise<Session> {
   const s = loadSession();
   if (!s) throw new Error('signed-out');
   if (Date.now() < s.expiresAt - 60_000 || !s.refreshToken) return s;
   const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: s.refreshToken });
-  const next = { ...sessionFrom(data), userId: s.userId, email: s.email };
+  const next = { ...s, ...sessionFrom(data), userId: s.userId, email: s.email };
   saveSession(next);
   return next;
 }
@@ -270,6 +281,17 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   });
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && loadSession()?.refreshToken) {
+    const next = await forceRefresh();
+    const retry = await fetch(`${cfg.url}/rest/v1${path}`, {
+      ...init,
+      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${next.accessToken}`,
+        'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) },
+    });
+    const retryData = await retry.json().catch(() => null);
+    if (!retry.ok) throw new Error(String((retryData as { message?: string })?.message || retry.status));
+    return retryData as T;
+  }
   if (!res.ok) throw new Error(String((data as { message?: string })?.message || res.status));
   return data as T;
 }
@@ -282,24 +304,55 @@ const toProfile = (r: ProfileRow): AccountProfile => ({
 });
 
 export async function fetchMyProfile(): Promise<AccountProfile | null> {
-  let s = loadSession();
-  if (!s) return null;
-  if (!s.userId || !s.email) {
-    const cfg = loadSupabaseConfig();
-    if (cfg) {
-      const res = await fetch(`${cfg.url}/auth/v1/user`, {
-        headers: { apikey: cfg.anonKey, Authorization: `Bearer ${s.accessToken}` },
-      }).catch(() => null);
-      if (res?.ok) {
-        const u = await res.json().catch(() => ({})) as Record<string, unknown>;
-        s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email) };
-        if (s.userId) saveSession(s);
-      }
+  const initial = loadSession();
+  if (!initial) return null;
+  let s: Session = initial;
+  const cfg = loadSupabaseConfig();
+  // Auth user is authoritative for id/email and Google name/photo. This
+  // also repairs sessions saved before metadata was stored (avatar was
+  // missing, so the UI fell back to initials) and expired-token sessions.
+  if (cfg) {
+    const getUser = async (token: string) => fetch(`${cfg.url}/auth/v1/user`, {
+      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
+    }).catch(() => null);
+    let res = await getUser(s.accessToken);
+    if (res?.status === 401 && s.refreshToken) {
+      s = await forceRefresh().catch(() => initial);
+      res = await getUser(s.accessToken);
     }
-    if (!s.userId) return null;
+    if (res?.ok) {
+      const u = await res.json().catch(() => ({})) as Record<string, unknown>;
+      const meta = (u.user_metadata || {}) as Record<string, unknown>;
+      s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email),
+        name: String(meta.full_name || meta.name || s.name || ''),
+        avatarUrl: String(meta.avatar_url || meta.picture || s.avatarUrl || '') };
+      saveSession(s);
+    }
   }
-  const rows = await rest<ProfileRow[]>(`/profiles?id=eq.${s.userId}&select=*`);
-  return rows[0] ? toProfile(rows[0]) : null;
+  if (!s?.userId) return null;
+  const session = s;
+  let rows = await rest<ProfileRow[]>(`/profiles?id=eq.${session.userId}&select=*`);
+  if (!rows[0]) {
+    // Trigger may have missed (older account): create own row (role=user
+    // by RLS; admin role is only ever granted in the dashboard/SQL).
+    rows = await rest<ProfileRow[]>('/profiles?on_conflict=id', {
+      method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify({ id: session.userId, email: session.email, name: session.name || '', country: 'global', avatar_url: session.avatarUrl || '' }),
+    }).catch(() => []);
+  }
+  if (!rows[0]) return null;
+  const profile = toProfile(rows[0]);
+  // Backfill Google photo/name into the profile row when empty, without
+  // overwriting a photo the user uploaded themselves.
+  const patch: { name?: string; avatarUrl?: string } = {};
+  if (!profile.name && session.name) patch.name = session.name;
+  if (!profile.avatarUrl && session.avatarUrl) patch.avatarUrl = session.avatarUrl;
+  if (Object.keys(patch).length) {
+    const updated = await updateMyProfile(patch).catch(() => null);
+    if (updated) return { ...updated, role: profile.role };
+    return { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl };
+  }
+  return profile;
 }
 export async function updateMyProfile(patch: { name?: string; country?: string; avatarUrl?: string }) {
   const s = loadSession();

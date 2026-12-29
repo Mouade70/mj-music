@@ -35,7 +35,7 @@ type Route =
   | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
   | { name: 'playlist'; id: number } | { name: 'favorites' } | { name: 'history' }
   | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
-  | { name: 'legal'; doc: 'terms' | 'privacy' };
+  | { name: 'legal'; doc: 'terms' | 'privacy' } | { name: 'notifications' };
 
 const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   const [data, setData] = useState<T | null>(null);
@@ -46,7 +46,7 @@ const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
   }, deps);
   return { data, err };
 };
-type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void; profile: Profile | null; setProfile: (p: Profile) => void };
+type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void; profile: Profile | null; setProfile: (p: Profile) => void; announcement: string };
 
 
 const isTabRoute = (r: Route) => ['listen', 'browse', 'radio', 'library'].includes(r.name);
@@ -75,11 +75,17 @@ export default function App() {
       await captureOAuthRedirect().catch(() => 'error');
       // Signed in (e.g. just back from Google) but no local profile yet:
       // create it from the account so the login gate closes.
-      if (currentSession() && !loadProfile()) {
+      if (currentSession()) {
         const me = await fetchMyProfile().catch(() => null);
+        const local = loadProfile();
         const emailName = (currentSession()?.email || '').split('@')[0];
-        setProfile({ name: me?.name || emailName, country: me?.country && me.country !== 'global' ? me.country : guessCountry() });
-        await pullLibrary().catch(() => false);
+        if (me || !local) setProfile({
+          name: me?.name || local?.name || emailName,
+          country: me?.country && me.country !== 'global' ? me.country : local?.country || guessCountry(),
+          countrySet: local?.countrySet,
+          avatarUrl: me?.avatarUrl || local?.avatarUrl,
+        });
+        if (!local) await pullLibrary().catch(() => false);
       }
     })();
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
@@ -132,7 +138,7 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [searching]);
   const back = () => { const prev = stack[stack.length - 1]; setStack(stack.slice(0, -1)); setRoute(prev || { name: 'listen' }); };
-  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack, profile, setProfile };
+  const ctx: Ctx = { t, lang, go, openMenu: setMenuTrack, profile, setProfile, announcement };
   const tabs = [
     { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(t) },
     { name: 'browse' as const, icon: 'grid', iconFill: 'gridFill', label: newLabel(t) },
@@ -162,7 +168,6 @@ export default function App() {
         </nav>
       </aside>
       <main className="main" id="main-content" tabIndex={-1}>
-        {announcement && <p className="announcement" role="status">{announcement}</p>}
         {!isTab && route.name !== 'settings' && <button className="icon-btn back-btn" onClick={back} aria-label={t.back}><Icon name="back" size={20} className="rtl-flip" /></button>}
         {route.name === 'listen' && <ListenNow {...ctx} />}
         {route.name === 'browse' && <Browse {...ctx} />}
@@ -178,6 +183,7 @@ export default function App() {
         {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onExit={back} />}
         {route.name === 'import' && <ImportView {...ctx} />}
         {route.name === 'legal' && <LegalPage lang={lang} doc={route.doc} />}
+        {route.name === 'notifications' && <NotificationsView {...ctx} />}
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
       {error && <div className="toast" role="alert">{t.error}</div>}
@@ -237,15 +243,74 @@ function CountryFlag({ code, className = 'flag-img' }: { code: string; className
   return <img className={className} src={src} srcSet={`${src} 1x, ${flagUrl(code, 80)} 2x`}
     alt="" aria-hidden="true" loading="lazy" onError={() => setBad(true)} />;
 }
+function Avatar({ profile, className = '' }: { profile: Profile | null; className?: string }) {
+  const [bad, setBad] = useState(false);
+  useEffect(() => setBad(false), [profile?.avatarUrl]);
+  if (profile?.avatarUrl && !bad)
+    return <img className={`avatar-img ${className}`} src={profile.avatarUrl} alt="" referrerPolicy="no-referrer" onError={() => setBad(true)} />;
+  return <span aria-hidden="true">{(profile?.name || 'MJ').slice(0, 2).toUpperCase()}</span>;
+}
 function PageHeader({ ctx, title }: { ctx: Ctx; title: string }) {
+  const unseen = !!ctx.announcement && localStorage.getItem('mj-announcement-seen') !== ctx.announcement;
   return <header className="page-head">
     <h1 className="large-title">{title}</h1>
-    <button className="profile-btn" aria-label={ctx.t.settings}
-      onClick={() => ctx.go({ name: 'settings' })}>
-      <span aria-hidden="true">{(ctx.profile?.name || 'MJ').slice(0, 2).toUpperCase()}</span>
-      {ctx.profile && <span className="profile-flag"><CountryFlag code={ctx.profile.country} className="flag-img flag-badge" /></span>}
-    </button>
+    <span className="page-head-actions">
+      <button className="bell-btn" aria-label={ctx.t.notifications}
+        onClick={() => ctx.go({ name: 'notifications' })}>
+        <Icon name="bell" size={22} />
+        {unseen && <span className="bell-dot" aria-hidden="true" />}
+      </button>
+      <button className="profile-btn" aria-label={ctx.t.settings}
+        onClick={() => ctx.go({ name: 'settings' })}>
+        <Avatar profile={ctx.profile} />
+        {ctx.profile && <span className="profile-flag"><CountryFlag code={ctx.profile.country} className="flag-img flag-badge" /></span>}
+      </button>
+    </span>
   </header>;
+}
+function NotificationsView(ctx: Ctx) {
+  const { t } = ctx;
+  useEffect(() => {
+    if (ctx.announcement) localStorage.setItem('mj-announcement-seen', ctx.announcement);
+  }, [ctx.announcement]);
+  const releases = useLive(() => searchAlbums('new album 2026', 8).catch(() => [] as Album[]), []);
+  const followed = useLive(async () => {
+    const [hist, favs] = await Promise.all([
+      db.history.orderBy('at').reverse().limit(60).toArray(),
+      db.favorites.toArray(),
+    ]);
+    const names = [...new Set([...favs.map((f) => f.track.artist), ...hist.map((h) => h.track.artist)]
+      .map((a) => a.split(',')[0].trim()).filter(Boolean))].slice(0, 3);
+    const out: Track[] = [];
+    for (const name of names) {
+      const found = await searchSongs(name, 3).catch(() => [] as Track[]);
+      out.push(...found.slice(0, 2));
+    }
+    return dedupe(out).slice(0, 6);
+  }, []);
+  const play = usePlayer((s) => s.playTrack);
+  const empty = !ctx.announcement && !(releases.data?.length) && !(followed.data?.length);
+  return <div className="page">
+    <h1 className="large-title">{t.notifications}</h1>
+    {ctx.announcement && <section className="section"><h2 className="notif-heading">{t.fromAdmin}</h2>
+      <div className="notif-card"><Icon name="bell" size={20} /><p>{ctx.announcement}</p></div></section>}
+    {!!followed.data?.length && <section className="section"><h2 className="notif-heading">{t.followedArtists}</h2>
+      <div className="notif-list">{followed.data.map((tr) => (
+        <button key={tr.id} className="notif-row" onClick={() => play(tr, followed.data || [tr])}>
+          <Cover src={tr.cover} alt="" className="notif-art" />
+          <span className="notif-main"><strong>{tr.title}</strong><span className="dim">{tr.artist}</span></span>
+          <Icon name="play" size={18} />
+        </button>))}</div></section>}
+    {!!releases.data?.length && <section className="section"><h2 className="notif-heading">{t.newReleases}</h2>
+      <div className="notif-list">{releases.data.map((a) => (
+        <button key={a.id} className="notif-row" onClick={() => ctx.go({ name: 'album', id: a.id })}>
+          <Cover src={a.cover} alt="" className="notif-art" />
+          <span className="notif-main"><strong>{a.name}</strong><span className="dim">{a.artist}</span></span>
+          <Icon name="chevR" size={16} className="rtl-flip dim" />
+        </button>))}</div></section>}
+    {empty && <div className="empty-state"><Icon name="bell" size={40} />
+      <strong>{t.noNotifications}</strong><p className="dim">{t.noNotificationsSub}</p></div>}
+  </div>;
 }
 function Cover({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
   const [bad, setBad] = useState(false);
@@ -1010,6 +1075,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
   });
   const [backupMsg, setBackupMsg] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => { void fetchMyProfile().then((p) => setIsAdmin(p?.role === 'admin')).catch(() => {}); }, []);
   const exportBackup = async () => {
     const data = { app: 'mj-music', kind: 'backup', version: 1, at: Date.now(),
       playlists: await db.playlists.toArray(), favorites: await db.favorites.toArray(),
@@ -1045,7 +1112,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
   const identity = (
     <button type="button" className="settings-identity" onClick={() => open('profile')}>
       <span className="settings-avatar" aria-hidden="true">
-        {(name || 'MJ').slice(0, 2).toUpperCase()}
+        <Avatar profile={ctx.profile} />
         <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
       </span>
       <span className="settings-identity-main">
@@ -1063,6 +1130,7 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     {identity}
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
+      {isAdmin && <SettingsNavRow onOpen={open} to="account" icon="gear" tone="red" label="Admin" value={t.account} />}
       <SettingsNavRow onOpen={open} to="profile" icon="flag" tone="black" label={t.profileSection}
         value={<><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</>} />
     </div>
@@ -1090,13 +1158,13 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
 
     {screen === 'account' && <>
       <AccountPanel lang={ctx.lang} name={name} country={country}
-        onProfile={(n, c) => ctx.setProfile({ name: n, country: c })} />
+        onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} />
     </>}
 
     {screen === 'profile' && <>
       <div className="settings-group settings-profile-head">
         <span className="settings-avatar large" aria-hidden="true">
-          {(name || 'MJ').slice(0, 2).toUpperCase()}
+          <Avatar profile={ctx.profile} />
           <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
         </span>
         <strong>{name || t.guest}</strong>
@@ -1105,14 +1173,14 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
       <div className="settings-group">
         <Row label={t.yourName}><input className="settings-input" value={name}
           maxLength={40} aria-label={t.yourName}
-          onChange={(e) => ctx.setProfile({ name: e.target.value, country, countrySet: ctx.profile?.countrySet })} /></Row>
+          onChange={(e) => ctx.setProfile({ name: e.target.value, country, countrySet: ctx.profile?.countrySet, avatarUrl: ctx.profile?.avatarUrl })} /></Row>
       </div>
       <h2 className="settings-heading">{t.country}</h2>
       <div className="settings-group settings-nav-group" role="radiogroup" aria-label={t.country}>
         {COUNTRIES.map((c) => (
           <button key={c.code} type="button" role="radio" aria-checked={country === c.code}
             className={`country-row ${country === c.code ? 'active' : ''}`}
-            onClick={() => ctx.setProfile({ name, country: c.code, countrySet: true })}>
+            onClick={() => ctx.setProfile({ name, country: c.code, countrySet: true, avatarUrl: ctx.profile?.avatarUrl })}>
             <CountryFlag code={c.code} className="flag-img flag-row" />
             <span className="settings-nav-label">{ctx.lang === 'ar' ? c.ar : c.en}</span>
             {country === c.code && <Icon name="check" size={18} className="country-check" />}

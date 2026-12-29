@@ -49,7 +49,7 @@ test('Google sign-in uses PKCE and gate closes on session', () => {
   assert.match(supa, /grant_type=pkce/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /captureOAuthRedirect\(\)/);
-  assert.match(app, /currentSession\(\) && !loadProfile\(\)/);
+  assert.match(app, /currentSession\(\)/);
   const gate = readFileSync(new URL('../src/components/AuthGate.tsx', import.meta.url), 'utf8');
   assert.match(gate, /currentSession\(\)/);
 });

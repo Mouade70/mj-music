@@ -49,6 +49,7 @@ const P: Record<string, React.ReactNode> = {
   user: <><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.6 4.2-5.5 7.5-5.5s6.1 1.9 7.5 5.5"/></>,
   flag: <><path d="M5 21V4"/><path d="M5 4.5c4-2 7 2 12 0v9c-5 2-8-2-12 0"/></>,
   gear: <><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></>,
+  bell: <><path d="M18 16.5H6c1.2-1.7 2-3.4 2-6a4 4 0 0 1 8 0c0 2.6.8 4.3 2 6Z"/><path d="M10 19a2.2 2.2 0 0 0 4 0"/></>,
   spark: <path d="M12 3l1.9 6.1L20 11l-6.1 1.9L12 19l-1.9-6.1L4 11l6.1-1.9Z"/>,
 };
 export function Icon({ name, size = 22, className }: { name: string; size?: number; className?: string }) {
