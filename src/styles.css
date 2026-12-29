@@ -690,7 +690,7 @@ input[type="range"]::-moz-range-progress{
 .queue-row:hover{background:rgba(255,255,255,.09)}
 .queue-row .cover{width:44px;height:44px;border-radius:var(--radius-art-sm);
   object-fit:cover;flex-shrink:0}
-.queue-row.current .row-title{color:var(--accent-bright)}
+.queue-row.current .row-title{color:var(--accent)}
 .np .queue-list .row::after{background:rgba(255,255,255,.14)}
 .np .queue-list .row-sub,.np .queue-list .row-end{color:rgba(255,255,255,.6)}
 .np .queue-list .row.active{background:rgba(255,255,255,.1)}
@@ -856,7 +856,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
   width:44px;height:44px;color:rgba(255,255,255,.66)}
 .controls :is(.small,.toggle) svg,.ctl.small svg{width:23px;height:23px}
 .controls :is(button,.icon-btn).on,.controls :is(button,.icon-btn).active,
-.ctl.small.on{color:var(--accent-bright)}
+.ctl.small.on{color:var(--accent)}
 .controls :is(button,.icon-btn).on::after,.ctl.small.on::after{
   content:"";position:absolute;bottom:5px;left:50%;transform:translateX(-50%);
   width:5px;height:5px;border-radius:50%;background:var(--accent-bright);
@@ -1136,7 +1136,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
   .np-bg,.now-bg{filter:blur(64px) saturate(120%) brightness(.45)}
 }
 @media (prefers-contrast:more){
-  :root{
+  :root:not([data-theme="dark"]){
     --label-2:rgba(0,0,0,.82);--label-3:rgba(0,0,0,.58);
     --separator:rgba(0,0,0,.42);--separator-strong:rgba(0,0,0,.55);
     --accent:#FA2D48;
@@ -1329,13 +1329,13 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 .np-actions{display:flex;justify-content:space-between;align-items:center;
   width:100%;max-width:440px;margin:14px auto 0}
 .np-actions .icon-btn{color:rgba(255,255,255,.75)}
-.np-actions .icon-btn.accent{color:var(--accent-bright)}
+.np-actions .icon-btn.accent{color:var(--accent)}
 .np .queue-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   padding-top:12px;scrollbar-width:none}
 .np .queue-list::-webkit-scrollbar{display:none}
 .np .queue-list h3{font-size:20px;font-weight:600;margin-bottom:8px}
 .np .queue-list .row{color:#fff}
-.np .queue-list .row.playing .row-title{color:var(--accent-bright)}
+.np .queue-list .row.playing .row-title{color:var(--accent)}
 .np .queue-list .row::after{background:rgba(255,255,255,.16);
   inset-inline-start:64px}
 .np .queue-list .row-sub,.np .queue-list .row-end{color:rgba(255,255,255,.6)}
@@ -1622,7 +1622,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 
 /* iOS26 iteration 2 (screenshot fixes) */
 .dock.searching .search-morph{flex:1 1 0;min-width:0}
-:root{--glass-bg:rgba(255,255,255,.66)}
+:root:not([data-theme="dark"]){--glass-bg:rgba(255,255,255,.66)}
 [data-theme="dark"]{--glass-bg:rgba(28,28,28,.66)}
 .hero{background:linear-gradient(150deg,#3A3A3A,#1C1C1C 55%,#000000)}
 .hero-meta{padding-inline-end:78px}
@@ -1690,7 +1690,7 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 .np-action span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .np-action:hover{background:rgba(255,255,255,.1);color:#fff}
 .np-action:active{transform:scale(.93)}
-.np-action.accent{color:var(--accent-bright)}
+.np-action.accent{color:var(--accent)}
 .np-action-icon{position:relative;display:grid;place-items:center}
 .np-action .repeat-one{top:-5px;inset-inline-end:-9px}
 
@@ -1861,7 +1861,7 @@ button.lyric-line{display:block;width:100%;text-align:start}
    light label-2 .74 for AA, dark accent-bright = accent over
    artwork, plain 72 NP play glyph (iOS 26, no disc).
    ============================================================ */
-:root{
+:root:not([data-theme="dark"]){
   --glass-bg:rgba(255,255,255,.58);
   --radius-sheet:36px;
   --radius-control:10px;
@@ -2017,7 +2017,7 @@ button.lyric-line{display:block;width:100%;text-align:start}
 .np-meta .icon-btn{width:40px;height:40px;margin-top:2px;color:rgba(255,255,255,.82);
   background:rgba(255,255,255,.10);border:.5px solid rgba(255,255,255,.16);
   -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
-.np-meta .icon-btn.accent{color:var(--accent-bright)}
+.np-meta .icon-btn.accent{color:var(--accent)}
 .np .scrub{margin-top:12px}
 .np .controls{margin-top:4px}
 .np-actions{margin-top:10px;padding:5px 3px}
@@ -2643,8 +2643,12 @@ html[lang^="ar"] .settings-heading{letter-spacing:0;text-transform:none;font-siz
    Light was washed out: near-white fills, white-on-grey play,
    translucent dock over artwork. Stronger neutral fills and
    secondary labels in light only; primary is solid red.
+   SCOPED to light: unscoped :root here has the same specificity
+   as [data-theme="dark"] and, coming later, silently overrode
+   every dark token (black secondary text on black, white glass,
+   light search fill) — the 2026-12-29 dark-mode invisibility bug.
    ============================================================ */
-:root{
+:root:not([data-theme="dark"]){
   --bg-grouped:#F2F2F2;
   --surface-2:#EDEDED;
   --label-2:rgba(0,0,0,.68);
@@ -2902,3 +2906,87 @@ html,body{background:var(--bg)}
 @media (min-width:1700px){
   .page{max-width:1640px}
 }
+
+/* ============================================================
+   Dark-mode audit fix (2026-12-29, Mouade: "things invisible
+   in dark"). Root cause: the light-contrast token layer was an
+   unscoped :root block AFTER the dark tokens; equal specificity
+   + later order meant dark inherited black secondary labels,
+   near-white glass, light search fill and light surface-2
+   (measured: --label-2 #000000ad on #000, ratio 1.0; white
+   skeleton rows; light-grey sidebar). That layer is now scoped
+   :root:not([data-theme="dark"]). This final layer re-asserts
+   every dark token with higher specificity (html[data-theme])
+   so no future light layer can silently break dark again, and
+   lifts secondary/tertiary labels to readable contrast.
+   ============================================================ */
+html[data-theme="dark"]{
+  --accent:#FA2D48;--accent-bright:#FA2D48;--accent-fill:#FA2D48;
+  --accent-soft:rgba(250,45,72,.18);--accent-soft-2:rgba(250,45,72,.28);
+  --bg:#000000;--bg-grouped:#1C1C1C;
+  --surface:#1C1C1C;--surface-2:#2C2C2C;--elevated:#242424;
+  --label:#FFFFFF;
+  --label-2:rgba(255,255,255,.72);
+  --label-3:rgba(255,255,255,.50);
+  --label-4:rgba(255,255,255,.34);
+  --separator:rgba(255,255,255,.18);
+  --separator-strong:rgba(255,255,255,.30);
+  --fill:rgba(255,255,255,.22);
+  --fill-2:rgba(255,255,255,.15);
+  --fill-3:rgba(255,255,255,.10);
+  --search-fill:#1C1C1C;
+  --glass-bg:rgba(28,28,28,.72);
+  --glass-border:rgba(255,255,255,.18);
+  --glass-highlight:rgba(255,255,255,.14);
+  --radius-sheet:36px;--radius-control:10px;--radius-pill:999px;
+  --dock-inset:21px;--dock-h:62px;--row-h:56px;
+  color-scheme:dark;
+}
+/* Chrome: dock tabs, search circle/field, mini player, sidebar */
+[data-theme="dark"] .tabbar > .tab{color:#B0B0B0}
+[data-theme="dark"] .tabbar > .tab.active{color:var(--accent)}
+[data-theme="dark"] :is(.search-circle,.search-field,.mini,.tabbar,.sheet,.menu){
+  background:var(--glass-bg);color:var(--label)}
+[data-theme="dark"] .search-field input{color:var(--label)}
+[data-theme="dark"] .search-field input::placeholder{color:var(--label-2)}
+[data-theme="dark"] .sidebar{background:rgba(18,18,18,.88);color:var(--label)}
+[data-theme="dark"] .side-search{background:var(--search-fill);color:var(--label-2)}
+[data-theme="dark"] .nav-item{color:var(--label)}
+[data-theme="dark"] .nav-item.active{color:var(--accent);background:var(--accent-soft)}
+[data-theme="dark"] .mini-title{color:var(--label)}
+[data-theme="dark"] .mini-sub{color:var(--label-2)}
+/* Cards, rows, shelves, skeletons */
+[data-theme="dark"] :is(.card-title,.row-title,.detail-title){color:var(--label)}
+[data-theme="dark"] :is(.card-sub,.row-sub,.row-end,.row-num,.detail-sub,.greeting,.pin-sub){color:var(--label-2)}
+[data-theme="dark"] .skeleton,[data-theme="dark"] .skel{background-color:#242424}
+[data-theme="dark"] .cover-empty{color:var(--label-3)}
+[data-theme="dark"] :is(.settings-group,.settings-identity,.top-result,.notif-card){background:var(--surface)}
+[data-theme="dark"] .settings-nav-value{color:var(--label-2)}
+[data-theme="dark"] .settings-nav-chev{color:var(--label-3)}
+/* Inputs, selects, segmented, chips, buttons */
+[data-theme="dark"] :is(.auth-input,.account-input,.text-input,.onboard-input,
+  .settings-input,.settings-select,.auth-lang select){
+  background:#242424;color:var(--label);border-color:var(--separator)}
+[data-theme="dark"] :is(input,textarea)::placeholder{color:var(--label-3);opacity:1}
+[data-theme="dark"] select option{background:#1C1C1C;color:#FFFFFF}
+[data-theme="dark"] .segmented{background:var(--fill-3)}
+[data-theme="dark"] .segmented button{color:var(--label)}
+[data-theme="dark"] .segmented button.active{background:#484848;color:#FFFFFF}
+[data-theme="dark"] .chip{background:var(--fill-2);color:var(--label)}
+[data-theme="dark"] .chip.active{background:#FFFFFF;color:#000000}
+[data-theme="dark"] .btn{background:var(--fill-2);color:var(--accent)}
+[data-theme="dark"] .btn.btn-primary{background:var(--accent-fill);color:#FFFFFF}
+[data-theme="dark"] .btn-ghost{background:var(--fill-2);color:var(--label)}
+[data-theme="dark"] .spinner{border-color:var(--fill);border-top-color:var(--accent)}
+/* Sheets, menus, toast, auth, ban */
+[data-theme="dark"] .sheet,[data-theme="dark"] .menu{color:var(--label)}
+[data-theme="dark"] :is(.sheet-item,.menu-item){color:var(--label)}
+[data-theme="dark"] :is(.sheet-item,.menu-item) svg{color:var(--label-2)}
+[data-theme="dark"] .toast{background:rgba(44,44,44,.92);color:#FFFFFF;
+  border:.5px solid var(--glass-border)}
+[data-theme="dark"] .auth-gate,[data-theme="dark"] .onboard{background:var(--bg);color:var(--label)}
+[data-theme="dark"] :is(.auth-title,.auth-sub,.auth-field,.auth-msg,.auth-guest,.onboard-sub){color:var(--label-2)}
+[data-theme="dark"] .onboard-countries{background:var(--surface)}
+[data-theme="dark"] .ban-screen{background:var(--bg);color:var(--label)}
+[data-theme="dark"] .ban-screen p{color:var(--label-2)}
+[data-theme="dark"] .ban-screen .btn-ghost{color:var(--label)}
