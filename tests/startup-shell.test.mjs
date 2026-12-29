@@ -37,3 +37,11 @@ test('secondary engines are lazy, vendor chunk split', () => {
   assert.match(read('src/store.ts'), /import\('\.\/engine\/local'\)/);
   assert.match(read('vite.config.ts'), /manualChunks/);
 });
+
+test('no white edge: dock fade, shelf scrollbar/shadow sliver removed', () => {
+  const css = read('src/styles.css');
+  assert.match(css, /\.dock::before\{display:none!important\}/);
+  assert.match(css, /\.shelf::-webkit-scrollbar[\s\S]*?width:0!important;height:0!important/);
+  assert.match(css, /\.pick-card,\.pick-card\.skeleton\{box-shadow:none\}/);
+  assert.match(css, /\.pick-shelf>\*\{animation:none!important\}/);
+});
