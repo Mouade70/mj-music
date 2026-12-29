@@ -27,7 +27,7 @@ import { LegalPage, LegalLinks } from './components/Legal';
 import { AccountPanel } from './components/Account';
 import { AuthGate } from './components/AuthGate';
 import { CollabSection } from './components/Collab';
-import { captureOAuthRedirect, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut } from './engine/supabase';
+import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, pullLibrary, scheduleLibrarySync, signOut } from './engine/supabase';
 import { db, logEvent, type Playlist } from './db';
 
 type Route =
@@ -101,6 +101,37 @@ export default function App() {
       }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Ban enforcement: the old code checked once on mount, so an account
+  // banned while signed in (or in another tab) kept working until a
+  // full reload. Re-check the live profile row every 30s, on focus /
+  // visibility return / reconnect, and whenever the session changes.
+  useEffect(() => {
+    let alive = true;
+    const check = () => {
+      if (!currentSession()) return;
+      void checkMyBan().then((r) => {
+        if (!alive || !r) return;
+        if (r.banned) {
+          usePlayer.getState().pause();
+          setBanned({ reason: r.reason });
+        } else setBanned(null);
+      }).catch(() => { /* offline/auth blip: keep previous verdict */ });
+    };
+    check();
+    const id = setInterval(check, 30_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    window.addEventListener('focus', check);
+    window.addEventListener('online', check);
+    window.addEventListener('mj-account', check);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false; clearInterval(id);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('online', check);
+      window.removeEventListener('mj-account', check);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
   const t = T[lang];
   const current = useCurrent();
   const error = usePlayer((s) => s.error);
@@ -150,17 +181,23 @@ export default function App() {
   const isTab = isTabRoute(route) || searching;
   const activeTab = Math.max(0, tabs.findIndex((x) => x.name ===
     (searching ? prevTab.current.name : route.name)));
-  return (
+  // Banned: render ONLY the ban screen — the app behind an overlay was
+  // still reachable (keyboard, player, dock), so it must not mount.
+  if (banned) return (
     <div className="app notranslate" translate="no">
-      <a className="skip-link" href="#main-content">{t.skipToContent}</a>
-      {banned && <div className="ban-screen" role="alertdialog" aria-modal="true">
+      <div className="ban-screen" role="alertdialog" aria-modal="true">
         <Logo size={64} />
         <h1>{lang === 'ar' ? 'حسابك محظور' : 'Your account is banned'}</h1>
         <p>{lang === 'ar' ? 'ما تقدرش تستعمل MJ Music بهذا الحساب.' : 'You cannot use MJ Music with this account.'}</p>
         {banned.reason && <p className="dim">{banned.reason}</p>}
         <button type="button" className="btn btn-primary" onClick={() => void signOut().then(() => location.reload())}>
           {lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}</button>
-      </div>}
+      </div>
+    </div>
+  );
+  return (
+    <div className="app notranslate" translate="no">
+      <a className="skip-link" href="#main-content">{t.skipToContent}</a>
       <aside className="sidebar">
         <div className="brand"><Logo size={34} /></div>
         <button type="button" className="searchbox side-search" onClick={openSearch} aria-label={t.search}>

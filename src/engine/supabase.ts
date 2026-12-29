@@ -336,7 +336,7 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
     // Trigger may have missed (older account): create own row (role=user
     // by RLS; admin role is only ever granted in the dashboard/SQL).
     rows = await rest<ProfileRow[]>('/profiles?on_conflict=id', {
-      method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
       body: JSON.stringify({ id: session.userId, email: session.email, name: session.name || '', country: 'global', avatar_url: session.avatarUrl || '' }),
     }).catch(() => []);
   }
@@ -349,10 +349,23 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
   if (!profile.avatarUrl && session.avatarUrl) patch.avatarUrl = session.avatarUrl;
   if (Object.keys(patch).length) {
     const updated = await updateMyProfile(patch).catch(() => null);
-    if (updated) return { ...updated, role: profile.role };
+    if (updated) return { ...updated, role: profile.role, banned: profile.banned, banReason: profile.banReason };
     return { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl };
   }
   return profile;
+}
+/** Lightweight ban check against the live profile row (never cached
+ *  profile state). Returns null signed out / no row; throws on network
+ *  or auth errors so callers keep the previous verdict. The banned user
+ *  can still SELECT their own row (profiles_own), so this always sees
+ *  an admin's ban even mid-session. */
+export async function checkMyBan(): Promise<{ banned: boolean; reason: string } | null> {
+  const s = loadSession();
+  if (!s?.userId) return null;
+  const rows = await rest<{ banned?: boolean; ban_reason?: string }[]>(
+    `/profiles?id=eq.${encodeURIComponent(s.userId)}&select=banned,ban_reason`);
+  if (!rows[0]) return null;
+  return { banned: !!rows[0].banned, reason: rows[0].ban_reason || '' };
 }
 export async function updateMyProfile(patch: { name?: string; country?: string; avatarUrl?: string }) {
   const s = loadSession();
@@ -475,11 +488,19 @@ export async function adminListUsers(): Promise<AdminUser[]> {
   });
 }
 export async function adminSetRole(userId: string, role: 'user' | 'admin') {
-  await rest(`/profiles?id=eq.${userId}`, { method: 'PATCH', body: JSON.stringify({ role }) });
+  const rows = await rest<ProfileRow[]>(`/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role`,
+    { method: 'PATCH', body: JSON.stringify({ role }) });
+  // PostgREST returns 200 with [] when RLS filters the row out — a
+  // silent no-op must surface as an error, never as success.
+  if (!rows[0] || rows[0].role !== role) throw new Error('role-not-applied');
 }
 export async function adminSetBanned(userId: string, banned: boolean, reason = '') {
-  await rest(`/profiles?id=eq.${userId}`, { method: 'PATCH',
-    body: JSON.stringify({ banned, ban_reason: banned ? reason.slice(0, 200) : '', banned_at: banned ? new Date().toISOString() : null }) });
+  const rows = await rest<(ProfileRow & { banned_at?: string | null })[]>(
+    `/profiles?id=eq.${encodeURIComponent(userId)}&select=id,banned,ban_reason,banned_at`,
+    { method: 'PATCH',
+      body: JSON.stringify({ banned, ban_reason: banned ? reason.slice(0, 200) : '', banned_at: banned ? new Date().toISOString() : null }) });
+  if (!rows[0] || !!rows[0].banned !== banned) throw new Error('ban-not-applied');
+  return rows[0];
 }
 export async function adminSaveConfig(cfg: AppConfig) {
   await rest('/app_config?on_conflict=id', {
