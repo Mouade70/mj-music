@@ -72,9 +72,38 @@ interface LrclibRow {
 const BASE = 'https://lrclib.net/api';
 // MM007: bounded (100 entries, 30 min TTL). Negative results are cached too.
 const cache = new LruCache<string, LyricsResult | null>({
-  maxEntries: 100,
-  ttlMs: 30 * 60_000,
+  maxEntries: 150,
+  ttlMs: 24 * 60 * 60_000,
 });
+// Persist across reloads (bounded, idle-written): lyrics for a song
+// never change, so refetching them every cold start was pure waste.
+// Positive results keep 14 days, negatives 1 day (LRCLIB may add them).
+const LYR_LS = 'mj-lyrics-v1';
+let lyrLoaded = false; let lyrSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function loadLyricsCache(): void {
+  if (lyrLoaded) return; lyrLoaded = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(LYR_LS) || '{}') as Record<string, { at: number; v: LyricsResult | null }>;
+    const now = Date.now();
+    for (const [k, e] of Object.entries(raw)) {
+      const ttl = e?.v ? 14 * 24 * 3600_000 : 24 * 3600_000;
+      if (e && now - e.at < ttl) cache.set(k, e.v);
+    }
+  } catch { /* miss */ }
+}
+function saveLyricsCache(key: string, value: LyricsResult | null): void {
+  if (typeof localStorage === 'undefined') return;
+  if (lyrSaveTimer) clearTimeout(lyrSaveTimer);
+  lyrSaveTimer = setTimeout(() => {
+    lyrSaveTimer = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(LYR_LS) || '{}');
+      raw[key] = { at: Date.now(), v: value };
+      const entries = Object.entries(raw).sort((a: any, b: any) => a[1].at - b[1].at).slice(-60);
+      localStorage.setItem(LYR_LS, JSON.stringify(Object.fromEntries(entries)));
+    } catch { /* quota: memory cache still works */ }
+  }, 600);
+}
 const inflight = new Map<string, Promise<LyricsResult | null>>();
 // Bumped by clearLyricsCache so a lookup started before the clear cannot
 // repopulate the cache (or evict a newer in-flight entry) when it lands.
@@ -84,6 +113,7 @@ export function clearLyricsCache(): void {
   generation++;
   cache.clear();
   inflight.clear();
+  try { localStorage.removeItem(LYR_LS); } catch { /* ignore */ }
 }
 
 /** Canonical request key for a lyrics lookup (MM008 stale-result guard). */
@@ -232,6 +262,7 @@ export function fetchLyricsDetailed(
   artist: string,
   duration: number,
 ): Promise<LyricsResult | null> {
+  loadLyricsCache();
   const key = lyricsKey(title, artist, duration);
   if (cache.has(key)) return Promise.resolve(cache.get(key) ?? null);
   const pending = inflight.get(key);
@@ -244,7 +275,7 @@ export function fetchLyricsDetailed(
       // MM008: the result is stamped with `key` (see toResult), and only
       // ever cached/returned under that exact key — a caller that has
       // moved to another track can compare keys and drop it as stale.
-      if (gen === generation) cache.set(key, value);
+      if (gen === generation) { cache.set(key, value); saveLyricsCache(key, value); }
       return value;
     })
     .finally(() => {

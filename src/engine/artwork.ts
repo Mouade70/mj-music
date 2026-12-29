@@ -14,13 +14,48 @@ export const isOfficialArt = (url = '') => isAppleArt(url) || isDeezerArt(url);
 /** iTunes artworkUrl100 -> same asset at 1000x1000. */
 export const upscaleAppleArt = (url = '') =>
   url.replace(/\/\d+x\d+bb\.(jpg|png)/i, '/1000x1000bb.$1');
+/**
+ * Same official artwork at display size. Covers are stored at 1000px
+ * (Now Playing quality), but a 44px row decoding a 1000px JPEG for
+ * every row is the main scroll-jank source on phones. Apple/Deezer/
+ * Saavn CDNs all encode the size in the URL, so rewrite it per use.
+ */
+export function sizedArt(url = '', px = 400): string {
+  if (!url) return url;
+  const n = Math.max(60, Math.min(1000, Math.round(px)));
+  if (isAppleArt(url)) return url.replace(/\/\d+x\d+bb\.(jpg|png)/i, `/${n}x${n}bb.$1`);
+  if (isDeezerArt(url)) return url.replace(/\/\d+x\d+-/, `/${n}x${n}-`);
+  if (/saavncdn\.com/i.test(url)) return url.replace(/-\d+x\d+\.(jpg|png)/i, `-${n}x${n}.$1`);
+  return url;
+}
 /** Strip a YouTube thumbnail immediately (placeholder beats wrong art). */
 export const stripYouTubeThumb = (url = '') => (isYouTubeThumb(url) ? '' : url);
 
-const cache = new LruCache<string, string | null>({ maxEntries: 600, ttlMs: 12 * 60 * 60_000 });
+const cache = new LruCache<string, string | null>({ maxEntries: 800, ttlMs: 24 * 60 * 60_000 });
+// Persist resolved artwork URLs across reloads: re-resolving every
+// cover through iTunes/Deezer on each cold start was seconds of work
+// for URLs that never change.
+const ART_LS = 'mj-artwork-v1';
+let artLoaded = false; let artSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function loadArtCache(): void {
+  if (artLoaded) return; artLoaded = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(ART_LS) || '{}') as Record<string, string | null>;
+    for (const [k, v] of Object.entries(raw)) cache.set(k, v);
+  } catch { /* miss */ }
+}
+function saveArtCache(): void {
+  if (artSaveTimer || typeof localStorage === 'undefined') return;
+  artSaveTimer = setTimeout(() => {
+    artSaveTimer = null;
+    try {
+      localStorage.setItem(ART_LS, JSON.stringify(Object.fromEntries(cache.entries().slice(-500))));
+    } catch { /* quota: memory cache still works */ }
+  }, 500);
+}
 const inflight = new Map<string, Promise<string | null>>();
 let generation = 0;
-export function clearArtworkCache(): void { generation++; cache.clear(); inflight.clear(); }
+export function clearArtworkCache(): void { generation++; cache.clear(); inflight.clear(); try { localStorage.removeItem(ART_LS); } catch { /* ignore */ } }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function fetchJson(url: string, ms = 8000): Promise<any> {
@@ -127,6 +162,7 @@ async function deezerArt(want: Want): Promise<string | null> {
 }
 
 function lookup(want: Want): Promise<string | null> {
+  loadArtCache();
   const key = `${coreTitle(want.title)}|${primaryArtist(want.artist)}|${coreTitle(want.album || '')}`;
   if (cache.has(key)) return Promise.resolve(cache.get(key) ?? null);
   const pending = inflight.get(key);
@@ -137,7 +173,7 @@ function lookup(want: Want): Promise<string | null> {
     try {
       const art = (await itunesArt(want).catch(() => null)) ??
         (await deezerArt(want).catch(() => null));
-      if (gen === generation) cache.set(key, art);
+      if (gen === generation) { cache.set(key, art); saveArtCache(); }
       return art;
     } finally { if (inflight.get(key) === job) inflight.delete(key); }
   })();
@@ -185,15 +221,18 @@ export async function enrichAlbumArtwork<T extends Album>(albums: T[]): Promise<
 /** Artists: Deezer official picture_xl (iTunes has no artist image). */
 export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promise<T[]> {
   const out = artists.map((a) => isYouTubeThumb(a.cover) ? { ...a, cover: '' } : a);
+  loadArtCache();
   await pool(out, async (a, i) => {
     if (!a.name || isDeezerArt(a.cover)) return;
+    const akey = `artist:${primaryArtist(a.name)}`;
+    if (cache.has(akey)) { const hit = cache.get(akey); if (hit) out[i] = { ...a, cover: hit }; return; }
     try {
       const json = await deezerGet(
         `https://api.deezer.com/search/artist?q=${encodeURIComponent(a.name)}&limit=5`);
       const hit = (json.data || []).find((r: any) =>
         r.name && primaryArtist(r.name) === primaryArtist(a.name));
       const art = hit?.picture_xl || hit?.picture_big || '';
-      if (art && !/default|placeholder/i.test(art)) out[i] = { ...a, cover: art };
+      if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; cache.set(akey, art); saveArtCache(); }
     } catch { /* keep existing */ }
   });
   return out;

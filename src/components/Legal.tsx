@@ -1,4 +1,4 @@
-import type { Lang, Strings } from '../i18n';
+import type { Lang } from '../i18n';
 import { LEGAL } from '../legal';
 
 export function LegalPage({ lang, doc }: { lang: Lang; doc: 'terms' | 'privacy' }) {
@@ -18,14 +18,4 @@ export function LegalPage({ lang, doc }: { lang: Lang; doc: 'terms' | 'privacy' 
   );
 }
 
-export function LegalLinks({ t, go, className = '' }: {
-  t: Strings; go: (doc: 'terms' | 'privacy') => void; className?: string;
-}) {
-  return (
-    <nav className={`legal-links ${className}`} aria-label={t.legal}>
-      <button type="button" onClick={() => go('terms')}>{t.terms}</button>
-      <span aria-hidden="true">·</span>
-      <button type="button" onClick={() => go('privacy')}>{t.privacy}</button>
-    </nav>
-  );
-}
+export { LegalLinks } from './LegalLinks';

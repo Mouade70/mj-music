@@ -15,10 +15,18 @@ export const INSTANCES = [
 ];
 let lastGood = 0;
 // MM007: bounded (200 entries, 5 min TTL) instead of an ever-growing Map.
-const cache = new LruCache<string, unknown>({ maxEntries: 200, ttlMs: 5 * 60_000 });
+const cache = new LruCache<string, unknown>({ maxEntries: 300, ttlMs: 15 * 60_000 });
 
+const inflightApi = new Map<string, Promise<unknown>>();
 async function api<T>(path: string): Promise<T> {
   if (cache.has(path)) return cache.get(path) as T;
+  const pending = inflightApi.get(path) as Promise<T> | undefined;
+  if (pending) return pending;
+  const job = apiFetch<T>(path).finally(() => { if (inflightApi.get(path) === job) inflightApi.delete(path); });
+  inflightApi.set(path, job as Promise<unknown>);
+  return job;
+}
+async function apiFetch<T>(path: string): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i < INSTANCES.length; i++) {
     const base = INSTANCES[(lastGood + i) % INSTANCES.length];

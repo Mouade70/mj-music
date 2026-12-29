@@ -95,6 +95,12 @@ export class LruCache<K, V> {
     this.#map.clear();
   }
 
+  /** Snapshot of live entries (for persistence layers). */
+  entries(): [K, V][] {
+    this.#pruneExpired();
+    return [...this.#map.entries()].map(([k, e]) => [k, e.value]);
+  }
+
   get size(): number {
     this.#pruneExpired();
     return this.#map.size;

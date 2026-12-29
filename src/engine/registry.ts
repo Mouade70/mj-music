@@ -159,12 +159,18 @@ function loadLs() {
     for (const [k, v] of Object.entries<any>(raw)) if (v?.rec) mem.set(k, v);
   } catch { /* corrupt cache is just a cache miss */ }
 }
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function saveLs() {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    const entries = [...mem.entries()].slice(-400);
-    localStorage.setItem(LS_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch { /* quota: registry still works from memory */ }
+  if (typeof localStorage === 'undefined' || saveTimer) return;
+  // Debounced: verifyArtists can save dozens of times in one search,
+  // each stringifying the whole registry on the main thread.
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      const entries = [...mem.entries()].slice(-400);
+      localStorage.setItem(LS_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch { /* quota: registry still works from memory */ }
+  }, 800);
 }
 function cached(key: string): ArtistRecord | null {
   loadLs();
@@ -205,7 +211,7 @@ export async function lookupArtist(rawName: string): Promise<ArtistRecord> {
   const verified = judgeArtistEvidence(ev);
   const discography = verified ? await fetchDiscography(ev) : undefined;
   const rec: ArtistRecord = { name, key, verified, sources, discography, ...ev };
-  if (ev.answered > 0) { mem.set(key, { rec, at: Date.now() }); saveLs(); }
+  if (ev.answered > 0) { mem.delete(key); mem.set(key, { rec, at: Date.now() }); while (mem.size > 600) mem.delete(mem.keys().next().value as string); saveLs(); }
   return rec;
 }
 

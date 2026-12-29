@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
 import { T, LANGUAGES, detectLang, isRtlLang, localizedTerm, localizeError, type Lang, type Strings } from './i18n';
@@ -22,15 +22,20 @@ import { usePlayer, useCurrent, audio } from './store';
 import { Logo } from './components/Logo';
 import { BrandIcon, type ServiceId } from './brands';
 import { Spinner, LottieView } from './components/anim';
-import { TuneMyMusicWizard } from './components/Wizard';
-import { LegalPage, LegalLinks } from './components/Legal';
-import { AccountPanel } from './components/Account';
+import { LegalLinks } from './components/LegalLinks';
+// Secondary screens load on demand: Legal texts alone are 75KB source
+// across 9 languages and were in the first-paint bundle for everyone.
+const LegalPage = lazy(() => import('./components/Legal').then((m) => ({ default: m.LegalPage })));
+const AccountPanel = lazy(() => import('./components/Account').then((m) => ({ default: m.AccountPanel })));
+const TuneMyMusicWizard = lazy(() => import('./components/Wizard').then((m) => ({ default: m.TuneMyMusicWizard })));
 import { AuthGate } from './components/AuthGate';
-import { CollabSection } from './components/Collab';
+const CollabSection = lazy(() => import('./components/Collab').then((m) => ({ default: m.CollabSection })));
 import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, libraryPending, pullLibrary, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
+import { swrPeek, swrWrite, swrDedupe, swrWarm } from './engine/swr';
+import { sizedArt } from './engine/artwork';
 
 type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
@@ -39,14 +44,45 @@ type Route =
   | { name: 'downloads' } | { name: 'settings' } | { name: 'import' } | { name: 'shelf'; title: string; tracks: Track[] }
   | { name: 'legal'; doc: 'terms' | 'privacy' } | { name: 'notifications' };
 
-const useLive = <T,>(fn: () => Promise<T>, deps: unknown[]) => {
-  const [data, setData] = useState<T | null>(null);
+// Stale-while-revalidate data hook. With a cache key the view renders
+// the persisted copy instantly (tab switch / reload = no skeleton, no
+// waiting on the network) and revalidates in the background, swapping
+// only when the fresh copy actually differs. Within freshMs the
+// network is skipped entirely. Without a key it behaves as before.
+const useLive = <T,>(fn: () => Promise<T>, deps: unknown[], opts?: { key?: string; freshMs?: number }) => {
+  const key = opts?.key;
+  const [box, setBox] = useState<{ key?: string; data: T | null }>(
+    () => ({ key, data: key ? (swrPeek<T>(key)?.data ?? null) : null }));
+  if (box.key !== key) setBox({ key, data: key ? (swrPeek<T>(key)?.data ?? null) : null });
   const [err, setErr] = useState(false);
-  useEffect(() => { let on = true; setErr(false); setData(null);
-    fn().then((d) => on && setData(d)).catch(() => on && setErr(true));
+  useEffect(() => {
+    let on = true; setErr(false);
+    const hit = key ? swrPeek<T>(key) : null;
+    if (hit && opts?.freshMs && Date.now() - hit.at < opts.freshMs) return;
+    const job = key ? swrDedupe(key, fn) : fn();
+    job.then((d) => {
+      if (key) swrWrite(key, d);
+      if (!on) return;
+      setBox((b) => {
+        if (b.key !== key) return b;
+        // Skip the re-render when revalidation returned the same data.
+        try { if (b.data !== null && JSON.stringify(b.data) === JSON.stringify(d)) return b; } catch { /* fall through */ }
+        return { key, data: d };
+      });
+    }).catch(() => { if (on && !hit) setErr(true); });
     return () => { on = false; }; // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
-  return { data, err };
+  return { data: box.key === key ? box.data : null, err };
+};
+// One chart loader for home/browse/search/prefetch: they share the
+// SWR key `chart:<cc>:20`, so they must share the fallback too —
+// a prefetch rejection must never poison the view's own load.
+const loadChart = async (country: string): Promise<Track[]> => {
+  try { const t = await countryChartTracks(country, 20); if (t.length) return t; throw new Error('empty chart'); } catch {
+    const f = await (await fetch('/data/fallback.json')).json();
+    const rows = dedupe((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
+    return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
+  }
 };
 type Ctx = { t: Strings; lang: Lang; go: (r: Route) => void; openMenu: (t: Track) => void; profile: Profile | null; setProfile: (p: Profile) => void; announcement: string };
 
@@ -153,6 +189,27 @@ export default function App() {
     for (const k of Object.keys(sessionStorage)) if (k.startsWith('mj-connect-')) sessionStorage.removeItem(k);
   }, []);
   const go = useCallback((r: Route) => { setStack((s) => [...s, route]); setRoute(r); window.scrollTo(0, 0); }, [route]);
+  // Prefetch the other tabs at idle so the first tap is instant.
+  // Skipped on data-saver / slow connections.
+  useEffect(() => {
+    if (!profile) return;
+    const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (conn?.saveData || /2g/.test(conn?.effectiveType || '')) return;
+    const country = profile.country || 'global';
+    const warm = () => {
+      swrWarm(`chart:${country}:20`, 300_000, () => loadChart(country));
+      swrWarm('new-albums', 1_800_000, () => searchAlbums('new album 2026', 14)
+        .then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))));
+      swrWarm(`radio-stations:${lang}`, 600_000, () => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
+        name: `${localizedTerm(g, lang)} ${T[lang].radio}`,
+        tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
+      }))));
+    };
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: object) => number }).requestIdleCallback;
+    const id = ric ? ric(warm, { timeout: 4000 }) : window.setTimeout(warm, 2500);
+    return () => { if (!ric) clearTimeout(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.country, lang]);
   const tab = (r: Route) => { setStack([]); setRoute(r); setMinimized(false); window.scrollTo(0, 0); };
   const searching = route.name === 'search';
   useEffect(() => { if (route.name === 'search' && route.q) setSearchQ(route.q); }, [route]);
@@ -165,13 +222,17 @@ export default function App() {
   // iOS 26 tab-bar minimize: scroll down collapses the dock to one row,
   // scroll up (or back to top) expands it again.
   useEffect(() => {
-    let last = window.scrollY;
+    let last = window.scrollY; let ticking = false;
     const onScroll = () => {
-      const y = window.scrollY; const d = y - last; last = y;
-      if (searching) return;
-      if (y < 60) setMinimized(false);
-      else if (d > 8 && y > 160) setMinimized(true);
-      else if (d < -8) setMinimized(false);
+      if (ticking) return; ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        const y = window.scrollY; const d = y - last; last = y;
+        if (searching) return;
+        if (y < 60) setMinimized(false);
+        else if (d > 8 && y > 160) setMinimized(true);
+        else if (d < -8) setMinimized(false);
+      });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
@@ -237,7 +298,7 @@ export default function App() {
         {route.name === 'downloads' && <DownloadsView {...ctx} />}
         {route.name === 'settings' && <SettingsView {...ctx} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onExit={back} />}
         {route.name === 'import' && <ImportView {...ctx} />}
-        {route.name === 'legal' && <LegalPage lang={lang} doc={route.doc} />}
+        {route.name === 'legal' && <Suspense fallback={<div className="page"><div className="skeleton hero-skel" /></div>}><LegalPage lang={lang} doc={route.doc} /></Suspense>}
         {route.name === 'notifications' && <NotificationsView {...ctx} />}
         {route.name === 'shelf' && <ShelfPage {...ctx} title={route.title} tracks={route.tracks} />}
       </main>
@@ -368,7 +429,7 @@ function NotificationsView(ctx: Ctx) {
     }
     const seen = new Set<string>();
     return enrichArtwork(out.filter((tr) => !seen.has(tr.id) && seen.add(tr.id)).slice(0, 8));
-  }, []);
+  }, [], { key: 'notifications', freshMs: 120_000 });
   const play = usePlayer((s) => s.playTrack);
   const empty = !ctx.announcement && !(followed.data?.length) && sync.state !== 'error';
   return <div className="page">
@@ -393,26 +454,37 @@ function NotificationsView(ctx: Ctx) {
       <strong>{t.noNotifications}</strong><p className="dim">{t.noNotificationsSub}</p></div>}
   </div>;
 }
-function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
-  const src = stripYouTubeThumb(rawSrc || '');
-  const [bad, setBad] = useState(false);
-  useEffect(() => setBad(false), [src]);
-  return src && !bad
-    ? <img className={className} src={src} alt={alt} loading="lazy" onError={() => setBad(true)} />
+// Display-size artwork: stored covers are 1000px, but rows/cards only
+// show 44-160px. Decoding 1000px JPEGs per row was the scroll jank.
+const ART_PX: [string, number][] = [
+  ['row-art', 160], ['mini-art', 160], ['notif-art', 160], ['card-art', 400],
+  ['pick-art', 700], ['hero-art', 700], ['detail-art', 600], ['np-art', 800],
+  ['np-bg', 400], ['artist-bg', 500], ['artist-portrait', 400],
+  ['artist-latest-art', 200], ['top-art', 240], ['stat-art', 300], ['tile-art', 300],
+];
+const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
+  const px = ART_PX.find(([c]) => className.includes(c))?.[1] ?? 400;
+  const src = sizedArt(stripYouTubeThumb(rawSrc || ''), px);
+  const [badFor, setBadFor] = useState('');
+  const hero = px >= 600;
+  return src && badFor !== src
+    ? <img className={className} src={src} alt={alt} decoding="async"
+        loading={hero ? 'eager' : 'lazy'} fetchPriority={hero ? 'high' : 'auto'}
+        onError={() => setBadFor(src)} />
     : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
-}
+});
 function Section({ title, children, onSeeAll, t }: { title: string; children: React.ReactNode; onSeeAll?: () => void; t?: Strings }) {
   return <section className="section"><div className="section-head"><h2>{title}</h2>
     {onSeeAll && <button className="see-all" onClick={onSeeAll}>{t?.seeAll}<Icon name="chevR" size={14} className="rtl-flip" /></button>}
   </div>{children}</section>;
 }
-function TrackCard({ track, list }: { track: Track; list: Track[] }) {
+const TrackCard = memo(function TrackCard({ track, list }: { track: Track; list: Track[] }) {
   const play = usePlayer((s) => s.playTrack);
   return <button className="card" onClick={() => play(track, list)}>
     <Cover src={track.cover} alt={track.title} className="card-art" />
     <span className="card-title">{track.title}</span><span className="card-sub">{track.artist}<VerifiedBadge track={track} /></span>
   </button>;
-}
+});
 function Shelf({ tracks }: { tracks: Track[]; ctx: Ctx }) {
   if (!tracks.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{tracks.map((tr) => <TrackCard key={tr.id} track={tr} list={tracks} />)}</div>;
@@ -423,31 +495,56 @@ const isExplicit = (tr: Track) => {
   const v = tr.explicit as unknown;
   return v === 'explicit' || v === true;
 };
-function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?: boolean }) {
+const Row = memo(function Row({ tr, i, tracks, t, openMenu, numbered, isCurrent, playing }: {
+  tr: Track; i: number; tracks: Track[]; t: Strings;
+  openMenu: (t: Track) => void; numbered?: boolean; isCurrent: boolean; playing: boolean;
+}) {
   const play = usePlayer((s) => s.playTrack);
-  const current = useCurrent(); const playing = usePlayer((s) => s.playing);
-  return <div className="rows">{tracks.map((tr, i) => (
-    <div key={tr.id + i} className={`row ${current?.id === tr.id ? 'playing' : ''}`}>
-      <button type="button" className="row-hit" onClick={() => play(tr, tracks)}
-        aria-current={current?.id === tr.id ? 'true' : undefined}
-        aria-label={`${ctx.t.playSong}: ${tr.title} — ${tr.artist}${isExplicit(tr) ? ` (${ctx.t.explicit})` : ''}`}>
-        {numbered && <span className="row-num" aria-hidden="true">{i + 1}</span>}
-        <Cover src={tr.cover} alt="" className="row-art" />
-        <span className="row-main"><span className="row-title">{tr.title}
-          {isExplicit(tr) && <span className="explicit" aria-hidden="true">E</span>}</span>
-          <span className="row-sub">{tr.artist}<VerifiedBadge track={tr} />{tr.album ? ` · ${tr.album}` : ''}</span></span>
-        {current?.id === tr.id && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
-      </button>
-      <span className="row-end">{fmtTime(tr.duration)}
-        <button type="button" className="icon-btn small" aria-label={`${ctx.t.more}: ${tr.title}`}
-          onClick={() => ctx.openMenu(tr)}>
-          <Icon name="dots" size={18} /></button></span>
-    </div>))}</div>;
+  return <div className={`row ${isCurrent ? 'playing' : ''}`}>
+    <button type="button" className="row-hit" onClick={() => play(tr, tracks)}
+      aria-current={isCurrent ? 'true' : undefined}
+      aria-label={`${t.playSong}: ${tr.title} — ${tr.artist}${isExplicit(tr) ? ` (${t.explicit})` : ''}`}>
+      {numbered && <span className="row-num" aria-hidden="true">{i + 1}</span>}
+      <Cover src={tr.cover} alt="" className="row-art" />
+      <span className="row-main"><span className="row-title">{tr.title}
+        {isExplicit(tr) && <span className="explicit" aria-hidden="true">E</span>}</span>
+        <span className="row-sub">{tr.artist}<VerifiedBadge track={tr} />{tr.album ? ` · ${tr.album}` : ''}</span></span>
+      {isCurrent && playing && <span className="eq" aria-hidden="true"><i /><i /><i /></span>}
+    </button>
+    <span className="row-end">{fmtTime(tr.duration)}
+      <button type="button" className="icon-btn small" aria-label={`${t.more}: ${tr.title}`}
+        onClick={() => openMenu(tr)}>
+        <Icon name="dots" size={18} /></button></span>
+  </div>;
+});
+function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?: boolean }) {
+  const currentId = usePlayer((s) => s.queue[s.index]?.id);
+  const playing = usePlayer((s) => s.playing);
+  // Windowed rendering: history/playlists can hold hundreds of rows;
+  // mounting them all (each with artwork) janks the first paint.
+  const [limit, setLimit] = useState(60);
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => { setLimit(60); }, [tracks]);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || limit >= tracks.length) return;
+    const io = new IntersectionObserver(
+      (es) => { if (es[0].isIntersecting) setLimit((n) => n + 80); },
+      { rootMargin: '600px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [limit, tracks.length]);
+  return <div className="rows">{tracks.slice(0, limit).map((tr, i) => (
+    <Row key={tr.id + i} tr={tr} i={i} tracks={tracks} t={ctx.t}
+      openMenu={ctx.openMenu} numbered={numbered}
+      isCurrent={currentId === tr.id} playing={currentId === tr.id && playing} />))}
+    {limit < tracks.length && <div ref={sentinel} className="rows-sentinel" aria-hidden="true" />}
+  </div>;
 }
 function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
   if (!albums.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{albums.map((a) => (
-    <button key={a.id} className="card" onClick={() => ctx.go({ name: 'album', id: a.id })}>
+    <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art" />
       <span className="card-title">{a.name}</span><span className="card-sub">{a.artist}</span>
     </button>))}</div>;
@@ -455,7 +552,7 @@ function AlbumShelf({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
 function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
   if (!artists.length) return <div className="shelf">{[1,2,3,4].map((i) => <div key={i} className="card skeleton" />)}</div>;
   return <div className="shelf">{artists.map((a) => (
-    <button key={a.id} className="card artist-card" onClick={() => ctx.go({ name: 'artist', id: a.id })}>
+    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
       <span className="card-title center">{a.name}</span>
     </button>))}</div>;
@@ -468,16 +565,11 @@ function ArtistShelf({ artists, ctx }: { artists: Artist[]; ctx: Ctx }) {
 function ListenNow(ctx: Ctx) {
   const { t } = ctx;
   const country = ctx.profile?.country || 'global';
-  const chart = useLive(() => countryChartTracks(country, 20).catch(async () => {
-    const f = await (await fetch('/data/fallback.json')).json();
-    const rows = dedupe((f.chart || []).map(mapSong).filter(Boolean) as Track[]);
-    // Offline snapshot is Hindi-heavy; keep it last-resort and deprioritised.
-    return [...rows.filter((tr) => tr.language !== 'hindi'), ...rows.filter((tr) => tr.language === 'hindi')];
-  }), [country]);
-  const made = useLive(() => madeForYou(), []);
-  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), []);
+  const chart = useLive(() => loadChart(country), [country], { key: `chart:${country}:20`, freshMs: 300_000 });
+  const made = useLive(() => madeForYou(), [], { key: 'home-made' });
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
   const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))).catch(async () =>
-    ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), []);
+    ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)), [], { key: 'new-albums', freshMs: 1_800_000 });
   const artists = useLive(async () => {
     const junk = /publishing|universal|\bobo\b|\binc\.?\b|records|entertainment/i;
     const fromChart = [...new Map((chart.data || []).map((tr) => [tr.artist.split(',')[0].trim().toLowerCase(), tr])).values()]
@@ -488,7 +580,7 @@ function ListenNow(ctx: Ctx) {
       ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist));
     const seen = new Set<string>();
     return enrichArtistArtwork(found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; }));
-  }, [chart.data]);
+  }, [chart.data], { key: `home-artists:${country}` });
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
   const hour = new Date().getHours();
@@ -530,8 +622,8 @@ const BROWSE_COUNTRIES = ['global', 'dz', 'fr', 'us', 'gb', 'in', 'eg', 'ma', 's
 function Browse(ctx: Ctx) {
   const { t } = ctx;
   const [country, setCountry] = useState(ctx.profile?.country || 'global');
-  const chart = useLive(() => countryChartTracks(country, 20), [country]);
-  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))), []);
+  const chart = useLive(() => loadChart(country), [country], { key: `chart:${country}:20`, freshMs: 300_000 });
+  const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))), [], { key: 'new-albums', freshMs: 1_800_000 });
   return <div className="page">
     <PageHeader ctx={ctx} title={newLabel(t)} />
     <Section title={t.newReleases} t={t}><AlbumShelf albums={albums.data || []} ctx={ctx} /></Section>
@@ -552,10 +644,10 @@ function Browse(ctx: Ctx) {
 /* ---------- Radio ---------- */
 function RadioView(ctx: Ctx) {
   const { t } = ctx;
-  const recent = useLive(async () => { const tr = (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track; return tr ? (await enrichArtwork([tr]))[0] : tr; }, []);
+  const recent = useLive(async () => { const tr = (await db.history.orderBy('at').reverse().limit(1).toArray())[0]?.track; return tr ? (await enrichArtwork([tr]))[0] : tr; }, [], { key: 'radio-recent' });
   const stations = useLive(() => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
     name: `${localizedTerm(g, ctx.lang)} ${t.radio}`, tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
-  }))), []);
+  }))), [], { key: `radio-stations:${ctx.lang}`, freshMs: 600_000 });
   const startRadio = usePlayer((s) => s.startRadio);
   const play = usePlayer((s) => s.playTracks);
   return <div className="page">
@@ -598,7 +690,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     const boostArtists = [...new Set(hist.map((h) => h.track.artist))];
     const r=await searchAll(deb, { boostArtists });
     return r;
-  }, [deb, retryKey]);
+  }, [deb, retryKey], deb ? { key: `search:${deb.toLowerCase()}`, freshMs: retryKey ? 0 : 120_000 } : undefined);
   useEffect(() => { if (deb && res.data) setRecent(pushRecentSearch(deb)); }, [deb, res.data]);
   const playTop = usePlayer((s) => s.playTrack);
   const failedSources = res.data
@@ -606,7 +698,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
     : [];
   const facets = res.data ? facetCounts([...res.data.official,...res.data.more] as never, deb) : null;
   const filt = (xs: Track[]) => sortTracks(applyFilters(xs as never,{genres:genre?[genre]:undefined,explicit}) as never, sort) as unknown as Track[];
-  const browseQ = useLive(() => countryChartTracks(ctx.profile?.country || 'global', 10).catch(() => [] as Track[]), [ctx.profile?.country]);
+  const browseQ = useLive(() => loadChart(ctx.profile?.country || 'global'), [ctx.profile?.country], { key: `chart:${ctx.profile?.country || 'global'}:20`, freshMs: 300_000 });
   return <div className="page">
     <PageHeader ctx={ctx} title={t.search} />
     {/* desktop only — on iPhone the morphing glass field in the dock is the input */}
@@ -626,7 +718,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
       </Section>}
       <div className="chip-row">{GENRES.slice(0, 8).map((g) => (
         <button key={g} className="chip" onClick={() => setQ(`${g} hits`)}>{localizedTerm(g, ctx.lang)}</button>))}</div>
-      <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}><Rows tracks={browseQ.data || []} ctx={ctx} numbered /></Section>
+      <Section title={`${t.topIn} ${countryName(ctx.profile?.country || 'global', ctx.lang)}`} t={t}><Rows tracks={(browseQ.data || []).slice(0, 10)} ctx={ctx} numbered /></Section>
     </>}
     {sugg.length > 0 && <div className="sugg-list" role="listbox" aria-label={t.search}>
       {sugg.map((x) => <button key={x} className="sugg-row" onClick={() => { setQ(x.split(' — ')[0]); setSugg([]); }}>
@@ -716,8 +808,8 @@ function Library(ctx: Ctx) {
     const byId = new Map(firsts.map((t) => [t.id, t]));
     return pls.map((x) => x.tracks[0] && byId.has(x.tracks[0].id)
       ? { ...x, tracks: [byId.get(x.tracks[0].id)!, ...x.tracks.slice(1)] } : x);
-  }, []);
-  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), []);
+  }, [], { key: 'library-playlists' });
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const items = [
@@ -756,7 +848,7 @@ function Library(ctx: Ctx) {
       </div>
     </Section>
     {recent.data && recent.data.length > 0 && <Section title={t.recently} t={t}><Shelf tracks={recent.data} ctx={ctx} /></Section>}
-    <CollabSection lang={ctx.lang} />
+    <Suspense fallback={null}><CollabSection lang={ctx.lang} /></Suspense>
     <footer className="library-footer">
       <LegalLinks t={t} go={(doc) => ctx.go({ name: 'legal', doc })} />
       <p className="credits-note">{t.creditsNote}</p>
@@ -850,7 +942,7 @@ function CollectionView(ctx: Ctx & { kind: 'favorites' | 'history' }) {
   const { t } = ctx;
   const data = useLive(async () => enrichArtwork(ctx.kind === 'favorites'
     ? (await db.favorites.orderBy('at').reverse().toArray()).map((r) => r.track)
-    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track)), [ctx.kind]);
+    : (await db.history.orderBy('at').reverse().toArray()).map((r) => r.track)), [ctx.kind], { key: `collection:${ctx.kind}` });
   const play = usePlayer((s) => s.playTracks);
   const tracks = data.data || [];
   const [tmm, setTmm] = useState<string | null>(null);
@@ -957,7 +1049,7 @@ function PlaylistView(ctx: Ctx & { id: number }) {
 }
 function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
-  const data = useLive(() => getArtist(ctx.id), [ctx.id]);
+  const data = useLive(() => getArtist(ctx.id), [ctx.id], { key: `artist:${ctx.id}`, freshMs: 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const [starred, setStarred] = useState(() => {
     try { return (JSON.parse(localStorage.getItem('mj-fav-artists') || '[]') as string[]).includes(ctx.id); }
@@ -1017,7 +1109,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
 }
 function AlbumView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
-  const data = useLive(() => getAlbum(ctx.id), [ctx.id]);
+  const data = useLive(() => getAlbum(ctx.id), [ctx.id], { key: `album:${ctx.id}`, freshMs: 600_000 });
   const play = usePlayer((s) => s.playTracks);
   if (!data.data) return <div className="page"><div className="skeleton hero-skel" /></div>;
   const { album, songs } = data.data;
@@ -1182,10 +1274,10 @@ function ImportView(ctx: Ctx) {
     </div>
     {result && !success && <p className="import-result" role="status">{result}</p>}
     <UploadLibraryButton t={t} />
-    <TuneMyMusicWizard t={t} lang={ctx.lang} url={url} setUrl={setUrl} busy={busy}
+    <Suspense fallback={null}><TuneMyMusicWizard t={t} lang={ctx.lang} url={url} setUrl={setUrl} busy={busy}
       result={result} success={success}
       onImportUrl={() => void fromUrl()} onImportFile={(f) => void fromFile(f)}
-      onViewLibrary={() => ctx.go({ name: 'library' })} />
+      onViewLibrary={() => ctx.go({ name: 'library' })} /></Suspense>
     <p className="detail-sub tmm-hint">{t.tmmHint}</p>
     <p className="credits-note">{t.creditsNote}</p>
   </div>;
@@ -1302,8 +1394,8 @@ function SettingsView(ctx: Ctx & { theme: string; setTheme: (v: string) => void;
     <h1 className="large-title">{titles[screen]}</h1>
 
     {screen === 'account' && <>
-      <AccountPanel lang={ctx.lang} name={name} country={country}
-        onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} />
+      <Suspense fallback={null}><AccountPanel lang={ctx.lang} name={name} country={country}
+        onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} /></Suspense>
     </>}
 
     {screen === 'profile' && <>
@@ -1514,9 +1606,41 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
   </div>;
 });
 
+// Isolated: only this subscribes to position (ticks ~4x/s), so the
+// rest of Now Playing no longer re-renders with every tick.
+const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
+  const position = usePlayer((s) => s.position);
+  const duration = usePlayer((s) => s.duration);
+  const quality = usePlayer((s) => s.quality);
+  const seek = usePlayer((s) => s.seek);
+  const [scrubbing, setScrubbing] = useState(false);
+  return <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
+    <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
+      style={{ '--pct': `${duration ? Math.min(100, (position / duration) * 100) : 0}%` } as React.CSSProperties}
+      onChange={(e) => seek(Number(e.target.value))} aria-label={t.seek}
+      onPointerDown={() => setScrubbing(true)} onPointerUp={() => setScrubbing(false)}
+      onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
+    <div className="scrub-times" dir="ltr">
+      <span className="scrub-elapsed">{fmtTime(position)}</span>
+      <span className="np-badge">{`MJ · ${quality}`}</span>
+      <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
+    </div>
+  </div>;
+});
 function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => void; close: () => void; openMenu: (t: Track) => void }) {
   const current = useCurrent();
-  const { playing, position, duration, shuffle, repeat, quality, toggle, next, prev, seek, setShuffle, cycleRepeat, queue, index, jumpTo } = usePlayer();
+  const playing = usePlayer((s) => s.playing);
+  const shuffle = usePlayer((s) => s.shuffle);
+  const repeat = usePlayer((s) => s.repeat);
+  const toggle = usePlayer((s) => s.toggle);
+  const next = usePlayer((s) => s.next);
+  const prev = usePlayer((s) => s.prev);
+  const setShuffle = usePlayer((s) => s.setShuffle);
+  const cycleRepeat = usePlayer((s) => s.cycleRepeat);
+  const queue = usePlayer((s) => s.queue);
+  const index = usePlayer((s) => s.index);
+  const jumpTo = usePlayer((s) => s.jumpTo);
+  const seek = usePlayer((s) => s.seek);
   const [view, setView] = useState<'art' | 'lyrics' | 'queue'>('art');
   useEffect(() => {
     const on = () => setView('lyrics');
@@ -1526,7 +1650,6 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);
-  const [scrubbing, setScrubbing] = useState(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => { audio.volume = 1; }, []);
@@ -1631,18 +1754,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
           aria-label={t.favorite} aria-pressed={fav}>
           <Icon name={fav ? 'heartFill' : 'heart'} size={24} /></button>
       </div>}
-      <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
-        <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(position, duration || 0)}
-          style={{ '--pct': `${duration ? Math.min(100, (position / duration) * 100) : 0}%` } as React.CSSProperties}
-          onChange={(e) => seek(Number(e.target.value))} aria-label={t.seek}
-          onPointerDown={() => setScrubbing(true)} onPointerUp={() => setScrubbing(false)}
-          onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
-        <div className="scrub-times" dir="ltr">
-          <span className="scrub-elapsed">{fmtTime(position)}</span>
-          <span className="np-badge">{`MJ · ${quality}`}</span>
-          <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
-        </div>
-      </div>
+      <Scrubber t={t} />
       <div className="controls">
         <button className="icon-btn big" onClick={prev} aria-label={t.previousTrack}><Icon name="prev" size={34} /></button>
         <button className="icon-btn play-btn" onClick={toggle} aria-pressed={playing} aria-label={playing ? t.pause : t.play}>

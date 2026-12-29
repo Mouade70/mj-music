@@ -2733,3 +2733,6 @@ html,body{background:var(--bg)}
 .artist-page{padding-bottom:12px}
 .main{padding-bottom:calc(21px + 62px + 32px + env(safe-area-inset-bottom))}
 .app:has(.dock.has-mini) .main{padding-bottom:calc(21px + 62px + 8px + 48px + 32px + env(safe-area-inset-bottom))}
+
+/* Perf: windowed-rows sentinel + offscreen shelves skip rendering */
+.rows-sentinel{height:1px}
