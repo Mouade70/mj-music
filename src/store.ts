@@ -17,6 +17,7 @@ import {
   type LowDataMode,
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
+import { matchYtVideo, resolveYtStream, ytRadio } from './engine/ytmusic';
 
 export type Repeat = 'off' | 'all' | 'one';
 interface PlayerState {
@@ -258,6 +259,27 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     if (stale()) return;
     if (alt) url = alt.streamUrl;
   }
+  // YouTube Music first (web only): when the track carries a videoId
+  // or confidently matches one, try the YTM stream before the Saavn
+  // ladder. Bot-blocked (the usual datacenter outcome) or any other
+  // failure simply falls through — 'unavailable' is only ever shown
+  // after the whole ladder below is exhausted. Skipped for downloads/
+  // local (blob already resolved), the native player, and when the EQ
+  // graph is active (googlevideo streams are not CORS-clean, so EQ
+  // would silence them; Saavn/Audius keep EQ working).
+  let ytUrl: string | null = null;
+  const ytEligible = track.source !== 'local' && !url?.startsWith('blob:')
+    && !nativePlayerAvailable() && get().eq === 'flat' && !eqCtx;
+  if (ytEligible) {
+    const videoId = await matchYtVideo(track).catch(() => null);
+    if (stale()) return;
+    if (videoId) {
+      const stream = await resolveYtStream(videoId).catch(() => null);
+      if (stale()) return;
+      if (stream?.url) ytUrl = stream.url;
+    }
+  }
+  if (!url && ytUrl) url = ytUrl;
   if (!url) { intendedPlaying = false; set({ loading: false, playing: false, error: 'unavailable' }); setMediaPlaybackState('none'); return; }
   // MM003: restore the persisted EQ preset before assigning src, so the
   // graph/crossOrigin are in place for this resource from the first byte.
@@ -295,7 +317,10 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const candidates: string[] = [];
   const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
   if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
-  else cappedCandidates(track, get().quality).forEach(pushCand);
+  else {
+    pushCand(ytUrl); // YTM stream first, Saavn qualities right behind it
+    cappedCandidates(track, get().quality).forEach(pushCand);
+  }
   pushCand(url);
   let played = false;
   for (let round = 0; round < 4 && !played; round++) {
@@ -337,6 +362,16 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     } else if (round === 2 && track.source !== 'local') {
       const alt = await audiusMatch(track.title, track.artist, tried).catch(() => null);
       if (alt) pushCand(alt.streamUrl);
+    } else if (round === 3 && ytEligible && !ytUrl) {
+      // Last resort before 'unavailable': YTM may have been cooling
+      // down / transiently failing when this load started.
+      const videoId = await matchYtVideo(track).catch(() => null);
+      if (stale()) return;
+      if (videoId) {
+        const stream = await resolveYtStream(videoId).catch(() => null);
+        if (stale()) return;
+        if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
+      }
     }
   }
   if (stale()) return;
@@ -357,7 +392,8 @@ async function topUpRadio(get: () => PlayerState, set: (p: Partial<PlayerState>)
   const radioReq = radioGuard.current;
   const track = current(get()); if (!track) return;
   try {
-    const more = await suggestions(track, 20);
+    let more = await ytRadio(track, 20).catch(() => [] as Track[]);
+    if (!more.length) more = await suggestions(track, 20);
     // Queue was replaced (or radio stopped) while fetching: do not append
     // suggestions for the old queue onto the new one.
     if (radioGuard.current !== radioReq || !get().radio) return;
@@ -598,7 +634,8 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     void enrichArtwork([t]).then((art) => { if (radioGuard.current === radioReq && get().radio && art[0] && get().queue[0]?.id === t.id) set({ queue: [art[0], ...get().queue.slice(1)] }); }).catch(() => {});
     rebuildOrder(get); void loadAndPlay(get, set);
     try {
-      const more = await suggestions(t, 24);
+      let more = await ytRadio(t, 24).catch(() => [] as Track[]);
+      if (!more.length) more = await suggestions(t, 24);
       // Stale if the user replaced the queue / started another radio /
       // enqueued meanwhile — never overwrite their queue with suggestions.
       const s = get();

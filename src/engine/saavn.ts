@@ -327,6 +327,20 @@ async function enrichMissingTracks(tracks: Track[]): Promise<Track[]> {
 }
 
 export async function getArtist(id: string): Promise<ArtistPage> {
+  // YouTube Music artist (search shelf): browse enrichment first —
+  // this is what fills Jul/Adele-type gaps when YTM is reachable —
+  // and the official-discography page as fallback when it is not
+  // (bot-blocked), never a blank page.
+  if (id.startsWith('ytartist:')) {
+    const [, browseId = '', nameEnc = ''] = id.split(':');
+    let name = nameEnc;
+    try { name = decodeURIComponent(nameEnc); } catch { /* keep raw */ }
+    const { ytArtist } = await import('./ytmusic');
+    const page = await ytArtist(browseId, name).catch(() => null);
+    if (page) return page;
+    if (name) return getOfficialArtistPage(name);
+    throw new Error('artist-not-found');
+  }
   // Reference-only artists (search intent with no Saavn row found, or a
   // cached `ref:` id from an older build) must still open: resolve the
   // real catalogue row by exact name, else build the page from the
@@ -529,6 +543,16 @@ async function getOfficialArtistPage(name: string): Promise<ArtistPage> {
   };
 }
 export async function getAlbum(id: string): Promise<AlbumPage> {
+  if (id.startsWith('ytalbum:')) {
+    const [, browseId = '', artistEnc = '', titleEnc = ''] = id.split(':');
+    const dec = (x: string) => { try { return decodeURIComponent(x); } catch { return x; } };
+    const { ytAlbum } = await import('./ytmusic');
+    const page = await ytAlbum(browseId, dec(artistEnc), dec(titleEnc)).catch(() => null);
+    if (page) return page;
+    if (dec(artistEnc) && dec(titleEnc))
+      return getOfficialAlbum(`official:${artistEnc}:${titleEnc}`);
+    throw new Error('album-not-found');
+  }
   if (id.startsWith('official:')) return getOfficialAlbum(id);
   const d = await api<any>(`/api/albums?id=${encodeURIComponent(id)}`);
   const rawAlbum = { ...mapAlbum(d), description: d.description ? decode(d.description) : undefined };

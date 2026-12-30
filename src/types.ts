@@ -15,7 +15,7 @@ export function normalizeExplicitState(value: unknown): ExplicitState {
 
 export interface Track {
   id: string; // source-prefixed: saavn:BeXBcbVK | audius:abc
-  source: 'saavn' | 'audius' | 'local';
+  source: 'saavn' | 'audius' | 'local' | 'ytmusic';
   sourceId: string;
   title: string;
   artist: string;
@@ -42,6 +42,9 @@ export interface Track {
   fileName?: string; // local import original name
   size?: number; // local file bytes
   streams?: Record<string, string>; // quality -> url (saavn)
+  ytVideoId?: string; // YouTube Music video id when matched (playback tries YTM first)
+  ytArtistId?: string; // YTM artist browse id
+  ytAlbumId?: string; // YTM album browse id
   streamUrl?: string; // audius
 }
 export interface Album { id: string; name: string; artist: string; artistId?: string; cover: string; year?: string; songCount?: number; language?: string }

@@ -105,14 +105,14 @@ function scoreTrack(
 
   // --- Official-release signals ---
   // Audius rows carry genre in `album`, so album only counts for Saavn.
-  const hasAlbum = t.source === 'saavn' && !!t.album?.trim();
+  const hasAlbum = (t.source === 'saavn' || t.source === 'ytmusic') && !!t.album?.trim();
   const plays = t.playCount ?? 0;
-  if (t.source === 'saavn') score += 6;
+  if (t.source === 'saavn' || t.source === 'ytmusic') score += 6;
   else score -= 10; // Audius = user upload until proven otherwise
   if (hasAlbum) score += 8;
-  else if (t.source === 'saavn') score -= 5;
+  else if (t.source === 'saavn' || t.source === 'ytmusic') score -= 5;
   if (plays > 0) score += Math.min(24, Math.max(0, (Math.log10(plays) - 3) * 4));
-  else if (t.source === 'saavn') score -= 2; // unknown popularity
+  else if (t.source === 'saavn' || t.source === 'ytmusic') score -= 2; // unknown popularity
   // An exact-title song nobody plays (48 plays) must not outrank the
   // 95M-play recording the user typo'd toward.
   if (plays > 0 && plays < 100) score -= 14;
@@ -139,13 +139,13 @@ function scoreTrack(
   let officialPoints = 0;
   if (t.verified) officialPoints += 6;
   if (artistVerified) officialPoints += 2;
-  if (t.source === 'saavn') officialPoints += 2;
+  if (t.source === 'saavn' || t.source === 'ytmusic') officialPoints += 2;
   else officialPoints -= 4;
   if (hasAlbum) officialPoints += 2;
-  else if (t.source === 'saavn') officialPoints -= 3; // no album = upload-like
+  else if (t.source === 'saavn' || t.source === 'ytmusic') officialPoints -= 3; // no album = upload-like
   if (plays >= 100_000) officialPoints += 2;
   else if (plays >= 10_000) officialPoints += 1;
-  else if (t.source === 'saavn' && plays > 0 && plays < 2_000) officialPoints -= 3;
+  else if ((t.source === 'saavn' || t.source === 'ytmusic') && plays > 0 && plays < 2_000) officialPoints -= 3;
   if (relevance >= 40) officialPoints += 2;
   else if (relevance >= 15) officialPoints += 1;
   if (variants.length) officialPoints -= 6;

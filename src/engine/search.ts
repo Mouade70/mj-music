@@ -25,6 +25,8 @@ import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCove
 import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
 import { fetchWithTimeout } from './timeout';
+import { searchYtMusic, type YtSearchResult } from './ytmusic';
+import { isLowDataActive } from './lowdata';
 import {
   cleanArtistName,
   coreTitle,
@@ -82,7 +84,7 @@ export interface SearchResult {
   /** Per-source outcome, so the UI can be honest about partial results.
    *  `empty` means the source ANSWERED with nothing; `failed` means it
    *  never answered — the two must never be conflated into "no results". */
-  sources: Record<'saavn' | 'audius' | 'itunes' | 'deezer' | 'musicbrainz', 'ok' | 'empty' | 'failed'>;
+  sources: Record<'saavn' | 'audius' | 'itunes' | 'deezer' | 'musicbrainz' | 'ytmusic', 'ok' | 'empty' | 'failed'>;
   /** True when any source failed or the bundled offline catalogue was
    *  used: results (or their absence) are partial, not definitive. */
   degraded: boolean;
@@ -340,7 +342,22 @@ export function verifyAgainstRefs(tracks: EnrichedTrack[], refs: RefTrack[]): En
 export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
   const kept: EnrichedTrack[] = [];
   const quality = (t: EnrichedTrack) =>
-    (t.verified ? 4 : 0) + (t.source === 'saavn' ? 2 : 0) + Math.min(1, (t.playCount || 0) / 1e7);
+    (t.verified ? 4 : 0) + (t.source === 'ytmusic' ? 3 : t.source === 'saavn' ? 2 : 0)
+    + Math.min(1, (t.playCount || 0) / 1e7);
+  // Whichever row wins, keep every playback route the duplicate had:
+  // YTM videoId (tried first) AND Saavn streams / Audius URL (the
+  // fallback ladder when YTM is bot-blocked).
+  const mergeRoutes = (win: EnrichedTrack, lose: EnrichedTrack): EnrichedTrack => ({
+    ...win,
+    ytVideoId: win.ytVideoId || lose.ytVideoId,
+    ytArtistId: win.ytArtistId || lose.ytArtistId,
+    ytAlbumId: win.ytAlbumId || lose.ytAlbumId,
+    streams: win.streams || lose.streams,
+    streamUrl: win.streamUrl || lose.streamUrl,
+    cover: win.cover || lose.cover,
+    album: win.album || lose.album,
+    duration: win.duration || lose.duration,
+  });
   for (const t of tracks) {
     const live = (x: EnrichedTrack) => /\blive\b/i.test(x.title);
     const dup = kept.findIndex(
@@ -353,7 +370,7 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
     );
     if (dup === -1) kept.push(t);
     else if (quality(t) > quality(kept[dup])) {
-      kept[dup] = {
+      kept[dup] = mergeRoutes({
         ...t,
         genre: t.genre || kept[dup].genre,
         mood: t.mood || kept[dup].mood,
@@ -363,9 +380,9 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
           normalizeExplicitState(t.explicit) === 'unknown'
             ? normalizeExplicitState(kept[dup].explicit)
             : normalizeExplicitState(t.explicit),
-      };
+      }, kept[dup]);
     } else {
-      kept[dup] = {
+      kept[dup] = mergeRoutes({
         ...kept[dup],
         genre: kept[dup].genre || t.genre,
         mood: kept[dup].mood || t.mood,
@@ -375,7 +392,7 @@ export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
           normalizeExplicitState(kept[dup].explicit) === 'unknown'
             ? normalizeExplicitState(t.explicit)
             : normalizeExplicitState(kept[dup].explicit),
-      };
+      }, t);
     }
   }
   return kept;
@@ -473,7 +490,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     suggestions: [],
     refs: [],
     intent: { kind: 'generic' },
-    sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty', musicbrainz: 'empty' },
+    sources: { saavn: 'empty', audius: 'empty', itunes: 'empty', deezer: 'empty', musicbrainz: 'empty', ytmusic: 'empty' },
     degraded: false,
     confirmedEmpty: false,
   };
@@ -502,13 +519,22 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     opts.shelves === false ? Promise.resolve([] as Album[]) : searchAlbums(latin || q, 12),
     opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 30),
     opts.shelves === false ? Promise.resolve([] as PlaylistHit[]) : searchPlaylists(latin || q, 12),
+    // YouTube Music (LastWave-inspired engine): official catalogue
+    // rows merged with Saavn/Audius. Bot-blocked from datacenter IPs
+    // most of the time — the client cooldown then makes this a no-op
+    // and search is exactly as before. Skipped in low-data mode.
+    isLowDataActive()
+      ? Promise.resolve({ tracks: [], artists: [], albums: [] } as YtSearchResult)
+      : withDeadline(searchYtMusic(q, 'all'), 6000,
+          { tracks: [], artists: [], albums: [] } as YtSearchResult),
   ]);
-  const [saavnR, audiusR, itunesR, deezerR, mbR, albumsR, artistsR, playlistsR] = settled;
+  const [saavnR, audiusR, itunesR, deezerR, mbR, albumsR, artistsR, playlistsR, ytmR] = settled;
   const value = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
     r.status === 'fulfilled' ? r.value : fallback;
 
   const saavn = value(saavnR, [] as Track[]);
   const audius = value(audiusR, [] as EnrichedTrack[]);
+  const ytm = value(ytmR, { tracks: [], artists: [], albums: [] } as YtSearchResult);
   // Interleave sources so top refs carry cross-catalogue agreement.
   const refLists = [value(itunesR, [] as RefTrack[]), value(deezerR, [] as RefTrack[]),
     value(mbR, [] as RefTrack[])];
@@ -525,7 +551,11 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       explicit: 'unknown', rank: 800_000 - i * 10_000, source: 'listenbrainz',
     }))];
   }
-  const albums = value(albumsR, [] as Album[]).filter((a) => {
+  const albums = [...value(albumsR, [] as Album[]),
+    ...ytm.albums.filter((a) => !value(albumsR, [] as Album[])
+      .some((x) => coreTitle(x.name) === coreTitle(a.name)
+        && norm(primaryArtist(x.artist)) === norm(primaryArtist(a.artist))))]
+    .filter((a) => {
     if (nonOriginalReason({ title: a.name, artist: a.artist }, q)) return false;
     // Exact-token coverage, not prefix similarity: "Julie — Rajesh
     // Roshan" prefix-matched the query "Tchikita Jul" and shelved.
@@ -538,7 +568,10 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       || Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.85;
   });
   const artists = sortArtistsByFame(
-    value(artistsR, [] as Artist[]).filter((a) => !nonOriginalReason({ title: '', artist: a.name }, q)).filter((a) =>
+    [...value(artistsR, [] as Artist[]),
+      ...ytm.artists.filter((a) => !value(artistsR, [] as Artist[])
+        .some((x) => norm(x.name) === norm(a.name)))]
+      .filter((a) => !nonOriginalReason({ title: '', artist: a.name }, q)).filter((a) =>
       // Short queries prefix-match half the catalogue ("JUL" ->
       // Julian/Julia/Julius at similarity 0.92): only exact names or
       // reference-catalogue artists may shelf for them.
@@ -551,7 +584,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     .filter((pl) => Math.max(...variants.map((v) => stringSimilarity(pl.name, v)), 0) >= 0.4)
     .sort((a, b) => (b.songCount || 0) - (a.songCount || 0));
 
-  let playable: EnrichedTrack[] = keepOriginals(dedupeAcrossSources([...saavn, ...audius]), q);
+  let playable: EnrichedTrack[] = keepOriginals(dedupeAcrossSources([...saavn, ...audius, ...ytm.tracks]), q);
   playable = verifyAgainstRefs(playable, refs);
 
   // Discovery: top reference recordings with no playable match yet — ask
@@ -788,6 +821,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     refs,
     intent,
     sources: {
+      ytmusic: ytm.tracks.length || ytm.artists.length || ytm.albums.length ? 'ok' : 'empty',
       saavn: status(saavnR),
       audius: status(audiusR),
       itunes: status(itunesR),

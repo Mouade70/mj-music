@@ -286,7 +286,17 @@ async function downloadOnce(
     return existing;
   }
 
-  const url = streamFor(track, quality);
+  let url = streamFor(track, quality);
+  if (!url && (track.ytVideoId || track.source === 'ytmusic')) {
+    // Pure YTM track (no Saavn streams preserved): resolve a direct
+    // stream for the in-app download. Bot-blocked -> honest failure,
+    // downloads of Saavn/Audius/local tracks are untouched.
+    const { resolveYtStream } = await import('./ytmusic');
+    const stream = await resolveYtStream(track.ytVideoId || track.sourceId,
+      quality === '96kbps' ? 'low' : quality === '160kbps' ? 'medium' : 'high')
+      .catch(() => null);
+    url = stream?.url;
+  }
   if (!url) throw new Error(`No stream available to download "${track.title}".`);
 
   // Resume state from a previous attempt at the same quality.

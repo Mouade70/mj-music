@@ -3323,3 +3323,50 @@ html.mj-lite .artist-card{box-shadow:0 2px 8px rgba(0,0,0,.12)}
 html.mj-lite .card:hover,html.mj-lite .album-card:hover{transform:none}
 /* Off-screen grid cells skip layout/paint until scrolled near */
 .grid>*{content-visibility:auto;contain-intrinsic-size:auto 220px}
+
+/* ---------- LastWave-inspired kinetic polish (web) ----------
+   Subtle motion inside the existing Apple/Liquid Glass identity:
+   artwork-tinted ambient glow in Now Playing (the blurred cover
+   itself is the tint source), springier shelf/card motion, and a
+   smoother equalizer on the playing row. No new copy.
+   All of it stops under prefers-reduced-motion and in low-data /
+   lite mode (html.mj-lite), where blur+drift are exactly the GPU
+   cost those modes exist to avoid. */
+@keyframes np-ambient-drift{
+  from{transform:scale(1.25) translate3d(-1.2%,-0.8%,0)}
+  to{transform:scale(1.34) translate3d(1.2%,0.8%,0)}
+}
+.np-bg,.now-bg{animation:np-ambient-drift 26s ease-in-out infinite alternate}
+.np.playing .np-art,.now-art.playing{
+  box-shadow:0 40px 90px rgba(0,0,0,.62),0 10px 34px rgba(0,0,0,.45),
+    0 0 64px rgba(255,255,255,.14);
+}
+.shelf,.hscroll{scroll-behavior:smooth}
+.card,.album-card,.artist-card{
+  transition:transform .45s var(--spring),box-shadow .45s var(--ease);
+}
+@media (hover:hover){
+  .card:hover,.album-card:hover,.artist-card:hover{transform:translateY(-3px)}
+}
+.card-art img,.album-card .cover img,.artist-card .cover img{
+  transition:transform .6s var(--ease);
+}
+@media (hover:hover){
+  .card:hover .card-art img,.album-card:hover .cover img{transform:scale(1.045)}
+}
+.row{transition:background-color .25s var(--ease)}
+.row.playing .row-title{color:var(--accent)}
+.eq i{transform-origin:bottom;will-change:height}
+@media (prefers-reduced-motion:reduce){
+  .np-bg,.now-bg{animation:none}
+  .shelf,.hscroll{scroll-behavior:auto}
+  .card,.album-card,.artist-card,
+  .card-art img,.album-card .cover img,.artist-card .cover img,
+  .row{transition:none}
+  .card:hover,.album-card:hover,.artist-card:hover{transform:none}
+  .card:hover .card-art img,.album-card:hover .cover img{transform:none}
+  .eq i{animation:none;height:10px}
+}
+html.mj-lite .np-bg,html.mj-lite .now-bg{animation:none}
+html.mj-lite .card,html.mj-lite .album-card,html.mj-lite .artist-card,
+html.mj-lite .card-art img,html.mj-lite .row{transition:none}

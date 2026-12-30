@@ -81,3 +81,18 @@ see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
   https://www.wikidata.org — CC0.
 - No client code was copied from Navidrome/Spotube/Metrolist or any other
   player; the provider-abstraction pattern was reimplemented clean-room.
+
+## LastWave — engine patterns (clean-room)
+
+- Source studied: https://github.com/Clash-Projects/LastWave-Native
+  (GPL-3.0; MJ Music is GPL-3.0-only). Read as reference only: no
+  LastWave code, assets, or text were copied. The following ideas
+  were reimplemented from scratch for the MJ Music web app:
+  YouTube Music InnerTube search (WEB_REMIX) with song/artist/album
+  filters, the playback client ladder (VISIONOS 0.1 → VISIONOS 1.02
+  → ANDROID_VR → TVHTML5_SIMPLY → IOS_PRODUCER), visitor-data
+  bootstrap, per-client health cooldown, radio via the `next`
+  endpoint, artist/album browse, and kinetic player touches
+  (artwork-tinted ambient glow, equalizer micro-animation).
+  See docs/LASTWAVE_ENGINE.md for what was built and its measured
+  limits (datacenter-IP bot-blocking).

@@ -16,3 +16,4 @@ export * from './importer';
 export * from './listenbrainz';
 export * from './providers';
 export * from './related';
+export * from './ytmusic';

@@ -4,4 +4,4 @@
 // screen (src/Maintenance.tsx); set back to `false` and redeploy to
 // bring the full app back. Nothing else needs to change — accounts,
 // libraries and downloads are untouched while this is on.
-export const MAINTENANCE_MODE = true;
+export const MAINTENANCE_MODE = false;
