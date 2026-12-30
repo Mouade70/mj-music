@@ -861,8 +861,6 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
   content:"";position:absolute;bottom:5px;left:50%;transform:translateX(-50%);
   width:5px;height:5px;border-radius:50%;background:var(--accent-bright);
 }
-.repeat-one{position:absolute;top:4px;inset-inline-end:6px;
-  font-size:10.5px;font-weight:800}
 .now-panels{display:flex;justify-content:center;gap:10px;margin-top:16px}
 .panel-btn{
   display:inline-flex;align-items:center;gap:8px;min-height:44px;
@@ -1692,7 +1690,6 @@ button.np-artist:hover,.now-artist:hover{color:#fff}
 .np-action:active{transform:scale(.93)}
 .np-action.accent{color:var(--accent)}
 .np-action-icon{position:relative;display:grid;place-items:center}
-.np-action .repeat-one{top:-5px;inset-inline-end:-9px}
 
 /* Liquid Glass library content wrappers keep old flex layouts */
 .tabbar-content{display:flex;align-items:stretch;width:100%;height:100%;position:relative}
@@ -2246,8 +2243,6 @@ html{background:var(--bg)}
 .np-bottom-btn.accent{color:#fff}
 .queue-head{display:flex;align-items:center;justify-content:space-between}
 .queue-head h3{margin:0}
-.queue-tools{display:flex;gap:4px}
-.queue-tools .np-bottom-btn{width:44px;height:44px}
 .lyrics{padding:22px 2px 16dvh}
 [dir="rtl"] .lyrics{padding:22px 2px 16dvh}
 .lyric-line{font-size:calc(28px * var(--lyric-scale,1));line-height:1.26;
@@ -2343,16 +2338,22 @@ html{background:var(--bg)}
 .np-dock:has(.np-volume) .np-bottom{padding-top:8px;margin-top:6px;
   border-top:.5px solid rgba(255,255,255,.14)}
 .np-dock .np-bottom-btn{width:auto;height:56px;border-radius:16px;
+  transform:translateZ(0);
   display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:3px;color:rgba(255,255,255,.78);font-size:11px;font-weight:600;
   line-height:1;white-space:nowrap;
   transition:background .18s var(--ease),color .18s var(--ease),transform .15s var(--ease)}
 .np-dock .np-bottom-btn:hover{background:rgba(255,255,255,.10);color:#fff}
-.np-dock .np-bottom-btn:active{transform:scale(.94)}
+.np-dock .np-bottom-btn:active{transform:scale(.94) translateZ(0)}
 .np-dock .np-bottom-btn.accent{color:#fff;background:rgba(250,45,72,.24)}
 .np-dock .np-bottom-btn.accent::after{bottom:5px;background:var(--accent-bright)}
-.np-action-icon{position:relative;display:grid;place-items:center}
-.repeat-one{position:absolute;top:-5px;inset-inline-end:-9px;min-width:14px;
+.np-action-icon{position:relative;display:grid;place-items:center;
+  width:22px;height:22px;flex:none}
+/* Repeat-one badge sits OUTSIDE the icon's top corner: pulled
+   inside (-2px) it covered the repeat arrowhead and read as a
+   duplicated/garbled button. Keep this the only .repeat-one rule. */
+.repeat-one{position:absolute;top:-6px;inset-inline-end:-10px;min-width:14px;
+  pointer-events:none;
   height:14px;padding:0 3px;border-radius:999px;background:var(--accent);
   color:#fff;font-size:9px;font-weight:800;display:grid;place-items:center}
 @media (prefers-reduced-transparency:reduce){
@@ -3019,7 +3020,8 @@ h1,h2,h3,p,strong,span,a,button{overflow-wrap:break-word}
 .profile-btn{overflow:visible}
 .profile-flag{inset-inline-end:0;bottom:0;transform:none}
 .bell-dot{inset-inline-end:6px;top:6px}
-.repeat-one{inset-inline-end:-2px;top:-2px}
+/* .repeat-one intentionally exempt: badge lives outside the icon
+   corner (see dock layer); pulling it inside covers the arrowhead. */
 .verified-badge{display:inline-flex;vertical-align:-2px;margin-inline-start:4px;flex:none}
 /* Rows/cards: text ellipsizes instead of pushing controls out */
 .row,.notif-row,.settings-nav-row,.settings-row,.admin-user{max-width:100%}

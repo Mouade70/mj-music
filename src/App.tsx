@@ -883,7 +883,7 @@ function AlbumShelf({ albums, ctx, loading = true, err = false, onRetry }: {
         title={err ? ctx.t.genericError : ctx.t.noResults}
         actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf">{albums.map((a) => (
-    <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:v2:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
+    <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:v3:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art" />
       <span className="card-title">{a.name}</span><span className="card-sub">{a.artist}</span>
     </button>))}</div>;
@@ -893,7 +893,7 @@ function AlbumShelf({ albums, ctx, loading = true, err = false, onRetry }: {
 function DiscographyGrid({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
   return <div className="discography-grid">{albums.map((a) => (
     <button key={a.id + a.name} className="discography-card"
-      onPointerEnter={() => a.id && swrWarm(`album:v2:${a.id}`, 600_000, () => getAlbum(a.id))}
+      onPointerEnter={() => a.id && swrWarm(`album:v3:${a.id}`, 600_000, () => getAlbum(a.id))}
       onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="discography-art" />
       <span className="card-title">{a.name}</span>
@@ -909,7 +909,7 @@ function ArtistShelf({ artists, ctx, loading = true, err = false, onRetry }: {
         title={err ? ctx.t.genericError : ctx.t.noResults}
         actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf artist-shelf">{artists.map((a) => (
-    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:v3:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
+    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:v4:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
       <span className="card-title center">{a.name}</span>
     </button>))}</div>;
@@ -1628,7 +1628,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const [retryKey, setRetryKey] = useState(0);
   const data = useLive(() => getArtist(ctx.id), [ctx.id, retryKey],
-    { key: `artist:v3:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
+    { key: `artist:v4:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const [showAllTop, setShowAllTop] = useState(false);
   const [starred, setStarred] = useState(() => {
@@ -1702,7 +1702,7 @@ function AlbumView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const [retryKey, setRetryKey] = useState(0);
   const data = useLive(() => getAlbum(ctx.id), [ctx.id, retryKey],
-    { key: `album:v2:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
+    { key: `album:v3:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const currentId = usePlayer((s) => s.queue[s.index]?.id);
   const playing = usePlayer((s) => s.playing);

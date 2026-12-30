@@ -90,6 +90,7 @@ export function resetYtMusicState(): void {
   lastFailureCode.player = null;
   streamCache.clear();
   matchCache.clear();
+  catalogCache.clear();
 }
 
 /* ---------------- transport ---------------- */
@@ -191,6 +192,47 @@ export async function searchYtMusic(
   };
 }
 
+/** Every credited name in an artist string, plus feat. credits buried
+ *  in a title ("Song (feat. Jul)" by SCH is still a Jul recording).
+ *  Collabs are how some artists exist in the catalogue at all: Jul's
+ *  top songs are credited "Theodora & Jul", "Morad & Jul", … — a
+ *  primary-artist-only check erased every one of them. */
+export function ytCreditNames(artist: string, title = ''): string[] {
+  const split = (s: string) => (s || '')
+    .split(/,|&|;|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b/i)
+    .map((x) => x.replace(/[()[\]]/g, ' ').trim())
+    .filter(Boolean);
+  const names = split(artist);
+  const feat = (title || '').match(/\b(?:feat\.?|ft\.?|featuring)\s+([^)\]]+)/i);
+  if (feat) names.push(...split(feat[1]));
+  return names;
+}
+
+/**
+ * Artist agreement for a YTM candidate, 0..1. An exact credited-name
+ * match (any position in the credit) is proof. Otherwise fuzzy
+ * primary-artist similarity — but never for short names and never on
+ * a mere prefix/containment: "Jul" is not "JULIINE", and "Adele" is
+ * not "Adele - Piano Covers" (stringSimilarity scores both >0.9,
+ * which is exactly how a cover channel would steal the match).
+ */
+export function ytArtistCreditScore(
+  candidateArtist: string, wantedArtist: string, candidateTitle = '',
+): number {
+  const wanted = ytCreditNames(wantedArtist).map(norm).filter(Boolean);
+  const credited = ytCreditNames(candidateArtist, candidateTitle).map(norm).filter(Boolean);
+  if (!wanted.length || !credited.length) return 0;
+  if (credited.some((c) => wanted.includes(c))) return 1;
+  const candPrimary = primaryArtist(candidateArtist);
+  const wantPrimary = primaryArtist(wantedArtist);
+  if (!candPrimary || !wantPrimary) return 0;
+  if (candPrimary === wantPrimary) return 1;
+  if (Math.min(candPrimary.length, wantPrimary.length) <= 3) return 0;
+  if (candPrimary.startsWith(wantPrimary) || wantPrimary.startsWith(candPrimary)
+    || candPrimary.includes(wantPrimary) || wantPrimary.includes(candPrimary)) return 0;
+  return stringSimilarity(candPrimary, wantPrimary);
+}
+
 /**
  * Confident YTM match for an existing track (playback: try the YTM
  * stream first when matched). Exact core title + artist agreement,
@@ -199,7 +241,7 @@ export async function searchYtMusic(
  */
 export function ytMatchScore(candidate: Track, title: string, artist: string, duration = 0): number {
   const titleSim = stringSimilarity(coreTitle(candidate.title), coreTitle(title));
-  const artistSim = stringSimilarity(primaryArtist(candidate.artist), primaryArtist(artist));
+  const artistSim = ytArtistCreditScore(candidate.artist, artist, candidate.title);
   if (titleSim < 0.85 || artistSim < 0.7) return 0;
   let score = titleSim * 60 + artistSim * 40;
   if (duration && candidate.duration) {
@@ -207,26 +249,37 @@ export function ytMatchScore(candidate: Track, title: string, artist: string, du
     if (d <= 3) score += 10;
     else if (d > 12) return 0;
   }
-  if (/\b(live|cover|karaoke|remix|sped|slowed|nightcore)\b/i.test(candidate.title)
-    && !/\b(live|cover|karaoke|remix|sped|slowed|nightcore)\b/i.test(title)) return 0;
+  if (/\b(live|cover|karaoke|remix|sped|slowed|nightcore|tribute|instrumental)\b/i.test(candidate.title)
+    && !/\b(live|cover|karaoke|remix|sped|slowed|nightcore|tribute|instrumental)\b/i.test(title)) return 0;
   return score;
 }
 
+/** Best confident candidate for a wanted recording, or null. Pure. */
+export function pickYtMatch(
+  candidates: Track[], want: { title: string; artist: string; duration?: number },
+): Track | null {
+  const best = candidates
+    .filter((t) => t.ytVideoId)
+    .map((t) => ({ t, s: ytMatchScore(t, want.title, want.artist, want.duration || 0) }))
+    .sort((a, b) => b.s - a.s)[0];
+  return best && best.s >= 85 ? best.t : null;
+}
+
 const matchCache = new Map<string, string | null>();
-export async function matchYtVideo(track: Track, forPlayback = true): Promise<string | null> {
+export async function matchYtVideo(track: Track, _forPlayback = true): Promise<string | null> {
   if (track.ytVideoId) return track.ytVideoId;
   if (track.source === 'ytmusic') return track.sourceId;
   if (track.source === 'local' || isLowDataActive()) return null;
-  // Matching only to play is wasted work while the player scope is
-  // bot-blocked/cooled down; radio matching (catalog) still runs.
-  if (forPlayback && !ytHealth('player').available) return null;
+  // Matching is a CATALOGUE search, and catalogue answers from IPs
+  // where the player scope is bot-blocked (measured live: search/
+  // browse OK, player LOGIN_REQUIRED from Vercel). The videoId is
+  // still needed then — Invidious audio and the official embed play
+  // from the user's IP — so a player cooldown must never skip
+  // matching. Only resolveYtStream is player-scoped.
   const key = `${norm(track.title)}|${norm(primaryArtist(track.artist))}`;
   if (matchCache.has(key)) return matchCache.get(key) || null;
   const { tracks } = await searchYtMusic(`${track.title} ${primaryArtist(track.artist)}`, 'songs');
-  const best = tracks
-    .map((t) => ({ t, s: ytMatchScore(t, track.title, track.artist, track.duration) }))
-    .sort((a, b) => b.s - a.s)[0];
-  const videoId = best && best.s >= 85 ? best.t.ytVideoId || null : null;
+  const videoId = pickYtMatch(tracks, track)?.ytVideoId || null;
   // Only cache a real match or a searched-and-not-found answer while
   // the engine is healthy; a bot-blocked null must not stick.
   if (videoId || ytHealth().available) {
@@ -234,6 +287,137 @@ export async function matchYtVideo(track: Track, forPlayback = true): Promise<st
     while (matchCache.size > 200) matchCache.delete(matchCache.keys().next().value as string);
   }
   return videoId;
+}
+
+/* ---------------- catalogue fill: album / artist tracks ----------------
+ * Saavn does not carry every original: Adele "21" resolved only
+ * "Rolling in the Deep" (the rest rendered unavailable) and Jul's
+ * artist page stopped at 2 top songs. The official tracklist / top
+ * list (Deezer/iTunes) says what SHOULD be there; these helpers
+ * match each wanted recording to a YouTube Music videoId so the row
+ * is a real playable track (YTM stream -> Invidious -> official
+ * embed in store.ts), never a cover/karaoke stand-in. */
+
+export interface YtWant {
+  title: string;
+  artist: string;
+  duration?: number;
+  album?: string;
+  cover?: string;
+  year?: string;
+}
+
+const catalogCache = new Map<string, Track | null>();
+
+/** One wanted recording -> playable YTM track carrying its videoId,
+ *  with the official metadata (title/album/cover) preserved. */
+export async function matchYtCatalogTrack(want: YtWant): Promise<Track | null> {
+  if (!want.title || !want.artist || isLowDataActive()) return null;
+  const key = `${coreTitle(want.title)}|${norm(primaryArtist(want.artist))}|${want.duration || 0}`;
+  if (catalogCache.has(key)) return catalogCache.get(key) || null;
+  const { tracks } = await searchYtMusic(
+    `${want.title} ${primaryArtist(want.artist)}`, 'songs');
+  const hit = pickYtMatch(tracks, want);
+  const track: Track | null = hit ? {
+    ...hit,
+    title: want.title,
+    // Candidate credit keeps collabs visible ("Theodora & Jul");
+    // a bare exact credit keeps the wanted spelling ("Jul", not "JUL"
+    // vs "Jul" churn is harmless either way, official wins).
+    artist: ytCreditNames(hit.artist).length > 1 ? hit.artist : want.artist,
+    album: want.album || hit.album,
+    cover: want.cover || '',
+    duration: want.duration || hit.duration,
+    year: want.year || hit.year,
+  } : null;
+  if (track || ytHealth().available) {
+    catalogCache.set(key, track);
+    while (catalogCache.size > 200) catalogCache.delete(catalogCache.keys().next().value as string);
+  }
+  return track;
+}
+
+/** Bounded-concurrency catalogue fill with a deadline: partial
+ *  results ship, a slow engine never holds a page hostage. */
+export async function fillYtCatalogTracks(
+  wants: YtWant[], deadlineMs = 8000,
+): Promise<Track[]> {
+  const found: Track[] = [];
+  if (!wants.length || isLowDataActive()) return found;
+  let next = 0;
+  const work = Promise.all(Array.from(
+    { length: Math.min(4, wants.length) }, async () => {
+      while (next < wants.length) {
+        const want = wants[next++];
+        const hit = await matchYtCatalogTrack(want).catch(() => null);
+        if (hit) found.push(hit);
+      }
+    }));
+  await Promise.race([work, new Promise((r) => setTimeout(r, deadlineMs))]);
+  return found;
+}
+
+/**
+ * Whole-album tracks from the YTM album browse page: 2 requests
+ * (albums search + browse) instead of one search per track, in album
+ * order, every track carrying its videoId. The album candidate must
+ * match title + credited artist exactly, and its browse page must
+ * actually contain songs — a same-name stranger's album is rejected,
+ * never merged. Returns [] when YTM has no such album.
+ */
+export async function ytAlbumTracks(artist: string, albumTitle: string): Promise<Track[]> {
+  if (!artist || !albumTitle) return [];
+  const queries = [`${artist} ${albumTitle}`, `${albumTitle} ${artist}`];
+  for (const q of queries) {
+    const json = await callApi({ action: 'search', q, filter: 'albums' }, 7000);
+    if (!json) return [];
+    const candidates = mapItems(json.albums).filter((a) =>
+      a.browseId && coreTitle(a.title) === coreTitle(albumTitle)
+      && ytArtistCreditScore(a.artist || '', artist) === 1).slice(0, 3);
+    for (const cand of candidates) {
+      const browse = await callApi({ action: 'browse', browseId: cand.browseId! }, 9000);
+      if (!browse) continue;
+      const songs = mapItems(browse.songs).map(ytItemToTrack)
+        .filter((t): t is Track => !!t)
+        .map((t) => ({
+          ...t,
+          artist: t.artist === 'Unknown artist' ? artist : t.artist,
+          album: albumTitle,
+          ytAlbumId: cand.browseId!,
+        }));
+      // Browse rows carry no byline on album pages; the exact
+      // title+artist album match above is the identity proof. A
+      // 1-song "album" browse is a single/stub, not this album.
+      if (songs.length >= 2) return songs;
+    }
+    if (candidates.length) return [];
+  }
+  return [];
+}
+
+/**
+ * Artist top songs from the YTM artist browse page. Exact-name
+ * candidates are tried in search order and must prove themselves:
+ * at least 3 browse songs actually credited to the artist. (Live:
+ * "Jul" artists search returns the real Jul first, but the `all`
+ * shelf returns a different empty "Jul" channel — name alone is
+ * not identity.) Only credited songs ship.
+ */
+export async function ytArtistTopTracks(artist: string): Promise<Track[]> {
+  if (!artist) return [];
+  const json = await callApi({ action: 'search', q: artist, filter: 'artists' }, 7000);
+  if (!json) return [];
+  const candidates = mapItems(json.artists).filter((a) =>
+    a.browseId && norm(a.title) === norm(artist)).slice(0, 3);
+  for (const cand of candidates) {
+    const browse = await callApi({ action: 'browse', browseId: cand.browseId! }, 9000);
+    if (!browse) continue;
+    const songs = mapItems(browse.songs).map(ytItemToTrack)
+      .filter((t): t is Track => !!t)
+      .filter((t) => ytArtistCreditScore(t.artist, artist, t.title) === 1);
+    if (songs.length >= 3) return songs;
+  }
+  return [];
 }
 
 /* ---------------- stream resolution ---------------- */

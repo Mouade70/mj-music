@@ -328,29 +328,38 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     if (alt) url = alt.streamUrl;
   }
   // YouTube Music first (web only): when the track carries a videoId
-  // or confidently matches one, try the YTM stream before the Saavn
-  // ladder. Bot-blocked (the usual datacenter outcome) or any other
-  // failure simply falls through — 'unavailable' is only ever shown
-  // after the whole ladder below is exhausted. Skipped for downloads/
-  // local (blob already resolved), the native player, and when the EQ
-  // graph is active (googlevideo streams are not CORS-clean, so EQ
-  // would silence them; Saavn/Audius keep EQ working).
+  // (album/artist catalogue fill) or confidently matches one, try
+  // the YTM stream before the Saavn ladder. Bot-blocked (the usual
+  // datacenter outcome) or any other failure simply falls through —
+  // 'unavailable' is only ever shown after the whole ladder below
+  // is exhausted. Matching itself is catalogue-scoped and runs even
+  // while the player scope is bot-blocked, because the videoId is
+  // what Invidious/embed play from the user's IP. Direct googlevideo
+  // audio (YTM stream + Invidious) is skipped when the EQ graph is
+  // active (not CORS-clean, EQ would silence it; Saavn/Audius keep
+  // EQ working) — but the official embed bypasses the graph, so a
+  // pure-YouTube track with EQ on still plays instead of stranding
+  // as unavailable. Downloads/local (blob resolved) and the native
+  // player never enter this ladder.
   let ytUrl: string | null = null;
   let ytVideoId: string | null = null;
-  const ytEligible = track.source !== 'local' && !url?.startsWith('blob:')
-    && !nativePlayerAvailable() && get().eq === 'flat' && !eqCtx;
-  if (ytEligible) {
+  const ytMatchEligible = track.source !== 'local' && !url?.startsWith('blob:')
+    && !nativePlayerAvailable();
+  const ytDirectEligible = ytMatchEligible && get().eq === 'flat' && !eqCtx;
+  if (ytMatchEligible) {
     const videoId = await matchYtVideo(track).catch(() => null);
     if (stale()) return;
     if (videoId) {
       ytVideoId = videoId;
-      const stream = await resolveYtStream(videoId).catch(() => null);
-      if (stale()) return;
-      if (stream?.url) ytUrl = stream.url;
+      if (ytDirectEligible) {
+        const stream = await resolveYtStream(videoId).catch(() => null);
+        if (stale()) return;
+        if (stream?.url) ytUrl = stream.url;
+      }
     }
   }
   if (!url && ytUrl) url = ytUrl;
-  if (!url && ytVideoId) {
+  if (!url && ytVideoId && ytDirectEligible) {
     // Invidious audio rung: direct audio from the user's browser,
     // before the visible official embed.
     const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
@@ -443,18 +452,22 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     } else if (round === 2 && track.source !== 'local') {
       const alt = await audiusMatch(track.title, track.artist, tried).catch(() => null);
       if (alt) pushCand(alt.streamUrl);
-    } else if (round === 3 && ytEligible && !ytUrl) {
+    } else if (round === 3 && ytMatchEligible && !ytUrl) {
       // Last resort before 'unavailable': YTM may have been cooling
-      // down / transiently failing when this load started.
+      // down / transiently failing when this load started. Matching
+      // runs even with EQ on (embed below needs only the videoId);
+      // direct-audio candidates stay EQ-gated.
       const videoId = await matchYtVideo(track).catch(() => null);
       if (stale()) return;
       if (videoId) {
         ytVideoId = videoId;
-        const stream = await resolveYtStream(videoId).catch(() => null);
-        if (stale()) return;
-        if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
+        if (ytDirectEligible) {
+          const stream = await resolveYtStream(videoId).catch(() => null);
+          if (stale()) return;
+          if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
+        }
       }
-      if (ytVideoId) {
+      if (ytVideoId && ytDirectEligible) {
         const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
         if (stale()) return;
         if (inv && !tried.has(inv)) pushCand(inv);

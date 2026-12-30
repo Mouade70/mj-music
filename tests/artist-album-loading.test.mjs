@@ -65,9 +65,10 @@ test('artist/album stages are deadline-bounded and parallel', () => {
 test('blank pages throw (error+retry) and old SWR keys are abandoned', () => {
   assert.match(saavn, /throw new Error\('artist-empty'\)/);
   assert.match(saavn, /throw new Error\('album-empty'\)/);
-  assert.match(app, /artist:v3:/);
-  assert.match(app, /album:v2:/);
-  assert.doesNotMatch(app, /artist:v2:/);
+  assert.match(app, /artist:v4:/);
+  assert.match(app, /album:v3:/);
+  assert.doesNotMatch(app, /artist:v[23]:/);
+  assert.doesNotMatch(app, /album:v2:/);
   // Album empty state has a retry, play buttons disable with no songs.
   assert.match(app, /disabled=\{!songs\.length\}/);
   assert.match(app, /disabled=\{!topSongs\.length\}/);

@@ -5,8 +5,9 @@ import { decode } from '../types';
 import { LruCache } from './cache';
 import { canonicalTrackKey, cleanArtistName, coreTitle, fuzzyCoverage, norm, primaryArtist, stringSimilarity, tokens } from './text';
 import { rankTracks } from './rank';
-import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum } from './registry';
+import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum, type OfficialArtist, type OfficialTopTrack } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
+import { fillYtCatalogTracks, ytAlbumTracks, ytArtistTopTracks } from './ytmusic';
 
 // Self-host first: set VITE_SAAVN_INSTANCES (comma-separated) to your own
 // jiosaavn-api deployment(s) — see docs/ENGINE_PROVIDERS.md (bom1 guide).
@@ -326,6 +327,110 @@ async function enrichMissingTracks(tracks: Track[]): Promise<Track[]> {
   return tracks.map((t) => byId.get(t.id) || t);
 }
 
+/** Attach a YTM videoId to an existing playable copy (same core
+ *  title, duration within 12s when both known): playback then has
+ *  the Invidious/embed route if the Saavn stream dies. */
+function attachYtIds(songs: Track[], ytTracks: Track[]): Track[] {
+  if (!ytTracks.length) return songs;
+  const byTitle = new Map(ytTracks.filter((t) => t.ytVideoId)
+    .map((t) => [coreTitle(t.title), t]));
+  return songs.map((t) => {
+    if (t.ytVideoId) return t;
+    const yt = byTitle.get(coreTitle(t.title));
+    if (!yt || (t.duration && yt.duration && Math.abs(t.duration - yt.duration) > 12)) return t;
+    return { ...t, ytVideoId: yt.ytVideoId, ytAlbumId: yt.ytAlbumId || t.ytAlbumId };
+  });
+}
+
+/**
+ * Top Songs fill from YouTube Music when the playable catalogue is
+ * thin (Jul: 2 Saavn originals). Sources, in identity order: the
+ * YTM artist browse top shelf (exact-name artist, songs credited to
+ * them), then per-title YTM matches for the official most-listened
+ * titles still missing. When the official top list is known, browse
+ * extras outside it are NOT added (a same-name stranger's credited
+ * songs must not land on this page); they only attach videoIds.
+ * Existing copies keep their Saavn streams and gain the videoId.
+ */
+async function fillArtistTopSongs(
+  ranked: Track[],
+  artistName: string,
+  topTracks: OfficialTopTrack[],
+  browseJob?: Promise<Track[]>,
+): Promise<Track[]> {
+  // Full section + no browse already in flight: no extra requests
+  // just to attach ids — play-time matching covers those copies.
+  if (ranked.length >= 10 && !browseJob) return ranked;
+  const browse = await withStageDeadline(
+    browseJob ?? ytArtistTopTracks(artistName).catch(() => [] as Track[]),
+    9000, [] as Track[]);
+  const attached = attachYtIds(ranked, browse);
+  if (attached.length >= 10) return attached;
+  const officialByTitle = new Map(topTracks.map((t) => [coreTitle(t.title), t]));
+  const have = new Set(attached.map((t) => coreTitle(t.title)));
+  const browseExtras = browse.filter((t) => {
+    const k = coreTitle(t.title);
+    if (have.has(k)) return false;
+    if (topTracks.length >= 5 && !officialByTitle.has(k)) return false;
+    have.add(k);
+    return true;
+  }).map((t) => {
+    const off = officialByTitle.get(coreTitle(t.title));
+    return { ...t, title: off?.title || t.title, album: off?.album || t.album, cover: off?.cover || t.cover };
+  });
+  const missingOfficial = topTracks
+    .filter((t) => !have.has(coreTitle(t.title)))
+    .slice(0, Math.max(0, 15 - attached.length));
+  const filled = missingOfficial.length
+    ? await fillYtCatalogTracks(missingOfficial.map((t) => ({
+        title: t.title, artist: artistName, album: t.album, cover: t.cover,
+      })), 7000)
+    : [];
+  if (!browseExtras.length && !filled.length) return attached;
+  return orderByOfficialTop(
+    dedupe([...attached, ...filled, ...browseExtras]), topTracks).slice(0, 15);
+}
+
+/**
+ * Merge YTM album tracks into an official album page: existing
+ * Saavn copies gain the videoId, missing tracklist rows become
+ * playable YTM tracks (official title/duration/cover preserved).
+ * When the official tracklist is known, YTM deluxe/bonus extras
+ * outside it stay out; a duration mismatch (>12s) is a different
+ * recording and is never merged.
+ */
+function mergeYtAlbumSongs(
+  songs: Track[],
+  ytTracks: Track[],
+  tracklist: { title: string; duration: number }[],
+  albumTitle: string,
+  official: OfficialArtist | null,
+): Track[] {
+  if (!ytTracks.length) return songs;
+  const wanted = new Map(tracklist.map((t) => [coreTitle(t.title), t]));
+  const out = attachYtIds(songs, ytTracks);
+  const have = new Set(out.map((t) => coreTitle(t.title)));
+  for (const yt of ytTracks) {
+    if (!yt.ytVideoId) continue;
+    const key = coreTitle(yt.title);
+    if (!key || have.has(key)) continue;
+    const want = wanted.get(key);
+    if (tracklist.length && !want) continue;
+    if (want?.duration && yt.duration && Math.abs(yt.duration - want.duration) > 12) continue;
+    have.add(key);
+    out.push({
+      ...yt,
+      title: want?.title || yt.title,
+      album: albumTitle,
+      duration: want?.duration || yt.duration,
+      ...(official?.record.verified
+        ? { artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
+        : {}),
+    });
+  }
+  return out;
+}
+
 export async function getArtist(id: string): Promise<ArtistPage> {
   // YouTube Music artist (search shelf): browse enrichment first —
   // this is what fills Jul/Adele-type gaps when YTM is reachable —
@@ -337,7 +442,30 @@ export async function getArtist(id: string): Promise<ArtistPage> {
     try { name = decodeURIComponent(nameEnc); } catch { /* keep raw */ }
     const { ytArtist } = await import('./ytmusic');
     const page = await ytArtist(browseId, name).catch(() => null);
-    if (page) return page;
+    if (page && (page.topSongs.length >= 10 || !name)) return page;
+    if (page && name) {
+      // YTM artist browse top shelf is only ~5 songs (Jul/Adele):
+      // top it up from the official most-listened list, YTM-matched
+      // to videoIds, instead of shipping a thin Top Songs section.
+      const officialPage = await getOfficialArtistPage(name).catch(() => null);
+      if (!officialPage || officialPage.topSongs.length <= page.topSongs.length) return page;
+      const seen = new Set<string>();
+      const topSongs = [...officialPage.topSongs, ...page.topSongs].filter((t) => {
+        const k = coreTitle(t.title);
+        if (seen.has(k)) return false;
+        seen.add(k); return true;
+      }).slice(0, 15);
+      return {
+        ...page,
+        artist: {
+          ...page.artist,
+          cover: page.artist.cover || officialPage.artist.cover,
+          followers: page.artist.followers || officialPage.artist.followers,
+          verified: page.artist.verified || officialPage.artist.verified,
+        },
+        topSongs,
+      };
+    }
     if (name) return getOfficialArtistPage(name);
     throw new Error('artist-not-found');
   }
@@ -428,6 +556,12 @@ export async function getArtist(id: string): Promise<ArtistPage> {
   const discoverJob = official?.topTracks.length && discographyPool.length < 8
     ? discoverArtistSongs(base.name, official.topTracks)
     : Promise.resolve([] as Track[]);
+  // YTM artist top shelf in parallel when the playable pool is thin
+  // (Jul: 2): fillArtistTopSongs merges it after ranking instead of
+  // stacking another serial stage on an already slow page.
+  const ytTopJob = discographyPool.length < 8
+    ? ytArtistTopTracks(base.name).catch(() => [] as Track[])
+    : undefined;
   const [[topAlbums, singles, latest], discovered] = await Promise.all([discographyJob, discoverJob]);
   if (discovered.length) {
     rawTop = dedupe([...rawTop, ...discovered]);
@@ -466,10 +600,14 @@ export async function getArtist(id: string): Promise<ArtistPage> {
   const keptIds = new Set(filtered.map((t) => t.id));
   const rescued = discographyPool.filter((t) => !keptIds.has(t.id)
     && knownTitles.has(coreTitle(t.title)) && creditIncludes(t.artist, base.name));
-  const ranked = orderByOfficialTop(
+  const rankedSaavn = orderByOfficialTop(
     filtered.length || rescued.length ? [...filtered, ...rescued] : discographyPool,
     official?.topTracks || [])
-    .slice(0, 15)
+    .slice(0, 15);
+  // Thin Top Songs (Jul: 2) fill from YouTube Music videoIds; a full
+  // section only gains videoIds on its existing copies.
+  const ranked = (await fillArtistTopSongs(
+    rankedSaavn, base.name, official?.topTracks || [], ytTopJob))
     .map((t) => official?.record.verified
       ? { ...t, artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
       : t);
@@ -507,6 +645,9 @@ async function getOfficialArtistPage(name: string): Promise<ArtistPage> {
   const offAlbums = (official?.albums || []).filter((a) => a.type === 'album');
   const offSingles = (official?.albums || []).filter((a) => a.type !== 'album').slice(0, 12);
   const latestOff = official ? latestOfficialAlbum(official.albums) : undefined;
+  // YTM top shelf alongside Saavn discovery: an official page exists
+  // precisely because Saavn is thin for this artist (Jul/Adele).
+  const ytTopJob = ytArtistTopTracks(name).catch(() => [] as Track[]);
   const [topAlbums, singles, latest, discovered] = await Promise.all([
     resolveOfficialAlbums(offAlbums, name, [], 2),
     resolveOfficialAlbums(offSingles, name, [], 0),
@@ -515,7 +656,9 @@ async function getOfficialArtistPage(name: string): Promise<ArtistPage> {
       ? discoverArtistSongs(name, official.topTracks)
       : Promise.resolve([] as Track[]),
   ]);
-  const ranked = orderByOfficialTop(discovered, official?.topTracks || []).slice(0, 15)
+  const ranked = (await fillArtistTopSongs(
+    orderByOfficialTop(discovered, official?.topTracks || []).slice(0, 15),
+    name, official?.topTracks || [], ytTopJob))
     .map((t) => official?.record.verified
       ? { ...t, artistVerified: true, artistFans: official.fans, artistSources: official.record.sources }
       : t);
@@ -548,9 +691,17 @@ export async function getAlbum(id: string): Promise<AlbumPage> {
     const dec = (x: string) => { try { return decodeURIComponent(x); } catch { return x; } };
     const { ytAlbum } = await import('./ytmusic');
     const page = await ytAlbum(browseId, dec(artistEnc), dec(titleEnc)).catch(() => null);
-    if (page) return page;
-    if (dec(artistEnc) && dec(titleEnc))
-      return getOfficialAlbum(`official:${artistEnc}:${titleEnc}`);
+    if (page && (page.songs.length >= 3 || !dec(artistEnc) || !dec(titleEnc))) return page;
+    if (dec(artistEnc) && dec(titleEnc)) {
+      // Thin/stub YTM browse: the official tracklist page, with
+      // every row matched to a Saavn stream or a YTM videoId.
+      const officialPage = await getOfficialAlbum(
+        `official:${artistEnc}:${titleEnc}`).catch(() => null);
+      if (officialPage && (!page || officialPage.songs.length > page.songs.length))
+        return officialPage;
+      if (page) return page;
+      if (officialPage) return officialPage;
+    }
     throw new Error('album-not-found');
   }
   if (id.startsWith('official:')) return getOfficialAlbum(id);
@@ -575,10 +726,13 @@ export async function getAlbum(id: string): Promise<AlbumPage> {
 }
 /** Album page for an official discography entry the playable catalogue
  *  does not carry as an album (e.g. Adele "21"): official artwork +
- *  official tracklist (Deezer/iTunes), with every track that resolves
- *  to an exact-credit original stream playable, in album order.
- *  Unresolvable tracks stay visible as unavailable rows, never
- *  replaced by covers/karaoke. */
+ *  official tracklist (Deezer/iTunes), with every track playable in
+ *  album order — exact-credit Saavn original where one exists, else
+ *  the YouTube Music recording matched to its videoId (album browse
+ *  first, per-track search for the rest; playback then runs YTM
+ *  stream -> Invidious -> official embed). Only a track neither
+ *  catalogue can resolve stays an unavailable row, never replaced
+ *  by a cover/karaoke. */
 async function getOfficialAlbum(id: string): Promise<AlbumPage> {
   const [, artistEnc = '', titleEnc = ''] = id.split(':');
   const artistName = decodeURIComponent(artistEnc);
@@ -590,13 +744,17 @@ async function getOfficialAlbum(id: string): Promise<AlbumPage> {
     year: off?.date ? off.date.slice(0, 4) : undefined, songCount: off?.trackCount,
   };
   const clean = (t: Track) => !BAD.test(t.title) && !BAD_TOP.test(t.title);
-  // Official tracklist and the first playable sweep run together.
-  const [tracklist, searched, byArtist] = await Promise.all([
+  // Official tracklist, first playable sweep and the YTM album
+  // browse (every track's videoId in 2 requests) run together:
+  // Adele "21" is fully playable from the browse alone, while Saavn
+  // only ever resolved "Rolling in the Deep".
+  const [tracklist, searched, byArtist, ytBrowse] = await Promise.all([
     withStageDeadline(
       fetchOfficialAlbumTracklist(off || { title, date: '', cover: '', type: 'album', source: 'search' }, artistName),
       8000, [] as { title: string; duration: number }[]),
     withStageDeadline(searchSongs(`${title} ${artistName}`, 40), 5000, [] as Track[]),
     withStageDeadline(searchSongs(artistName, 40), 5000, [] as Track[]),
+    withStageDeadline(ytAlbumTracks(artistName, title), 9000, [] as Track[]),
   ]);
   const wanted = new Map(tracklist.map((t) => [coreTitle(t.title), t]));
   const accept = (t: Track) => {
@@ -609,18 +767,41 @@ async function getOfficialAlbum(id: string): Promise<AlbumPage> {
   // Per-track matching for the rest of the official tracklist:
   // "Rolling in the Deep Adele" finds the original compilation row
   // that album/artist sweeps miss. Bounded + deadline-capped, and
-  // partial results still ship when the deadline hits.
+  // partial results still ship when the deadline hits. Rows the YTM
+  // album browse already covers skip the deep Saavn search (it only
+  // ever re-proved Saavn lacks them, at seconds per album); rows it
+  // does not cover get Saavn deep search and per-track YTM match in
+  // parallel — Saavn copy wins when both resolve (it gains the
+  // videoId), otherwise the YTM track makes the row playable.
   const have = new Set(songs.map((t) => coreTitle(t.title)));
   const missing = tracklist.filter((t) => !have.has(coreTitle(t.title))).slice(0, 24);
   if (missing.length) {
+    const ytByTitle = new Map(ytBrowse.map((t) => [coreTitle(t.title), t]));
+    const ytMissing = missing.filter((want) => {
+      const yt = ytByTitle.get(coreTitle(want.title));
+      return !yt || (!!want.duration && !!yt.duration
+        && Math.abs(yt.duration - want.duration) > 12);
+    });
     const found: Track[] = [];
-    const work = mapBounded(missing, 4, async (want) => {
+    const work = mapBounded(ytMissing, 4, async (want) => {
       const hits = await searchSongsRaw(`${want.title} ${artistName}`, 10).catch(() => [] as Track[]);
       const hit = hits.find((t) => coreTitle(t.title) === coreTitle(want.title) && accept(t));
       if (hit) found.push(hit);
     });
-    await Promise.race([work, new Promise((r) => setTimeout(r, 7000))]);
+    const [, ytFilled] = await Promise.all([
+      Promise.race([work, new Promise((r) => setTimeout(r, 7000))]),
+      fillYtCatalogTracks(ytMissing.map((want) => ({
+        title: want.title, artist: artistName,
+        duration: want.duration || undefined, album: title, cover: album.cover,
+      })), 7000),
+    ]);
     if (found.length) songs = dedupe([...songs, ...found]);
+    songs = mergeYtAlbumSongs(songs, [...ytBrowse, ...ytFilled], tracklist, title, official);
+  } else {
+    // No tracklist (or Saavn covered it): still merge the YTM album
+    // so a tracklist-less album opens complete and every copy
+    // carries its videoId.
+    songs = mergeYtAlbumSongs(songs, ytBrowse, tracklist, title, official);
   }
   // Album order when the official tracklist is known.
   if (tracklist.length) {
