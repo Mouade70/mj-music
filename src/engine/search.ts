@@ -511,11 +511,11 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
           throw new Error('saavn-unreachable');
         return dedupe(lists.flat());
       }),
-    searchAudius(latin || q, 10),
+    withDeadline(searchAudius(latin || q, 10), 1500, [] as EnrichedTrack[]),
     // iTunes understands Arabic natively; Deezer prefers Latin.
     searchItunesRefs(q, 20),
     searchDeezerRefs(latin || q, 20),
-    searchMusicBrainzRefs(latin || q, 10),
+    Promise.resolve([] as RefTrack[]), // MusicBrainz 403/rate-limited: off critical path
     opts.shelves === false ? Promise.resolve([] as Album[]) : searchAlbums(latin || q, 12),
     opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 30),
     opts.shelves === false ? Promise.resolve([] as PlaylistHit[]) : searchPlaylists(latin || q, 12),

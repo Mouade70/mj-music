@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Track, Quality } from './types';
 import { streamFor, streamCandidates, suggestions, resolveSong, searchSongsRaw, matchScore } from './engine/saavn';
-import { primaryArtist } from './engine/text';
+import { norm, primaryArtist } from './engine/text';
 import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
@@ -477,12 +477,15 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
         `${track.title} ${primaryArtist(track.artist)}`, 12).catch(() => []);
       const score = (h: Track) => matchScore(h, track.title, track.artist)
         - (track.duration && h.duration ? Math.min(4, Math.abs(h.duration - track.duration) / 15) : 0);
-      let alts = hits.filter((h) => h.id !== track.id && score(h) >= 6)
-        .sort((a, b) => score(b) - score(a)).slice(0, 3);
+      // Strict identity: exact credited artist + duration <=8s.
+      // Fuzzy score alone let an Ameritz tribute play for Adele.
+      const strict = (h: Track) => h.id !== track.id && score(h) >= 6
+        && norm(primaryArtist(h.artist)) === norm(primaryArtist(track.artist))
+        && (!track.duration || !h.duration || Math.abs(h.duration - track.duration) <= 8);
+      let alts = hits.filter(strict).sort((a, b) => score(b) - score(a)).slice(0, 3);
       if (!alts.length) {
         hits = await searchSongsRaw(track.title, 12).catch(() => []);
-        alts = hits.filter((h) => h.id !== track.id && score(h) >= 6)
-          .sort((a, b) => score(b) - score(a)).slice(0, 3);
+        alts = hits.filter(strict).sort((a, b) => score(b) - score(a)).slice(0, 3);
       }
       for (const alt of alts) cappedCandidates(alt, get().quality).slice(0, 2).forEach(pushCand);
     } else if (round === 2 && track.source !== 'local') {

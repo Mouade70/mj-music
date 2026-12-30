@@ -8,7 +8,7 @@ const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
 test('YT stream + Invidious resolve in parallel with caps, not sequentially', () => {
   assert.match(store, /Promise\.all\(\[\s*resolveYtStream\(videoId, undefined, 4000\)/);
-  assert.match(inv, /INVIDIOUS_BUDGET_MS = 5000/);
+  assert.match(inv, /INVIDIOUS_BUDGET_MS = 7000/);
   assert.match(inv, /Promise\.any\(racers\)/);
 });
 test('stuck-at-0:00 watchdog falls through to next rung', () => {
@@ -19,7 +19,7 @@ test('stuck-at-0:00 watchdog falls through to next rung', () => {
 test('invidious prefers AAC/mp4a and short cooldown', () => {
   assert.match(inv, /pickInvidiousAudio/);
   assert.match(inv, /includes\('mp4'\)/);
-  assert.match(inv, /90_000/);
+  assert.doesNotMatch(inv, /cooldownUntil = Date.now()/);
 });
 test('embed hides when paused outside Now Playing, PiP minimize exists', () => {
   assert.match(app, /const visible = !!embedVideoId && \(nowOpen \|\| playing \|\| loading\)/);

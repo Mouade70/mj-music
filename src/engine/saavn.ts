@@ -49,27 +49,34 @@ async function apiFetch<T>(path: string): Promise<T> {
   const ordered = INSTANCES.map((_, i) => INSTANCES[(lastGood + i) % INSTANCES.length]);
   const usable = ordered.filter((b) => (instanceDownUntil.get(b) || 0) <= Date.now());
   const pool = usable.length ? usable : ordered;
-  // Race instances (Nuclear/OpenSpot provider rotation): sequential
-  // 6s timeouts stacked to 18s when hosts were slow. First valid
-  // answer wins; losers abort. 4s cap per instance.
+  // Delayed hedge: sticky last-good instance first, second joins
+  // after 700ms, third on failure. Instant triple-race tripled
+  // every call and contended itself into 4s aborts (audit 2026-12-30).
   const ctrls = pool.map(() => new AbortController());
+  const attempt = async (base: string, i: number): Promise<T> => {
+    const timer = setTimeout(() => ctrls[i].abort(), 4000);
+    try {
+      const res = await fetch(base + path, { signal: ctrls[i].signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (!json?.success || json.data == null) throw new Error('bad payload');
+      lastGood = INSTANCES.indexOf(base);
+      instanceDownUntil.delete(base);
+      return json.data as T;
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError')
+        instanceDownUntil.set(base, Date.now() + 45_000);
+      throw e;
+    } finally { clearTimeout(timer); }
+  };
   try {
-    const data = await Promise.any(pool.map(async (base, i) => {
-      const timer = setTimeout(() => ctrls[i].abort(), 4000);
-      try {
-        const res = await fetch(base + path, { signal: ctrls[i].signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        if (!json?.success || json.data == null) throw new Error('bad payload');
-        lastGood = INSTANCES.indexOf(base);
-        instanceDownUntil.delete(base);
-        return json.data as T;
-      } catch (e) {
-        if (!ctrls[i].signal.aborted || (e as Error)?.name !== 'AbortError')
-          instanceDownUntil.set(base, Date.now() + 45_000);
-        throw e;
-      } finally { clearTimeout(timer); }
-    }));
+    const racers = pool.map((base, i) => i === 0
+      ? attempt(base, i)
+      : new Promise<T>((resolve, reject) => {
+          const t = setTimeout(() => attempt(base, i).then(resolve, reject), 700 * i);
+          ctrls[i].signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('hedge-aborted')); });
+        }));
+    const data = await Promise.any(racers);
     cache.set(path, data);
     return data;
   } catch {
@@ -163,7 +170,7 @@ export function matchScore(t: Track, title: string, artist: string): number {
     fuzzyCoverage(artistWords, tokens(t.artist)) * Math.max(4, artistWords.length * 4);
   // Whole-string agreement separates "Believer" from "Believer (Remix)".
   score += stringSimilarity(coreTitle(t.title), coreTitle(title)) * 2;
-  if (BAD.test(t.title) && !BAD.test(title)) score -= 12;
+  if (BAD.test(`${t.title} ${t.album || ''} ${t.artist}`) && !BAD.test(title)) score -= 12;
   if (t.playCount) score += Math.min(7, Math.max(0, Math.log10(t.playCount) - 3));
   return score;
 }

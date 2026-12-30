@@ -19,7 +19,7 @@
 const REGISTRY = 'https://api.invidious.io/instances.json';
 const FALLBACK_INSTANCE = 'https://yt.chocolatemoo53.com';
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-export const INVIDIOUS_BUDGET_MS = 5000;
+export const INVIDIOUS_BUDGET_MS = 7000;
 
 let instancesCache: { at: number; list: string[] } | null = null;
 let cooldownUntil = 0;
@@ -129,10 +129,8 @@ export async function invidiousAudioUrl(
     const c = readUrlCache(); c[videoId] = { url, at: Date.now() }; writeUrlCache(c);
     return url;
   } catch {
-    // Short cooldown only: a transient 403/timeout must not disable
-    // the exact-video route for 10 minutes (that stranded Adele on
-    // the embed / wrong copies for the whole session).
-    cooldownUntil = Date.now() + 90_000;
+    // No cooldown: one slow resolve (Tchikita 7.3s) must not poison
+    // the next tracks. Failure is silent and embed is behind it.
     return null;
   } finally {
     clearTimeout(timer);

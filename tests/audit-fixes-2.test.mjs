@@ -11,7 +11,7 @@ const { PcmFeatureStream, analyzePcm } = await import('../src/engine/align.ts');
 
 test('Saavn timeout is cleared in finally', () => {
   const src = readFileSync(new URL('../src/engine/saavn.ts', import.meta.url), 'utf8');
-  assert.match(src, /Promise\.any\(pool\.map/); assert.match(src, /finally \{ clearTimeout\(timer\); \}/);
+  assert.match(src, /Promise\.any\(racers\)/); assert.match(src, /finally \{ clearTimeout\(timer\); \}/);
 });
 
 test('download resume validates range end, total and oversize', () => {
