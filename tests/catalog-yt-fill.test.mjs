@@ -186,7 +186,7 @@ test('album/artist pages fill from YTM; playback uses videoId via Invidious/embe
   const store = read('src/store.ts');
   assert.match(store, /ytMatchEligible/);
   assert.match(store, /ytDirectEligible/);
-  assert.match(store, /!url && ytVideoId && ytDirectEligible/);
+  assert.match(store, /ytVideoId && ytDirectEligible && \(!url \|\| carriedYtId\)/);
   assert.match(store, /invidiousAudioUrl\(ytVideoId/);
   assert.match(store, /startEmbed\(get, set, track, ytVideoId, req\)/);
   const ytmusic = read('src/engine/ytmusic.ts');
@@ -195,4 +195,22 @@ test('album/artist pages fill from YTM; playback uses videoId via Invidious/embe
   const app = read('src/App.tsx');
   assert.match(app, /artist:v4:/);
   assert.match(app, /album:v3:/);
+});
+
+test('strict match: near-title / fuzzy-artist / wrong-album strangers rejected', () => {
+  const want = { title: 'Set Fire to the Rain', artist: 'Adele', duration: 243, album: '21' };
+  const exact = track({ videoId: 'uJdu4Lfy8aI', title: 'Set Fire to the Rain', artist: 'Adele', album: '21', duration: 243 });
+  const nearTitle = track({ videoId: 'aaaaaaaaaaa', title: 'Fire to the Rain', artist: 'Adele', album: '21', duration: 243 });
+  const fuzzyArtist = track({ videoId: 'bbbbbbbbbbb', title: 'Set Fire to the Rain', artist: 'Adela', album: '21', duration: 243 });
+  const wrongAlbum = track({ videoId: 'ccccccccccc', title: 'Set Fire to the Rain', artist: 'Adele', album: '25', duration: 243 });
+  const longDur = track({ videoId: 'ddddddddddd', title: 'Set Fire to the Rain', artist: 'Adele', album: '21', duration: 260 });
+  assert.equal(yt.pickYtMatch([nearTitle, fuzzyArtist, longDur, exact], want).ytVideoId, 'uJdu4Lfy8aI');
+  assert.equal(yt.pickYtMatch([nearTitle], want), null);
+  assert.equal(yt.pickYtMatch([fuzzyArtist], want), null);
+  assert.equal(yt.pickYtMatch([longDur], want), null);
+  assert.ok(yt.ytMatchScore(exact, want.title, want.artist, want.duration, want.album)
+    > yt.ytMatchScore(wrongAlbum, want.title, want.artist, want.duration, want.album));
+  const store = read('src/store.ts');
+  assert.match(store, /carriedYtId/);
+  assert.ok(store.indexOf('invidiousAudioUrl(ytVideoId') < store.indexOf('audiusMatch(track.title'));
 });
