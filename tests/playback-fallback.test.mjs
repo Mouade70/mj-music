@@ -10,7 +10,7 @@ test('streamCandidates ladder: chosen, lighter, then rest, deduped', () => {
 test('playback tries candidate ladder before unavailable', () => {
   assert.match(store, /Candidate ladder/);
   assert.match(store, /resolveSong\(track\.sourceId, true\)/);
-  assert.match(store, /audiusMatch\(track\.title, track\.artist, tried\)/);
+  assert.match(store, /audiusMatch\(track\.title, track\.artist, tried, track\.duration\)/);
   assert.ok(store.indexOf('Candidate ladder') < store.lastIndexOf("error: 'unavailable'"));
 });
 test('error event does not race load recovery but acts mid-song', () => {
