@@ -12,8 +12,8 @@ import { countryName, flagUrl } from '../engine/profile';
 import { useBackOverlay, useFocusTrap } from './ui';
 
 
-export function AccountPanel({ lang, name, country, onProfile }: {
-  lang: Lang; name: string; country: string;
+export function AccountPanel({ lang, name, country, onProfile, adminOnly = false }: {
+  lang: Lang; name: string; country: string; adminOnly?: boolean;
   onProfile: (name: string, country: string, avatarUrl?: string) => void;
 }) {
   const base = T[lang];
@@ -26,6 +26,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [announcement, setAnnouncement] = useState('');
   const [adminErr, setAdminErr] = useState('');
+  const [adminLoading, setAdminLoading] = useState(true);
   const [sync, setSync] = useState(syncStatus());
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteUnderstand, setDeleteUnderstand] = useState(false);
@@ -45,7 +46,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   const refreshSeq = useRef(0);
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
-    if (!currentSession()) { setMe(null); setUsers([]); return; }
+    if (!currentSession()) { setMe(null); setUsers([]); setAdminLoading(false); return; }
     try {
       const p = await fetchMyProfile();
       if (seq !== refreshSeq.current) return;
@@ -61,6 +62,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         if (seq === refreshSeq.current) setAnnouncement(c?.announcement || '');
       } else setUsers([]);
     } catch (e) { if (seq === refreshSeq.current) setAdminErr(localizeError(e, base)); }
+    if (seq === refreshSeq.current) setAdminLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -98,7 +100,7 @@ export function AccountPanel({ lang, name, country, onProfile }: {
 
   const initials = (me?.name || name || me?.email || session?.email || 'MJ').slice(0, 2).toUpperCase();
   return <>
-    <div className="settings-group account-card">
+    {!adminOnly && <><div className="settings-group account-card">
       <div className="account-head">
         {me?.avatarUrl
           ? <img className="account-avatar" src={me.avatarUrl} alt="" />
@@ -190,7 +192,9 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         : ''}</p>}
       {msg && <p className="account-msg" role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</p>}
     </div>
-    {session && <p className="settings-footnote">{t.localOnly}</p>}
+    {session && <p className="settings-footnote">{t.localOnly}</p>}</>}
+    {adminOnly && adminLoading && <p className="settings-footnote" role="status">{base.loading}</p>}
+    {adminOnly && !adminLoading && me?.role !== 'admin' && <p className="account-msg" role="alert">{adminErr || base.genericError}</p>}
 
     {me?.role === 'admin' && <>
       <h2 className="settings-heading">{t.admin} · {t.users} ({users.length})</h2>

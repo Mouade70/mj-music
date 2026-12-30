@@ -50,7 +50,7 @@ const downloadTextLazy = (name: string, text: string) =>
   void loadMirror().then((m) => m.downloadText(name, text));
 
 type SettingsScreen = 'main' | 'account' | 'profile' | 'appearance'
-  | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about';
+  | 'playback' | 'lyrics' | 'downloads' | 'library' | 'about' | 'admin';
 type Route =
   | { name: 'listen' } | { name: 'browse' } | { name: 'radio' } | { name: 'library' }
   | { name: 'search'; q?: string } | { name: 'artist'; id: string } | { name: 'album'; id: string }
@@ -909,7 +909,7 @@ function ArtistShelf({ artists, ctx, loading = true, err = false, onRetry }: {
         title={err ? ctx.t.genericError : ctx.t.noResults}
         actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf artist-shelf">{artists.map((a) => (
-    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
+    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:v2:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
       <span className="card-title center">{a.name}</span>
     </button>))}</div>;
@@ -1628,7 +1628,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const [retryKey, setRetryKey] = useState(0);
   const data = useLive(() => getArtist(ctx.id), [ctx.id, retryKey],
-    { key: `artist:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
+    { key: `artist:v2:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const [showAllTop, setShowAllTop] = useState(false);
   const [starred, setStarred] = useState(() => {
@@ -1642,6 +1642,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
       : <StateView kind="loading" title={t.loading} />}
   </div>;
   const { artist, topSongs, topAlbums, singles, similar } = data.data;
+  const heroCover = artist.cover || topSongs[0]?.cover || topAlbums[0]?.cover || '';
   const latest = artist.latest || [...topAlbums, ...singles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0))[0];
   const toggleStar = () => {
     let list: string[] = [];
@@ -1655,7 +1656,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
     try { if (navigator.share) await navigator.share(d); else await navigator.clipboard.writeText(location.href); } catch { /* dismissed */ }
   };
   return <div className="page artist-page">
-    <Cover src={artist.cover} alt="" className="artist-bg" />
+    {heroCover && <Cover src={heroCover} alt="" className="artist-bg" />}
     <div className="artist-chrome">
       <span className="artist-chrome-spacer" />
       <div className="artist-chrome-pill">
@@ -1665,7 +1666,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
       </div>
     </div>
     <div className="artist-hero">
-      {artist.cover && <Cover src={artist.cover} alt={artist.name} className="artist-portrait" />}
+      {heroCover && <Cover src={heroCover} alt={artist.name} className="artist-portrait" />}
       {artist.followers ? <p className="artist-chip">{Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(artist.followers)} {t.followers}</p> : null}
       <h1 className="artist-name">{artist.name}{topSongs[0] && <VerifiedBadge track={topSongs[0]} />}</h1>
       <div className="artist-controls">
@@ -1692,6 +1693,9 @@ function ArtistView(ctx: Ctx & { id: string }) {
     {topAlbums.length > 0 && <Section title={t.discography} t={t}><DiscographyGrid albums={topAlbums} ctx={ctx} /></Section>}
     {singles.length > 0 && <Section title={t.singles} t={t}><DiscographyGrid albums={singles} ctx={ctx} /></Section>}
     {similar.length > 0 && <Section title={t.similar} t={t}><ArtistShelf artists={similar} ctx={ctx} /></Section>}
+    {!topSongs.length && !topAlbums.length && !singles.length &&
+      <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint}
+        actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
   </div>;
 }
 function AlbumView(ctx: Ctx & { id: string }) {
@@ -2048,7 +2052,20 @@ function SettingsView(ctx: Ctx & {
   const [backupBusy, setBackupBusy] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
-  useEffect(() => { void fetchMyProfile().then((p) => setIsAdmin(p?.role === 'admin')).catch(() => {}); }, []);
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      for (let i = 0; i < 3 && alive; i++) {
+        try { const p = await fetchMyProfile(); if (alive) setIsAdmin(p?.role === 'admin'); return; }
+        catch { await new Promise((r) => setTimeout(r, 800 * (i + 1))); }
+      }
+    };
+    void check();
+    const on = () => void check();
+    window.addEventListener('mj-account', on);
+    window.addEventListener('focus', on);
+    return () => { alive = false; window.removeEventListener('mj-account', on); window.removeEventListener('focus', on); };
+  }, []);
   const exportBackup = async () => {
     if (backupBusy) return;
     setBackupBusy(true); setBackupMsg('');
@@ -2089,7 +2106,7 @@ function SettingsView(ctx: Ctx & {
   const titles: Record<Exclude<SettingsScreen, 'main'>, string> = {
     account: t.account, profile: t.profileSection, appearance: t.appearanceSection,
     playback: t.playbackSection, lyrics: t.lyrics, downloads: t.downloads,
-    library: t.librarySection, about: t.aboutSection,
+    library: t.librarySection, about: t.aboutSection, admin: t.adminLabel,
   };
   /* Discoverability: every setting is findable by its localized label
      (plus a few English synonyms) without opening each sub-screen. */
@@ -2097,7 +2114,7 @@ function SettingsView(ctx: Ctx & {
     tone: 'red' | 'black' | 'gray'; keywords: string[] }[] = [
     { screen: 'account', label: t.account, icon: 'user', tone: 'red',
       keywords: [t.signIn, t.signOut, t.deleteAccount, t.changePhoto, t.uploadToAccount, t.pullLibraryLabel, 'account sync'] },
-    ...(isAdmin ? [{ screen: 'account' as const, label: t.adminLabel, icon: 'gear',
+    ...(isAdmin ? [{ screen: 'admin' as const, label: t.adminLabel, icon: 'gear',
       tone: 'red' as const, keywords: [t.users, t.announcement, 'admin'] }] : []),
     { screen: 'profile', label: t.profileSection, icon: 'flag', tone: 'black',
       keywords: [t.yourName, t.country, 'profile name country'] },
@@ -2182,7 +2199,7 @@ function SettingsView(ctx: Ctx & {
     {identity}
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
-      {isAdmin && <SettingsNavRow onOpen={open} to="account" icon="gear" tone="red" label={t.adminLabel} value={t.account} />}
+      {isAdmin && <SettingsNavRow onOpen={open} to="admin" icon="gear" tone="red" label={t.adminLabel} value={t.users} />}
       <SettingsNavRow onOpen={open} to="profile" icon="flag" tone="black" label={t.profileSection}
         value={<><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</>} />
     </div>
@@ -2221,6 +2238,10 @@ function SettingsView(ctx: Ctx & {
     </button>
     <h1 className="large-title">{titles[screen]}</h1>
 
+    {screen === 'admin' && <>
+      <Suspense fallback={<StateView kind="loading" title={t.loading} compact />}><AccountPanel adminOnly lang={ctx.lang} name={name} country={country}
+        onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} /></Suspense>
+    </>}
     {screen === 'account' && <>
       <Suspense fallback={<StateView kind="loading" title={t.loading} compact />}><AccountPanel lang={ctx.lang} name={name} country={country}
         onProfile={(n, c, avatarUrl) => ctx.setProfile({ name: n, country: c, countrySet: ctx.profile?.countrySet, avatarUrl: avatarUrl || ctx.profile?.avatarUrl })} /></Suspense>
