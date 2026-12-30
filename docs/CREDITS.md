@@ -108,3 +108,14 @@ see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
   next queue track's stream while the current one plays, and
   client/provider rotation with per-provider cooldown instead of
   one fixed source. See docs/PLAYBACK_INSPIRATION.md.
+
+## Invidious / YouTube.js / BgUtils — exact-video playback
+
+- iv-org/invidious (AGPL-3.0): public instances' API is used as a
+  service to resolve exact-video audio; no Invidious code is copied
+  into MJ Music.
+- LuanRT/YouTube.js (`youtubei.js`, MIT) and LuanRT/BgUtils
+  (`bgutils-js`, MIT): studied and measured live for PO-token
+  playback; not bundled, because server-minted stream URLs are
+  IP-bound/GVS-walled for browser playback (see
+  docs/PLAYBACK_INSPIRATION.md).

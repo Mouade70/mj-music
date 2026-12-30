@@ -6,14 +6,21 @@ const inv = readFileSync(new URL('../src/engine/invidious.ts', import.meta.url),
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
-test('YT stream + Invidious resolve in parallel with caps, not sequentially', () => {
-  assert.match(store, /Promise\.all\(\[\s*resolveYtStream\(videoId, undefined, 4000\)/);
+test('exact-video audio resolves via Invidious only, no bot-blocked YTM player wait', () => {
+  assert.doesNotMatch(store, /resolveYtStream/);
   assert.match(inv, /INVIDIOUS_BUDGET_MS = 7000/);
   assert.match(inv, /Promise\.any\(racers\)/);
+  assert.match(inv, /action=audio&videoId=/);
+});
+test('exact ytVideoId preempts same-title direct copy (Adele wrong-song fix)', () => {
+  assert.match(store, /exactVideoId/);
+  assert.match(store, /else if \(exactVideoId && invUrl\) pushCand\(invUrl\)/);
+  assert.match(store, /if \(!exactVideoId\) pushCand\(url\)/);
+  assert.match(store, /round === 1 && track\.source !== 'local' && !exactVideoId/);
 });
 test('stuck-at-0:00 watchdog falls through to next rung', () => {
   assert.match(store, /stream-stall/);
-  assert.match(store, /stream-timeout'\)\); \}, 6000\)/); assert.match(store, /ytMatchEligible = track\.source !== 'local' && !url/);
+  assert.match(store, /stream-timeout'\)\); \}, 6000\)/); assert.match(store, /ytMatchEligible = track\.source !== 'local' && !blobUrl/);
   assert.match(store, /removeAttribute\('crossorigin'\)/);
 });
 test('invidious prefers AAC/mp4a and short cooldown', () => {

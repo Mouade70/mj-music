@@ -211,6 +211,6 @@ test('strict match: near-title / fuzzy-artist / wrong-album strangers rejected',
   assert.ok(yt.ytMatchScore(exact, want.title, want.artist, want.duration, want.album)
     > yt.ytMatchScore(wrongAlbum, want.title, want.artist, want.duration, want.album));
   const store = read('src/store.ts');
-  assert.match(store, /SIMPLIFIED ENGINE/);
+  assert.match(store, /EXACT-VIDEO ENGINE/);
   assert.ok(store.indexOf('invidiousAudioUrl(videoId') < store.indexOf('audiusMatch(track.title'));
 });

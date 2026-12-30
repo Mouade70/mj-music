@@ -17,7 +17,7 @@ import {
   type LowDataMode,
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
-import { matchYtVideo, resolveYtStream, ytRadio } from './engine/ytmusic';
+import { matchYtVideo, ytRadio } from './engine/ytmusic';
 import { evictInvidiousAudio, invidiousAudioUrl } from './engine/invidious';
 import {
   setYtEmbedEvents, ytEmbedPlay, ytEmbedPause, ytEmbedResume,
@@ -354,38 +354,48 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   // player never enter this ladder.
   let ytUrl: string | null = null;
   let ytVideoId: string | null = null;
-  // SIMPLIFIED ENGINE (2026-12-30): a track with its own direct
-  // stream (Saavn/Audius/blob) plays THAT immediately — no YouTube
-  // match/resolve wait, no same-title video preempting the exact
-  // recording the user tapped. YouTube is only for tracks with no
-  // direct stream (catalogue fill) and as failure fallback (round 3).
-  const ytMatchEligible = track.source !== 'local' && !url
-    && !nativePlayerAvailable();
+  // EXACT-VIDEO ENGINE (2026-12-30, Adele still wrong): a track
+  // carrying a verified ytVideoId (album/artist catalogue fill,
+  // search dedupe) plays THAT recording first — exact-video audio
+  // (Invidious ipbypass) -> official embed -> only then any direct
+  // Saavn/Audius copy. The previous simplification let the direct
+  // copy preempt the videoId, and Saavn's same-title Adele copy is
+  // a wrong/tribute recording: that was the bug. InnerTube player
+  // URLs are no longer raced here at all: measured with
+  // youtubei.js + bgutils-js PO token they are IP-bound and
+  // GVS-walled past 1 MiB from Vercel, so they only added ~1.4s
+  // of bot-blocked wait. A track with NO videoId and its own
+  // direct stream still plays immediately (Believer stays instant);
+  // matching only runs when there is no direct stream.
+  // Downloaded/local blobs are the user's own file: trusted, first.
+  const blobUrl = url && url.startsWith('blob:') ? url : null;
+  const directUrl = !blobUrl && url ? url : null;
+  const exactVideoId = !blobUrl && track.source !== 'local'
+    && !nativePlayerAvailable()
+    ? (track.ytVideoId || (track.source === 'ytmusic' ? track.sourceId : null))
+    : null;
+  const ytMatchEligible = track.source !== 'local' && !blobUrl
+    && (!!exactVideoId || !url) && !nativePlayerAvailable();
   const ytDirectEligible = ytMatchEligible && get().eq === 'flat' && !eqCtx;
   let invUrl: string | null = null;
   if (ytMatchEligible) {
-    const videoId = await matchYtVideo(track).catch(() => null);
+    const videoId = exactVideoId || await matchYtVideo(track).catch(() => null);
     if (stale()) return;
     if (videoId) {
       ytVideoId = videoId;
-      if (ytDirectEligible) {
-        // PARALLEL with hard caps (Adele stuck 0:00): YTM player
-        // (~2.4s bot-blocked) and Invidious (~2.8s) used to run
-        // sequentially before any candidate even started. Race
-        // them together; total pre-play wait is the slower of the
-        // two, bounded at 5s, then the ladder/embed takes over.
-        const [stream, inv] = await Promise.all([
-          resolveYtStream(videoId, undefined, 4000).catch(() => null),
-          invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null),
-        ]);
-        if (stale()) return;
-        if (stream?.url) ytUrl = stream.url;
-        invUrl = inv;
-      }
+      if (ytDirectEligible)
+        invUrl = await invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null);
+      if (stale()) return;
     }
   }
-  if (!url && ytUrl) url = ytUrl;
-  if (!url && invUrl) url = invUrl;
+  // Exact video, EQ on (googlevideo would be silenced by the graph)
+  // or no exact audio: official embed before any same-title copy.
+  if (exactVideoId && ytVideoId && !invUrl) {
+    if (await startEmbed(get, set, track, ytVideoId, req)) return;
+    if (stale()) return;
+  }
+  if (invUrl) url = invUrl;
+  else if (!url && ytUrl) url = ytUrl;
   if (!url && track.source !== 'local') {
     // Audius last among direct streams: user uploads, same-title
     // covers — only after YTM/Invidious/Saavn identity routes fail.
@@ -434,11 +444,12 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const candidates: string[] = [];
   const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
   if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
+  else if (exactVideoId && invUrl) pushCand(invUrl); // exact recording only
   else {
     cappedCandidates(track, get().quality).slice(0, 2).forEach(pushCand); // chosen + one lighter
-    pushCand(ytUrl); pushCand(invUrl); // only set when no direct stream existed
+    pushCand(ytUrl); pushCand(invUrl);
   }
-  pushCand(url);
+  if (!exactVideoId) pushCand(url);
   let played = false;
   for (let round = 0; round < 4 && !played; round++) {
     while (candidates.length && !played) {
@@ -465,10 +476,10 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       }
     }
     if (played || stale()) break;
-    if (round === 0 && track.source === 'saavn') {
+    if (round === 0 && track.source === 'saavn' && !exactVideoId) {
       const fresh = await resolveSong(track.sourceId, true).catch(() => null);
       if (fresh) cappedCandidates(fresh, get().quality).forEach(pushCand);
-    } else if (round === 1 && track.source !== 'local') {
+    } else if (round === 1 && track.source !== 'local' && !exactVideoId) {
       // Alternate copies of the same recording: undeduped hits (the
       // deduped search removes exactly the copies that could save a
       // dead file), primary-artist query (a full credit string makes
@@ -488,10 +499,10 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
         alts = hits.filter(strict).sort((a, b) => score(b) - score(a)).slice(0, 3);
       }
       for (const alt of alts) cappedCandidates(alt, get().quality).slice(0, 2).forEach(pushCand);
-    } else if (round === 2 && track.source !== 'local') {
+    } else if (round === 2 && track.source !== 'local' && !exactVideoId) {
       const alt = await audiusMatch(track.title, track.artist, tried, track.duration).catch(() => null);
       if (alt) pushCand(alt.streamUrl);
-    } else if (round === 3 && ytMatchEligible && !ytUrl) {
+    } else if (round === 3 && ytMatchEligible && !exactVideoId && !ytUrl) {
       // Last resort before 'unavailable': YTM may have been cooling
       // down / transiently failing when this load started. Matching
       // runs even with EQ on (embed below needs only the videoId);
@@ -501,12 +512,8 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       if (videoId) {
         ytVideoId = videoId;
         if (ytDirectEligible) {
-          const [stream, inv] = await Promise.all([
-            resolveYtStream(videoId, undefined, 5000).catch(() => null),
-            invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null),
-          ]);
+          const inv = await invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null);
           if (stale()) return;
-          if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
           if (inv && !tried.has(inv)) pushCand(inv);
         }
       }
@@ -520,6 +527,25 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     preloadNext(get);
   } else if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) {
     // Official embed took over (user-IP YouTube playback).
+  } else if (exactVideoId && directUrl && !stale()) {
+    // Embed disabled/failed too: the direct copy is the last resort,
+    // never the first choice for an exact-video track.
+    try {
+      audio.removeAttribute('crossorigin');
+      audio.src = directUrl;
+      committedToken = req; committedTrackId = track.id; committedSrc = audio.src;
+      await playWithRetry(track, directUrl, req);
+      addHistory(track); logEvent('play', track);
+      set({ playing: true, loading: false }); failures = 0;
+      setMediaPlaybackState('playing'); updatePositionState();
+      preloadNext(get);
+    } catch {
+      if (!stale()) {
+        intendedPlaying = false;
+        set({ playing: false, loading: false, error: 'unavailable' });
+        setMediaPlaybackState('none');
+      }
+    }
   } else {
     intendedPlaying = false;
     set({ playing: false, loading: false, error: 'unavailable' });

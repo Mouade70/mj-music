@@ -18,6 +18,14 @@
 //   ?action=player&videoId=<11 chars>&quality=low|medium|high
 //   ?action=next&videoId=<11 chars>            (radio queue)
 //   ?action=browse&browseId=<id>               (artist / album page)
+//   ?action=audio&videoId=<11 chars>&quality=low|high
+//     Exact-video audio via public Invidious instances (iv-org/
+//     invidious, AGPL-3.0; API used as a service, no code copied).
+//     Their googlevideo URLs carry ipbypass, so unlike InnerTube
+//     player URLs (IP-bound, GVS-walled from Vercel — measured
+//     2026-12-30 with youtubei.js + bgutils-js PO token: 206 at
+//     byte 0, 403 past 1 MiB) they play from the user's browser.
+//     Cached at the CDN edge so repeat plays skip the ~3s resolve.
 
 const MUSIC_ORIGIN = 'https://music.youtube.com';
 const WEB_ORIGIN = 'https://www.youtube.com';
@@ -674,11 +682,78 @@ async function actionBrowse(fetchImpl, browseId) {
   return { ok: true, ...parseBrowseResponse(json) };
 }
 
+
+/* ---------------- exact-video audio (Invidious) ---------------- */
+
+const INVIDIOUS_FALLBACK = 'https://yt.chocolatemoo53.com';
+const audioCache = new Map(); // videoId+quality -> {at, result}
+const AUDIO_CACHE_TTL = 25 * 60_000;
+
+export function pickInvAudio(formats, lowData = false) {
+  const audio = (formats || []).filter((f) => f?.url
+    && String(f.type || '').startsWith('audio/')
+    && /^https:\/\/[^/]*\.googlevideo\.com\//.test(f.url));
+  if (!audio.length) return null;
+  const bitrate = (f) => Number(f.bitrate) || 0;
+  const mp4a = audio.filter((f) => String(f.type).includes('mp4'));
+  const pool0 = mp4a.length ? mp4a : audio;
+  const under = pool0.filter((f) => bitrate(f) <= (lowData ? 80_000 : Infinity));
+  const pool = under.length ? under : pool0;
+  pool.sort((a, b) => bitrate(b) - bitrate(a));
+  return pool[0];
+}
+
+async function invFromInstance(fetchImpl, base, videoId, lowData, signal) {
+  const res = await fetchImpl(`${base}/api/v1/videos/${videoId}`, { signal });
+  if (!res.ok) throw new Error(`invidious ${res.status}`);
+  const json = await res.json();
+  const format = pickInvAudio(json?.adaptiveFormats, lowData);
+  if (!format) throw new Error('invidious no audio');
+  return {
+    ok: true, url: format.url, itag: String(format.itag || ''),
+    title: String(json.title || ''), author: String(json.author || ''),
+    instance: base,
+  };
+}
+
+export async function resolveExactAudio(fetchImpl, videoId, quality = 'high') {
+  const lowData = quality === 'low';
+  const key = `${videoId}|${lowData ? 'low' : 'high'}`;
+  const hit = audioCache.get(key);
+  if (hit && Date.now() - hit.at < AUDIO_CACHE_TTL) return hit.result;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const racers = [invFromInstance(fetchImpl, INVIDIOUS_FALLBACK, videoId, lowData, ctrl.signal)];
+    racers.push((async () => {
+      const res = await fetchImpl('https://api.invidious.io/instances.json', { signal: ctrl.signal });
+      if (!res.ok) throw new Error('registry');
+      const rows = await res.json();
+      const extra = (Array.isArray(rows) ? rows : [])
+        .filter(([, v]) => v?.api && v?.cors && v?.type === 'https' && v?.uri)
+        .map(([, v]) => String(v.uri).replace(/\/$/, ''))
+        .filter((b) => b !== INVIDIOUS_FALLBACK).slice(0, 2);
+      if (!extra.length) throw new Error('no extra instances');
+      return Promise.any(extra.map((b) =>
+        invFromInstance(fetchImpl, b, videoId, lowData, ctrl.signal)));
+    })());
+    const result = await Promise.any(racers);
+    audioCache.set(key, { at: Date.now(), result });
+    while (audioCache.size > 200) audioCache.delete(audioCache.keys().next().value);
+    return result;
+  } catch {
+    return { ok: false, code: 'upstream' };
+  } finally {
+    clearTimeout(timer);
+    ctrl.abort();
+  }
+}
+
 /* ---------------- validation + handler ---------------- */
 
 export function validateParams(query) {
   const action = String(query?.action || '');
-  if (!['search', 'player', 'next', 'browse'].includes(action))
+  if (!['search', 'player', 'next', 'browse', 'audio'].includes(action))
     return { error: 'Unknown action.' };
   if (action === 'search') {
     const q = clean(String(query.q || ''));
@@ -689,7 +764,7 @@ export function validateParams(query) {
       return { error: 'Unknown search filter.' };
     return { action, q, filter };
   }
-  if (action === 'player' || action === 'next') {
+  if (action === 'player' || action === 'next' || action === 'audio') {
     const videoId = String(query.videoId || '');
     if (!VIDEO_ID_RE.test(videoId)) return { error: 'Invalid videoId.' };
     const quality = String(query.quality || 'high');
@@ -730,6 +805,7 @@ export default async function handler(req, res) {
     let result;
     if (params.action === 'search') result = await actionSearch(fetch, params.q, params.filter);
     else if (params.action === 'player') result = await resolvePlayer(fetch, params.videoId, params.quality);
+    else if (params.action === 'audio') result = await resolveExactAudio(fetch, params.videoId, params.quality);
     else if (params.action === 'next') result = await actionNext(fetch, params.videoId);
     else result = await actionBrowse(fetch, params.browseId);
     if (!result.ok) {
@@ -748,6 +824,8 @@ export default async function handler(req, res) {
         ...(result.attempts ? { attempts: result.attempts } : {}),
       });
     }
+    if (params.action === 'audio')
+      res.setHeader('Cache-Control', 'public, s-maxage=1500, stale-while-revalidate=600');
     return res.status(200).json({ action: params.action, ...result });
   } catch {
     return res.status(502).json({

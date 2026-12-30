@@ -111,6 +111,23 @@ export async function invidiousAudioUrl(
   const cached = readUrlCache()[videoId];
   if (cached && Date.now() - cached.at < URL_CACHE_TTL) return cached.url;
   if (Date.now() < cooldownUntil) return null;
+  // Same-origin resolver first: CDN-cached after the first play of a
+  // song (any user), so Adele/Jul exact-video audio starts without
+  // the ~3s instance resolve. Direct instance race stays as fallback.
+  try {
+    const ctrl0 = new AbortController();
+    const t0 = setTimeout(() => ctrl0.abort(), 4500);
+    try {
+      const res = await fetch(
+        `/api/ytmusic?action=audio&videoId=${videoId}&quality=${lowData ? 'low' : 'high'}`,
+        { signal: ctrl0.signal, headers: { Accept: 'application/json' } });
+      const json = await res.json().catch(() => null) as { ok?: boolean; url?: string } | null;
+      if (json?.ok && json.url && /^https:\/\/[^/]*\.googlevideo\.com\//.test(json.url)) {
+        const c = readUrlCache(); c[videoId] = { url: json.url, at: Date.now() }; writeUrlCache(c);
+        return json.url;
+      }
+    } finally { clearTimeout(t0); }
+  } catch { /* fall through to direct instances */ }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), INVIDIOUS_BUDGET_MS);
   try {
