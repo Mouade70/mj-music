@@ -484,24 +484,9 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  // iOS 26 tab-bar minimize: scroll down collapses the dock to one row,
-  // scroll up (or back to top) expands it again.
-  useEffect(() => {
-    let last = window.scrollY; let ticking = false;
-    const onScroll = () => {
-      if (ticking) return; ticking = true;
-      requestAnimationFrame(() => {
-        ticking = false;
-        const y = window.scrollY; const d = y - last; last = y;
-        if (searching) return;
-        if (y < 60) setMinimized(false);
-        else if (d > 8 && y > 160) setMinimized(true);
-        else if (d < -8) setMinimized(false);
-      });
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, [searching]);
+  // Dock stays put while scrolling: the old scroll-minimize collapsed
+  // the tab bar to a single circle mid-scroll, which read as a glitch
+  // (tabs vanishing, layout jumping) on the phone. Stable chrome wins.
   const ctx: Ctx = { t, lang, go, openMenu, profile, setProfile, announcement };
   const tabs = [
     { name: 'listen' as const, icon: 'home', iconFill: 'homeFill', label: homeLabel(t) },
@@ -565,8 +550,8 @@ export default function App() {
         <span className="pwa-banner-text"><strong>{t.updateAvailable}</strong></span>
         <button type="button" className="btn btn-primary pwa-banner-btn" disabled={isUpdateApplying()} onClick={applyUpdate}>{isUpdateApplying() ? '…' : t.updateNow}</button>
       </div>}
-      {!installDismissed && canInstall() && profile && !nowOpen && <div className="pwa-banner" role="status">
-        <Logo size={36} />
+      {!installDismissed && canInstall() && profile && !nowOpen && !isUpdateReady() && <div className="pwa-banner" role="status">
+        <Logo size={36} wordmark={false} />
         <span className="pwa-banner-text"><strong>{t.installApp}</strong><small>{t.installAppSub}</small></span>
         <button type="button" className="btn btn-primary pwa-banner-btn" onClick={() => void promptInstall()}>{t.install}</button>
         <button type="button" className="icon-btn pwa-banner-x" aria-label={t.later}

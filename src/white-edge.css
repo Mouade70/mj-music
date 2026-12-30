@@ -39,7 +39,7 @@ html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!i
    a skeleton is showing. */
 .pick-shelf{min-height:0!important;padding:0 var(--page-pad)!important;
   background:transparent!important;overflow-y:clip}
-.pick-shelf:has(.skeleton){min-height:min(380px,54dvh)!important}
+.pick-shelf:has(.skeleton){min-height:min(300px,40dvh)!important}
 .shelf{min-height:0!important;background:transparent!important}
 .shelf:has(.skeleton){min-height:196px!important}
 .pick-card,.pick-card.skeleton{box-shadow:none!important;border:none!important}

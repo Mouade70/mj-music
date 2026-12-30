@@ -3376,3 +3376,92 @@ html.mj-lite .card-art img,html.mj-lite .row{transition:none}
 .yt-embed-wrap.active{display:block}
 .yt-embed-wrap.large{left:50%;right:auto;transform:translateX(-50%);bottom:auto;top:calc(72px + env(safe-area-inset-top));width:min(92vw,560px);z-index:120}
 .yt-embed-wrap iframe{width:100%;height:100%;border:0;display:block}
+
+/* ============================================================
+   De-glitch layer (2026-12-30, "site became glitchy and messy"
+   after LastWave/embed). Measured on 390x844 RTL dark:
+   1. Install banner: wordmark + button squeezed the text column
+      to ~30px, so Arabic wrapped word-by-word into a half-screen
+      vertical strip covering content. Compact banner, no wordmark
+      (App.tsx), text gets the space, subtitle clamps to 2 lines.
+   2. Dock no longer minimizes on scroll (App.tsx); chrome must not
+      resize/jump while scrolling.
+   3. Ambient drift animated a 72px-blurred full-screen layer
+      forever = jank + shimmering edges. Static tint instead.
+   4. Rise-in on every card/row + smooth shelf scrolling + snap
+      fought each other and re-fired on data merges = flicker.
+   5. YouTube embed floated over Now Playing artwork/controls and
+      over the mini player. It now replaces the artwork slot in
+      Now Playing and sits clear of the dock otherwise.
+   ============================================================ */
+.pwa-banner{
+  inset-inline:12px;bottom:calc(96px + env(safe-area-inset-bottom));
+  max-width:520px;padding:10px 12px;gap:10px;border-radius:18px;
+  animation:none;
+}
+.app:has(.dock.has-mini) .pwa-banner{bottom:calc(152px + env(safe-area-inset-bottom))}
+.pwa-banner .mj-logo{flex:none;display:flex}
+.pwa-banner-text{flex:1 1 auto;min-width:0}
+.pwa-banner-text strong{white-space:normal;line-height:1.25;
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.pwa-banner-text small{line-height:1.3;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pwa-banner-btn{flex:none;min-width:0!important;padding-inline:16px;min-height:44px}
+.pwa-banner-x{flex:none;width:44px;height:44px}
+@media (min-width:900px){.pwa-banner{bottom:calc(118px + env(safe-area-inset-bottom))}}
+
+/* Stable chrome: no dock/mini/tabbar resizing while scrolling */
+.dock,.mini,.tabbar,.search-morph{transition:none}
+.mini{animation:none}
+
+/* Calm content motion: page fade only, no per-card rise/flicker */
+.page-transition{animation:page-fade .22s var(--ease)}
+@keyframes page-fade{from{opacity:0}to{opacity:1}}
+.shelf .card,.shelf .album-card,.grid>*,.rows .row{animation:none}
+.shelf,.hscroll{scroll-behavior:auto}
+.card,.album-card,.artist-card{transition:none}
+.card-art img,.album-card .cover img,.artist-card .cover img{transition:none}
+.cover,.card-art,.row-art{transition:none}
+.eq i{will-change:auto}
+@media (hover:hover){
+  .card,.album-card,.artist-card{transition:transform .25s var(--ease)}
+  .card:hover,.album-card:hover,.artist-card:hover{transform:translateY(-3px)}
+}
+
+/* Now Playing ambience: static artwork tint, no drifting blur */
+.np-bg,.now-bg{animation:none;transform:scale(1.25)}
+.np.playing .np-art,.now-art.playing{
+  box-shadow:0 24px 60px rgba(0,0,0,.55),0 8px 24px rgba(0,0,0,.4)}
+.np-art{animation:none}
+
+/* Artist shelf names: one clean ellipsized line, never overlapping */
+.shelf .card.artist-card{min-width:0}
+.shelf .card.artist-card .card-title,
+.shelf .card.artist-card .card-sub{
+  max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+
+/* YouTube embed: clear of dock/mini; in Now Playing it takes the
+   artwork slot (artwork hides, controls/meta stay below it). */
+.yt-embed-wrap{
+  inset-inline-end:12px;right:auto;
+  bottom:calc(96px + env(safe-area-inset-bottom));
+  width:min(46vw,176px);z-index:94;
+  border:.5px solid rgba(255,255,255,.22);
+}
+.app:has(.dock.has-mini) .yt-embed-wrap{bottom:calc(152px + env(safe-area-inset-bottom))}
+.yt-embed-wrap.large{
+  left:50%;right:auto;transform:translateX(-50%);
+  top:calc(64px + env(safe-area-inset-top));bottom:auto;
+  width:min(calc(100vw - 40px),460px);z-index:96;border-radius:16px;
+}
+.app:has(.yt-embed-wrap.active.large) .np-art{visibility:hidden}
+.app:has(.yt-embed-wrap.active.large) .np-inner{
+  padding-top:calc(64px + env(safe-area-inset-top) + min(calc(100vw - 40px),460px) * 9 / 16 + 12px)}
+@media (min-width:900px){
+  .yt-embed-wrap{bottom:calc(118px + env(safe-area-inset-bottom))}
+  .app:has(.dock.has-mini) .yt-embed-wrap{bottom:calc(118px + env(safe-area-inset-bottom))}
+}
+
+@media (max-width:699px){
+  .pick-card,.pick-card.skeleton{height:min(300px,40dvh)}
+}
