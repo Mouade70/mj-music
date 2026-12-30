@@ -692,7 +692,7 @@ const AUDIO_CACHE_TTL = 25 * 60_000;
 export function pickInvAudio(formats, lowData = false) {
   const audio = (formats || []).filter((f) => f?.url
     && String(f.type || '').startsWith('audio/')
-    && /^https:\/\/[^/]*\.googlevideo\.com\//.test(f.url));
+    && /^https:\/\/([^/]*\.googlevideo\.com|yt\.chocolatemoo53\.com)\//.test(f.url));
   if (!audio.length) return null;
   const bitrate = (f) => Number(f.bitrate) || 0;
   const mp4a = audio.filter((f) => String(f.type).includes('mp4'));
@@ -704,19 +704,21 @@ export function pickInvAudio(formats, lowData = false) {
 }
 
 async function invFromInstance(fetchImpl, base, videoId, lowData, signal) {
-  const res = await fetchImpl(`${base}/api/v1/videos/${videoId}`, {
+  for (let attempt = 0; attempt < 3; attempt++) {
+  const res = await fetchImpl(`${base}/api/v1/videos/${videoId}?local=true`, {
     signal,
     headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' },
   });
   if (!res.ok) throw new Error(`invidious ${res.status}`);
   const json = await res.json();
   const format = pickInvAudio(json?.adaptiveFormats, lowData);
-  if (!format) throw new Error('invidious no audio');
-  return {
+  if (format && Number(json?.lengthSeconds) > 0) return {
     ok: true, url: format.url, itag: String(format.itag || ''),
     title: String(json.title || ''), author: String(json.author || ''),
     instance: base,
   };
+  }
+  throw new Error('invidious degraded');
 }
 
 export async function resolveExactAudio(fetchImpl, videoId, quality = 'high') {

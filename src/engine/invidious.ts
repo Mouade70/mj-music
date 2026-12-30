@@ -78,7 +78,7 @@ export function pickInvidiousAudio(
 ): string | null {
   const audio = (formats || []).filter((f) =>
     f.url && String(f.type || '').startsWith('audio/')
-    && /^https:\/\/[^/]*\.googlevideo\.com\//.test(f.url));
+    && /^https:\/\/([^/]*\.googlevideo\.com|yt\.chocolatemoo53\.com)\//.test(f.url));
   if (!audio.length) return null;
   const bitrate = (f: InvFormat) => Number(f.bitrate) || 0;
   const cap = lowData ? 80_000 : Infinity;
@@ -93,12 +93,20 @@ export function pickInvidiousAudio(
 async function fromInstance(
   base: string, videoId: string, lowData: boolean, signal: AbortSignal,
 ): Promise<string> {
-  const res = await fetch(`${base}/api/v1/videos/${videoId}`, { signal });
-  if (!res.ok) throw new Error(`invidious ${res.status}`);
-  const json = await res.json() as { adaptiveFormats?: InvFormat[] };
-  const url = pickInvidiousAudio(json.adaptiveFormats, lowData);
-  if (!url) throw new Error('invidious no audio');
-  return url;
+  // local=true: stream proxied by the instance (CORS *, seekable
+  // past 2 MiB measured). Degraded 200s happen (~2/9: right title,
+  // lengthSeconds 0, zero formats) — validate and retry, never
+  // trust a bare 200.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(`${base}/api/v1/videos/${videoId}?local=true`, { signal });
+    if (!res.ok) throw new Error(`invidious ${res.status}`);
+    const json = await res.json() as {
+      adaptiveFormats?: InvFormat[]; lengthSeconds?: number;
+    };
+    const url = pickInvidiousAudio(json.adaptiveFormats, lowData);
+    if (url && Number(json.lengthSeconds) > 0) return url;
+  }
+  throw new Error('invidious degraded');
 }
 
 /** Best audio-only stream URL for a videoId, or null. All candidate
@@ -123,7 +131,7 @@ export async function invidiousAudioUrl(
         `/api/ytmusic?action=audio&videoId=${videoId}&quality=${lowData ? 'low' : 'high'}`,
         { signal: ctrl0.signal, headers: { Accept: 'application/json' } });
       const json = await res.json().catch(() => null) as { ok?: boolean; url?: string } | null;
-      if (json?.ok && json.url && /^https:\/\/[^/]*\.googlevideo\.com\//.test(json.url))
+      if (json?.ok && json.url && /^https:\/\/([^/]*\.googlevideo\.com|yt\.chocolatemoo53\.com)\//.test(json.url))
         return json.url;
       throw new Error('same-origin audio unavailable');
     } finally { clearTimeout(t0); }
