@@ -11,17 +11,23 @@ export type OAuthCallback =
  *  This exact URL must also be in Supabase Auth → URL Configuration →
  *  Redirect URLs, or Supabase falls back to the Site URL and the code
  *  never reaches the app. */
-export const NATIVE_AUTH_REDIRECT = 'app.mjmusic.android://auth-callback';
+export const NATIVE_AUTH_REDIRECT = 'https://mj-music-zeta.vercel.app/auth-return.html';
+export const NATIVE_AUTH_DEEP_LINK = 'app.mjmusic.android://auth-callback';
 
 /** True only for the APK's own auth deep link (exact scheme/host/path,
  *  no userinfo/port) — other appUrlOpen URLs are not auth callbacks. */
 export function isNativeAuthCallback(href: string): boolean {
   let url: URL;
   try { url = new URL(href); } catch { return false; }
-  return url.protocol === 'app.mjmusic.android:'
-    && url.hostname === 'auth-callback'
-    && (url.pathname === '' || url.pathname === '/')
-    && !url.username && !url.password && !url.port;
+  if (url.username || url.password || url.port) return false;
+  if (url.protocol === 'app.mjmusic.android:')
+    return url.hostname === 'auth-callback'
+      && (url.pathname === '' || url.pathname === '/');
+  // Verified App Link return (https) — Android opens the app directly;
+  // the web bounce page forwards here via the custom scheme otherwise.
+  return url.protocol === 'https:'
+    && url.hostname === 'mj-music-zeta.vercel.app'
+    && url.pathname === '/auth-return.html';
 }
 
 /** Supabase authorize URL for Google. PKCE challenge included when the

@@ -10,7 +10,8 @@ const {
 } = await import('../src/engine/oauth.ts');
 
 test('native auth redirect is the exact APK deep link', () => {
-  assert.equal(NATIVE_AUTH_REDIRECT, 'app.mjmusic.android://auth-callback');
+  assert.equal(NATIVE_AUTH_REDIRECT, 'https://mj-music-zeta.vercel.app/auth-return.html');
+  assert.equal(isNativeAuthCallback('https://mj-music-zeta.vercel.app/auth-return.html?code=abc'), true);
   assert.equal(isNativeAuthCallback('app.mjmusic.android://auth-callback?code=abc'), true);
   assert.equal(isNativeAuthCallback('app.mjmusic.android://auth-callback/?code=abc'), true);
   assert.equal(isNativeAuthCallback('app.mjmusic.android://auth-callback?error=access_denied'), true);
@@ -32,7 +33,7 @@ test('authorize URL: native deep link + PKCE, web origin unchanged', () => {
     'https://example.supabase.co/auth/v1/authorize');
   assert.equal(native.searchParams.get('provider'), 'google');
   assert.equal(native.searchParams.get('redirect_to'),
-    'app.mjmusic.android://auth-callback');
+    'https://mj-music-zeta.vercel.app/auth-return.html');
   assert.equal(native.searchParams.get('code_challenge'), 'challenge123');
   assert.equal(native.searchParams.get('code_challenge_method'), 's256');
 

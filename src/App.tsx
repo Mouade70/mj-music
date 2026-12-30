@@ -2326,7 +2326,7 @@ function SettingsView(ctx: Ctx & {
       <SettingsNavRow onOpen={open} to="library" icon="backup" tone="black" label={t.librarySection} value={t.backup} />
     </div>
     <div className="settings-group settings-nav-group">
-      <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="4.5.0" />
+      <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="4.6.0" />
     </div>
     <div className="settings-group settings-shortcuts" aria-label={t.settings}>
       {([
@@ -2468,7 +2468,7 @@ function SettingsView(ctx: Ctx & {
     {screen === 'about' && <>
       <div className="settings-group">
         <div className="about-logo"><Logo size={56} /></div>
-        <Row label="MJ Music"><span className="dim">4.5.0</span></Row>
+        <Row label="MJ Music"><span className="dim">4.6.0</span></Row>
         {otaAvailable() && <Row label={t.autoUpdate}>
           <input type="checkbox" className="switch" checked={autoUpdate} aria-label={t.autoUpdate}
             onChange={(e) => { setAutoUpdate(e.target.checked); setOtaAutoDownload(e.target.checked); }} />

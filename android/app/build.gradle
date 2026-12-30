@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "app.mjmusic.android"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 450
-        versionName "4.5.0"
+        versionCode 460
+        versionName "4.6.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -31,6 +31,11 @@ android {
                 keyAlias 'mj-music'
                 keyPassword System.getenv('MJ_KEYSTORE_PASSWORD')
             }
+        }
+    }
+    packaging {
+        resources {
+            excludes += ['META-INF/androidx/window/window-core/LICENSE.txt']
         }
     }
     buildTypes {

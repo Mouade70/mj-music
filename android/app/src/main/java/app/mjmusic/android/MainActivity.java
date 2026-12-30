@@ -115,8 +115,10 @@ class MjAuthPlugin extends Plugin {
             && uri.getHost() != null
             && "/auth/v1/authorize".equals(uri.getPath())
             && "google".equals(uri.getQueryParameter("provider"))
-            && "app.mjmusic.android://auth-callback"
-                .equals(uri.getQueryParameter("redirect_to"));
+            && ("https://mj-music-zeta.vercel.app/auth-return.html"
+                    .equals(uri.getQueryParameter("redirect_to"))
+                || "app.mjmusic.android://auth-callback"
+                    .equals(uri.getQueryParameter("redirect_to")));
     }
 
     /** Returns true when a Custom Tabs provider handled the intent. */

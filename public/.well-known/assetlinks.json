@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.mjmusic.android",
+    "sha256_cert_fingerprints": ["2A:B6:73:D2:57:6A:B1:4B:69:09:57:84:A0:24:C5:E6:B0:FE:DF:98:09:73:6B:12:B8:04:55:14:76:0A:64:DA"]
+  }
+}]

@@ -37,6 +37,20 @@
                     android:host="auth-callback" />
             </intent-filter>
 
+            <!-- Verified App Link return: Supabase redirects to
+                 https://mj-music-zeta.vercel.app/auth-return.html?code=...
+                 Android opens the app directly (assetlinks.json on the
+                 site proves ownership); if unverified, that page bounces
+                 to the custom scheme above. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https"
+                    android:host="mj-music-zeta.vercel.app"
+                    android:path="/auth-return.html" />
+            </intent-filter>
+
             <!-- App shortcuts (long-press icon): app.mjmusic.android://tab/<route> -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
