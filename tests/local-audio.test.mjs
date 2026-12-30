@@ -182,5 +182,5 @@ test('local playback: materialised blob, fresh URL retry, no silent failure', ()
   assert.match(store, /localObjectUrlFor\(track\.id, true, audio\.error\?\.code === 4\)/); // FLAC transcode on src-not-supported
   assert.match(store, /audio\.removeAttribute\('crossorigin'\)/);
   // failure surfaces an error instead of stopping silently
-  assert.match(store, /error: 'unavailable' \}\);\s*\n\s*setMediaPlaybackState\('none'\);\s*\n\s*\}\s*\n\s*\}\s*\n\s*\/\/ Radio/);
+  assert.match(store, /error: 'unavailable' \}\);\s*\n\s*setMediaPlaybackState\('none'\);/);
 });

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Track, Quality } from './types';
-import { streamFor, suggestions, resolveSong } from './engine/saavn';
+import { streamFor, streamCandidates, suggestions, resolveSong, searchSongs, matchScore } from './engine/saavn';
 import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
@@ -87,8 +87,12 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
       ]);
   };
   await resumeEq();
+  const playOrTimeout = () => Promise.race([
+    audio.play(),
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('stream-timeout')), 12000)),
+  ]);
   try {
-    await audio.play();
+    await playOrTimeout();
     return;
   } catch (first) {
     if (!playbackGuard.isCurrent(req)) throw first;
@@ -104,7 +108,7 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
       committedSrc = audio.src;
       audio.load();
     }
-    await audio.play();
+    await playOrTimeout();
   }
 }
 
@@ -211,26 +215,58 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
     } catch { nativeActive = false; /* fall through to web audio */ }
   }
   if (nativeActive) { nativeActive = false; void nativePlayer.stop().catch(() => {}); }
-  audio.src = url;
-  committedToken = req;
-  committedTrackId = track.id;
-  committedSrc = audio.src;
   updateMediaSession(track);
-  try {
-    await playWithRetry(track, url, req);
-    if (stale()) return; // a newer request owns state now
+  // Candidate ladder: chosen quality -> lighter qualities -> fresh
+  // re-resolve (stale library rows / rotated CDN links) -> best
+  // catalogue re-match -> Audius. One dead stream must never surface
+  // as "song unavailable" while another route can play it.
+  const tried = new Set<string>();
+  const candidates: string[] = [];
+  const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
+  if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
+  else streamCandidates(track, get().quality).forEach(pushCand);
+  pushCand(url);
+  let played = false;
+  for (let round = 0; round < 4 && !played; round++) {
+    while (candidates.length && !played) {
+      const cand = candidates.shift()!;
+      if (tried.has(cand)) continue;
+      tried.add(cand);
+      if (stale()) return;
+      audio.src = cand;
+      committedToken = req;
+      committedTrackId = track.id;
+      committedSrc = audio.src;
+      try {
+        await playWithRetry(track, cand, req);
+        played = true;
+      } catch { if (stale()) return; /* next candidate */ }
+    }
+    if (played || stale()) break;
+    if (round === 0 && track.source === 'saavn') {
+      const fresh = await resolveSong(track.sourceId, true).catch(() => null);
+      if (fresh) streamCandidates(fresh, get().quality).forEach(pushCand);
+    } else if (round === 1 && track.source !== 'local') {
+      const hits = await searchSongs(`${track.title} ${track.artist}`, 10).catch(() => []);
+      const best = hits.filter((h) => h.id !== track.id)
+        .sort((a, b) => matchScore(b, track.title, track.artist) - matchScore(a, track.title, track.artist))[0];
+      if (best && matchScore(best, track.title, track.artist) >= 6)
+        streamCandidates(best, get().quality).forEach(pushCand);
+    } else if (round === 2 && track.source !== 'local') {
+      const alt = await audiusMatch(track.title, track.artist).catch(() => null);
+      if (alt) pushCand(alt.streamUrl);
+    }
+  }
+  if (stale()) return;
+  if (played) {
     addHistory(track); logEvent('play', track);
     set({ playing: true, loading: false }); failures = 0;
     setMediaPlaybackState('playing'); updatePositionState();
     preloadNext(get);
-  } catch {
-    // Never fail silently: a refused play() used to leave the UI
-    // stopped with no error (the local-files report).
-    if (!stale()) {
-      intendedPlaying = false;
-      set({ playing: false, loading: false, error: 'unavailable' });
-      setMediaPlaybackState('none');
-    }
+  } else {
+    intendedPlaying = false;
+    set({ playing: false, loading: false, error: 'unavailable' });
+    setMediaPlaybackState('none');
   }
   // Radio: top up queue when running low
   if (!stale() && get().radio && get().queue.length - get().index < 4) void topUpRadio(get, set);
@@ -555,6 +591,11 @@ audio.addEventListener('error', () => {
   const s = usePlayer.getState();
   // Ignore errors from a superseded src (rapid switching / quality swap).
   if (!s.queue.length || !audio.src || !isCommitted() || audio.src !== committedSrc) return;
+  // While a load is in flight, loadAndPlay owns recovery (quality
+  // fallback, fresh re-resolve, Audius). The old handler raced it:
+  // one dead stream skipped the song / showed "unavailable" before
+  // any fallback could run.
+  if (s.loading) return;
   // A local file that errors is not a dead stream to skip past:
   // loadAndPlay's retry owns recovery, and if it still fails the
   // user gets the error state instead of a silent skip loop.

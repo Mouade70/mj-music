@@ -31,8 +31,9 @@ let lastGood = 0;
 const cache = new LruCache<string, unknown>({ maxEntries: 300, ttlMs: 15 * 60_000 });
 
 const inflightApi = new Map<string, Promise<unknown>>();
-async function api<T>(path: string): Promise<T> {
-  if (cache.has(path)) return cache.get(path) as T;
+async function api<T>(path: string, fresh = false): Promise<T> {
+  if (fresh) cache.delete(path);
+  else if (cache.has(path)) return cache.get(path) as T;
   const pending = inflightApi.get(path) as Promise<T> | undefined;
   if (pending) return pending;
   const job = apiFetch<T>(path).finally(() => { if (inflightApi.get(path) === job) inflightApi.delete(path); });
@@ -325,15 +326,25 @@ export async function suggestions(track: Track, limit = 20): Promise<Track[]> {
   return enrichArtwork(dedupe(list.map(mapSong).filter(Boolean) as Track[])
     .filter((t) => t.id !== track.id && !BAD.test(t.title)));
 }
-export async function resolveSong(id: string): Promise<Track | null> {
-  const d = await api<any>(`/api/songs/${encodeURIComponent(id)}`);
+export async function resolveSong(id: string, fresh = false): Promise<Track | null> {
+  const d = await api<any>(`/api/songs/${encodeURIComponent(id)}`, fresh);
   const row = Array.isArray(d) ? d[0] : d;
   return row ? mapSong(row) : null;
 }
 export function streamFor(track: Track, quality: string): string | undefined {
-  if (track.source === 'audius') return track.streamUrl;
+  return streamCandidates(track, quality)[0];
+}
+/** Every playable URL for a track, best first: chosen quality, then
+ *  progressively lighter streams (a dead/geo-blocked 320 must never
+ *  kill playback when 160/96 work), then anything else the source gave. */
+export function streamCandidates(track: Track, quality: string): string[] {
+  if (track.source === 'audius') return track.streamUrl ? [track.streamUrl] : [];
   const s = track.streams || {};
-  return s[quality] || s['160kbps'] || s['320kbps'] || s['96kbps'] || Object.values(s)[0];
+  const order = [quality, '160kbps', '96kbps', '320kbps', '48kbps', '12kbps'];
+  const out: string[] = [];
+  for (const q of order) if (s[q] && !out.includes(s[q])) out.push(s[q]);
+  for (const u of Object.values(s)) if (u && !out.includes(u)) out.push(u);
+  return out;
 }
 
 export interface PlaylistHit { id: string; name: string; cover: string; songCount?: number; language?: string }
