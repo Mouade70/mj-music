@@ -20,7 +20,7 @@ import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth'
 import { detectDevice, type DeviceType } from './device';
 import { detectIpCountryCode } from './profile';
 import { isNativeApp } from '../native';
-import { fetchWithTimeout } from './timeout';
+import { fetchWithTimeout, withTimeout, isTimeoutError } from './timeout';
 
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
@@ -66,9 +66,18 @@ function loadSession(): Session | null {
   } catch { return null; }
 }
 function saveSession(s: Session | null) {
-  if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+  const next = s ? JSON.stringify(s) : null;
+  let prev: string | null = null;
+  try { prev = localStorage.getItem(SESSION_KEY); } catch { /* storage unavailable */ }
+  if (next) localStorage.setItem(SESSION_KEY, next);
   else localStorage.removeItem(SESSION_KEY);
-  window.dispatchEvent(new CustomEvent('mj-account'));
+  // Dispatch ONLY on a real change. fetchMyProfile() re-saves the
+  // (usually identical) session on every call; dispatching then made
+  // every mj-account listener restart its refresh DURING the current
+  // one — AccountPanel's race guard saw its own refresh as stale,
+  // returned early, and Admin sat on "Loading…" forever while the
+  // loop hammered /auth/v1/user + /profiles.
+  if (prev !== next) window.dispatchEvent(new CustomEvent('mj-account'));
 }
 export const currentSession = () => loadSession();
 
@@ -81,7 +90,8 @@ async function authFetch(path: string, body: unknown, method = 'POST', token?: s
       ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   }, 15_000);
-  const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+  // fetchWithTimeout bounds headers only; a hung body must not hang auth.
+  const data = await withTimeout(res.json(), 15_000).catch(() => ({})) as Record<string, unknown>;
   if (!res.ok) {
     const err = new Error(String(data.msg || data.message || data.error_description || res.status));
     (err as Error & { code?: string }).code = String(data.error_code || data.code || res.status);
@@ -338,7 +348,18 @@ function refreshSession(): Promise<Session> {
     const locks = (globalThis.navigator as Navigator & {
       locks?: { request: <T>(n: string, fn: () => Promise<T>) => Promise<T> };
     })?.locks;
-    return locks ? locks.request('mj-supabase-refresh', doRefresh) : doRefresh();
+    if (!locks) return doRefresh();
+    try {
+      // A lock another tab/context never releases must not hang every
+      // authenticated call (Admin included) forever.
+      return await withTimeout(locks.request('mj-supabase-refresh', doRefresh), 8_000);
+    } catch (e) {
+      if (!isTimeoutError(e)) throw e;
+      // doRefresh re-checks the stored token before replaying, so
+      // running it unlocked (or the queued lock callback running it
+      // later) cannot replay a rotated refresh token.
+      return doRefresh();
+    }
   })().finally(() => {
     if (refreshTokenInFlight === token) { refreshInflight = null; refreshTokenInFlight = ''; }
   });
@@ -379,33 +400,37 @@ const isMissingColumn = (e: unknown) =>
   ['42703', 'PGRST204', 'PGRST200'].includes(restErrorCode(e))
   || /column .* does not exist|Could not find the .* column/i.test(e instanceof Error ? e.message : '');
 
-/** PostgREST call. RLS decides what this token may touch. */
-async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** PostgREST call. RLS decides what this token may touch.
+ *  timeoutMs bounds headers AND body together (fetchWithTimeout alone
+ *  stops at headers — a trickling body hung callers forever). Admin
+ *  reads pass short deadlines so one slow query can't stall the page. */
+async function rest<T>(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
   const s = await freshToken();
-  const res = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
-    ...init,
-    headers: {
-      apikey: cfg.anonKey,
-      Authorization: `Bearer ${s.accessToken}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=representation',
-      ...(init.headers || {}),
-    },
-  }, 20_000);
-  const data = await res.json().catch(() => null);
+  const call = async (token: string) => {
+    const started = Date.now();
+    const res = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
+      ...init,
+      headers: {
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+        ...(init.headers || {}),
+      },
+    }, timeoutMs);
+    const data = await withTimeout(res.json(), Math.max(1, timeoutMs - (Date.now() - started)))
+      .catch((e) => { if (isTimeoutError(e)) throw e; return null; });
+    return { res, data };
+  };
+  const { res, data } = await call(s.accessToken);
   if (res.status === 401 && loadSession()?.refreshToken && loadSession()?.userId === s.userId) {
     const next = await forceRefresh();
     if (next.userId !== s.userId) throw new Error('session-changed');
-    const retry = await fetchWithTimeout(`${cfg.url}/rest/v1${path}`, {
-      ...init,
-      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${next.accessToken}`,
-        'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) },
-    }, 20_000);
-    const retryData = await retry.json().catch(() => null);
-    if (!retry.ok) throw restError(retryData, retry.status);
-    return retryData as T;
+    const retry = await call(next.accessToken);
+    if (!retry.res.ok) throw restError(retry.data, retry.res.status);
+    return retry.data as T;
   }
   if (!res.ok) throw restError(data, res.status);
   return data as T;
@@ -419,25 +444,43 @@ const toProfile = (r: ProfileRow): AccountProfile => ({
   ipCountry: r.ip_country || '', lastSeenAt: r.last_seen_at || '', lastPlatform: r.last_platform || '',
 });
 
+/* Last known own profile (in-memory only). Lets Admin/Account paint
+ * instantly on revisit while the live fetch runs behind it, instead
+ * of a bare "Loading…" until every round-trip lands. Never used for
+ * ban verdicts (checkMyBan always reads the live row). */
+let profileCache: AccountProfile | null = null;
+export function cachedMyProfile(): AccountProfile | null {
+  const s = loadSession();
+  return s && profileCache && profileCache.id === s.userId ? profileCache : null;
+}
+
 export async function fetchMyProfile(): Promise<AccountProfile | null> {
   const initial = loadSession();
-  if (!initial) return null;
+  if (!initial) { profileCache = null; return null; }
   let s: Session = initial;
   const cfg = loadSupabaseConfig();
+  // Profile row (role/banned — what Admin actually gates on) starts
+  // NOW, in parallel with the auth-metadata repair below; they used
+  // to run serially, so a slow /auth/v1/user delayed everything.
+  const rowsEarly = initial.userId
+    ? rest<ProfileRow[]>(`/profiles?id=eq.${initial.userId}&select=*`, {}, 10_000)
+    : null;
+  rowsEarly?.catch(() => { /* re-awaited below if still applicable */ });
   // Auth user is authoritative for id/email and Google name/photo. This
   // also repairs sessions saved before metadata was stored (avatar was
   // missing, so the UI fell back to initials) and expired-token sessions.
+  // Repair-only, so it gets a short cap: the profile row decides role.
   if (cfg) {
     const getUser = async (token: string) => fetchWithTimeout(`${cfg.url}/auth/v1/user`, {
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
-    }, 12_000).catch(() => null);
+    }, 6_000).catch(() => null);
     let res = await getUser(s.accessToken);
     if (res?.status === 401 && s.refreshToken) {
       s = await forceRefresh().catch(() => initial);
       res = await getUser(s.accessToken);
     }
     if (res?.ok) {
-      const u = await res.json().catch(() => ({})) as Record<string, unknown>;
+      const u = await withTimeout(res.json(), 6_000).catch(() => ({})) as Record<string, unknown>;
       const meta = (u.user_metadata || {}) as Record<string, unknown>;
       s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email),
         name: String(meta.full_name || meta.name || s.name || ''),
@@ -448,7 +491,9 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
   }
   if (!s?.userId) return null;
   const session = s;
-  let rows = await rest<ProfileRow[]>(`/profiles?id=eq.${session.userId}&select=*`);
+  let rows = rowsEarly && session.userId === initial.userId
+    ? await rowsEarly
+    : await rest<ProfileRow[]>(`/profiles?id=eq.${session.userId}&select=*`, {}, 10_000);
   if (!rows[0]) {
     // Trigger may have missed (older account): create own row (role=user
     // by RLS; admin role is only ever granted in the dashboard/SQL).
@@ -476,9 +521,12 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
     patch.country = session.country;
   if (Object.keys(patch).length) {
     const updated = await updateMyProfile(patch).catch(() => null);
-    if (updated) return { ...updated, role: profile.role, banned: profile.banned, banReason: profile.banReason };
-    return { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl, country: patch.country || profile.country };
+    profileCache = updated
+      ? { ...updated, role: profile.role, banned: profile.banned, banReason: profile.banReason }
+      : { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl, country: patch.country || profile.country };
+    return profileCache;
   }
+  profileCache = profile;
   return profile;
 }
 /** Lightweight ban check against the live profile row (never cached
@@ -686,9 +734,9 @@ export async function fetchAppConfig(): Promise<AppConfig | null> {
   try {
     const res = await fetchWithTimeout(`${cfg.url}/rest/v1/app_config?id=eq.1&select=announcement,flags`, {
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${cfg.anonKey}` },
-    }, 10_000);
+    }, 6_000);
     if (!res.ok) return null;
-    const rows = await res.json() as { announcement?: string; flags?: Record<string, boolean> }[];
+    const rows = await withTimeout(res.json(), 6_000) as { announcement?: string; flags?: Record<string, boolean> }[];
     return rows[0] ? { announcement: rows[0].announcement || '', flags: rows[0].flags || {} } : null;
   } catch { return null; }
 }
@@ -705,60 +753,104 @@ export interface AdminUser extends AccountProfile {
   lastUseAt: string;
 }
 interface LibraryCounts { playlistCount: number; favoriteCount: number; historyCount: number; tasteStrength: number }
-/** Library sizes for Admin WITHOUT downloading every user's full
- *  playlists/favorites/history JSON (the old select pulled megabytes
- *  per user just to read .length — the slow/glitchy admin list).
- *  Preferred: admin_library_counts() RPC (supabase/admin-data-flow.sql)
- *  returns one tiny row per user. Until that migration runs, fall
- *  back to the old heavy select, scoped to the listed profile ids. */
-async function adminLibraryCounts(ids: string[]): Promise<Map<string, LibraryCounts>> {
-  type CountRow = { user_id: string; playlist_count: number; favorite_count: number; history_count: number; taste_strength: number };
-  const rows = await rest<CountRow[]>('/rpc/admin_library_counts', {
-    method: 'POST', body: JSON.stringify({}),
-  }).catch(() => null);
-  if (rows) return new Map(rows.map((r) => [r.user_id, {
-    playlistCount: Number(r.playlist_count) || 0,
-    favoriteCount: Number(r.favorite_count) || 0,
-    historyCount: Number(r.history_count) || 0,
-    tasteStrength: Math.round(Number(r.taste_strength) || 0),
-  }]));
-  if (!ids.length) return new Map();
-  const libs = await rest<{ user_id: string; playlists: unknown[]; favorites: unknown[]; history: unknown[]; taste: { strength?: number } }[]>(
-    `/libraries?select=user_id,playlists,favorites,history,taste&user_id=in.(${ids.join(',')})`).catch(() => []);
-  return new Map(libs.map((l) => [l.user_id, {
-    playlistCount: l.playlists?.length || 0,
-    favoriteCount: l.favorites?.length || 0,
-    historyCount: l.history?.length || 0,
-    tasteStrength: Math.round(l.taste?.strength || 0),
-  }]));
+export interface AdminListResult {
+  users: AdminUser[];
+  /** True when devices and/or library counts timed out or failed —
+   *  the user list itself is real, those columns are just missing. */
+  partial: boolean; devicesOk: boolean; countsOk: boolean; at: number;
 }
-export async function adminListUsers(): Promise<AdminUser[]> {
+/* Last admin list (in-memory only — other users' emails/devices are
+ * never persisted to storage). Paints instantly on revisit. */
+let adminCache: AdminListResult | null = null;
+let adminCacheUser = '';
+export function cachedAdminUsers(): AdminListResult | null {
+  const s = loadSession();
+  return s && adminCache && adminCacheUser === s.userId ? adminCache : null;
+}
+const isMissingFunction = (e: unknown) =>
+  restErrorCode(e) === 'PGRST202' || (e as { status?: number })?.status === 404;
+
+/** Admin user list with hard per-query deadlines and partial results.
+ *  Profiles are the only blocking read (10s). Devices (6s) and
+ *  library counts (6s) run in parallel and degrade to "partial"
+ *  instead of stalling the page — previously all three were awaited
+ *  at 20s each with catch-all fallbacks that retried a timed-out
+ *  query a second time, so one slow query meant 40-80s of Loading.
+ *  Pre-migration fallbacks now trigger ONLY on missing column /
+ *  missing RPC, never on timeout or network failure. */
+export async function adminListUsersDetailed(
+  opts: { profilesMs?: number; devicesMs?: number; countsMs?: number } = {},
+): Promise<AdminListResult> {
+  const profilesMs = opts.profilesMs ?? 10_000;
+  const devicesMs = opts.devicesMs ?? 6_000;
+  const countsMs = opts.countsMs ?? 6_000;
   type DeviceRow = { user_id: string; device_type: DeviceType; model: string; os: string; browser: string; last_seen_at: string; ip_country?: string; platform?: string };
-  // All three reads in parallel (was three sequential round-trips,
-  // the middle one downloading every library). Explicit columns;
-  // each falls back to the pre-migration column set so Admin keeps
-  // working before supabase/admin-data-flow.sql has run.
-  const [profiles, devices] = await Promise.all([
+  type CountRow = { user_id: string; playlist_count: number; favorite_count: number; history_count: number; taste_strength: number };
+  const [profiles, devices, rpc] = await Promise.all([
     rest<(ProfileRow & { created_at: string })[]>(
-      '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,ip_country,last_seen_at,last_platform,created_at&order=created_at.desc&limit=200')
-      .catch(() => rest<(ProfileRow & { created_at: string })[]>(
-        '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,created_at&order=created_at.desc&limit=200')),
+      '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,ip_country,last_seen_at,last_platform,created_at&order=created_at.desc&limit=200',
+      {}, profilesMs)
+      .catch((e) => {
+        if (!isMissingColumn(e)) throw e;
+        return rest<(ProfileRow & { created_at: string })[]>(
+          '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,created_at&order=created_at.desc&limit=200',
+          {}, profilesMs);
+      }),
     // Devices are Admin-only by RLS (user_devices_admin_read).
+    // Non-blocking: slow/failed devices = partial list, not a stall.
     rest<DeviceRow[]>(
-      '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at,ip_country,platform&order=last_seen_at.desc&limit=1000')
-      .catch(() => rest<DeviceRow[]>(
-        '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=1000').catch(() => [])),
+      '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at,ip_country,platform&order=last_seen_at.desc&limit=1000',
+      {}, devicesMs)
+      .catch(async (e): Promise<DeviceRow[] | null> => {
+        if (!isMissingColumn(e)) return null;
+        return rest<DeviceRow[]>(
+          '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=1000',
+          {}, devicesMs).catch(() => null);
+      }),
+    // Library sizes WITHOUT downloading every user's full library
+    // JSON: admin_library_counts() RPC (supabase/admin-data-flow.sql)
+    // returns one tiny row per user.
+    rest<CountRow[]>('/rpc/admin_library_counts', {
+      method: 'POST', body: JSON.stringify({}),
+    }, countsMs)
+      .then((rows) => ({ rows, missing: false }))
+      .catch((e) => ({ rows: null as CountRow[] | null, missing: isMissingFunction(e) })),
   ]);
-  const counts = await adminLibraryCounts(profiles.map((p) => p.id));
+  let counts = new Map<string, LibraryCounts>();
+  let countsOk = true;
+  if (rpc.rows) {
+    counts = new Map(rpc.rows.map((r) => [r.user_id, {
+      playlistCount: Number(r.playlist_count) || 0,
+      favoriteCount: Number(r.favorite_count) || 0,
+      historyCount: Number(r.history_count) || 0,
+      tasteStrength: Math.round(Number(r.taste_strength) || 0),
+    }]));
+  } else if (rpc.missing && profiles.length) {
+    // Migration not run yet: heavy fallback, scoped to listed ids and
+    // capped — and ONLY here. On timeout/network we go partial
+    // instead of piling a megabytes download onto a slow link.
+    const ids = profiles.map((p) => p.id);
+    const libs = await rest<{ user_id: string; playlists: unknown[]; favorites: unknown[]; history: unknown[]; taste: { strength?: number } }[]>(
+      `/libraries?select=user_id,playlists,favorites,history,taste&user_id=in.(${ids.join(',')})`,
+      {}, 8_000).catch(() => null);
+    countsOk = libs !== null;
+    if (libs) counts = new Map(libs.map((l) => [l.user_id, {
+      playlistCount: l.playlists?.length || 0,
+      favoriteCount: l.favorites?.length || 0,
+      historyCount: l.history?.length || 0,
+      tasteStrength: Math.round(l.taste?.strength || 0),
+    }]));
+  } else if (!rpc.missing) countsOk = false;
+  const devicesOk = devices !== null;
   const devicesById = new Map<string, AdminDevice[]>();
-  for (const d of devices) {
+  for (const d of devices || []) {
     const list = devicesById.get(d.user_id) || [];
     if (list.length >= 5) continue; // newest 5 per user is plenty for Admin
     list.push({ deviceType: d.device_type, model: d.model || '', os: d.os || '', browser: d.browser || '', lastSeenAt: d.last_seen_at || '', ipCountry: d.ip_country || '', platform: d.platform || '' });
     devicesById.set(d.user_id, list);
   }
   const seen = new Set<string>();
-  return profiles.filter((p) => !seen.has(p.id) && seen.add(p.id)).map((p) => {
+  const users = profiles.filter((p) => !seen.has(p.id) && seen.add(p.id)).map((p) => {
     const lib = counts.get(p.id);
     const prof = toProfile(p);
     const devs = devicesById.get(p.id) || [];
@@ -777,6 +869,15 @@ export async function adminListUsers(): Promise<AdminUser[]> {
       devices: devs,
     };
   });
+  const result: AdminListResult = {
+    users, partial: !devicesOk || !countsOk, devicesOk, countsOk, at: Date.now(),
+  };
+  adminCache = result;
+  adminCacheUser = loadSession()?.userId || '';
+  return result;
+}
+export async function adminListUsers(): Promise<AdminUser[]> {
+  return (await adminListUsersDetailed()).users;
 }
 export async function adminSetRole(userId: string, role: 'user' | 'admin') {
   const rows = await rest<ProfileRow[]>(`/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role`,

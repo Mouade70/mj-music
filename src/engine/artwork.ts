@@ -321,14 +321,18 @@ export async function enrichAlbumArtwork<T extends Album>(albums: T[]): Promise<
   const job = pool(out, async (a, i) => {
     if (!a.name || !a.artist) return;
     if (isAppleArt(a.cover)) { out[i] = { ...a, cover: upscaleAppleArt(a.cover) }; return; }
+    // Deezer official cover is already official artwork: re-resolving
+    // it through iTunes->Deezer->Saavn held Adele "21" hostage.
+    if (isDeezerArt(a.cover)) return;
     if (isLowDataActive() && a.cover) return; // keep existing, serve light
     const want = { title: a.name, artist: a.artist, album: a.name };
     const art = await lookup(want, !a.cover);
     if (art) out[i] = { ...a, cover: art };
   });
-  // Low-data never blocks a shelf on artwork lookups.
-  if (isLowDataActive()) await Promise.race([job, new Promise((r) => setTimeout(r, 1200))]);
-  else await job;
+  // Artwork never blocks a page: whatever resolved in time ships,
+  // the rest keeps its existing cover. (This used to await the full
+  // iTunes->Deezer->Saavn lookup chain, up to ~40s on a slow phone.)
+  await Promise.race([job, new Promise((r) => setTimeout(r, isLowDataActive() ? 1200 : 2500))]);
   return out;
 }
 
@@ -338,7 +342,7 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
     cover: isYouTubeThumb(a.cover) || /artist-default|default-music/i.test(a.cover) ? '' : a.cover }));
   loadArtCache();
   const gen = generation;
-  await pool(out, async (a, i) => {
+  const job = pool(out, async (a, i) => {
     if (!a.name || isDeezerArt(a.cover)) return;
     if (isLowDataActive() && a.cover) return; // existing picture, served light
     const akey = `artist:${primaryArtist(a.name)}`;
@@ -352,6 +356,8 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
       if (art && !/default|placeholder/i.test(art)) { out[i] = { ...a, cover: art }; if (gen === generation) { cache.set(akey, art); artStamp.set(akey, Date.now()); saveArtCache(); } }
     } catch { /* keep existing */ }
   });
+  // Similar-artist portraits must not hold the artist page hostage.
+  await Promise.race([job, new Promise((r) => setTimeout(r, isLowDataActive() ? 1200 : 2000))]);
   return out;
 }
 

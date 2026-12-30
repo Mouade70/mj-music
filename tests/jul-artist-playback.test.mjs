@@ -44,7 +44,7 @@ test('ref: artists resolve or build an official page, never blank', () => {
 test('artist top songs never fall back to same-name junk pool', () => {
   assert.doesNotMatch(saavn, /discographyPool\.length \? discographyPool : rawTop/);
   assert.match(saavn, /discoverArtistSongs/);
-  assert.match(saavn, /resolveOfficialAlbums\(offAlbums, base\.name, pool, 6\)/);
+  assert.match(saavn, /resolveOfficialAlbums\(offAlbums, base\.name, pool, 2\)/);
 });
 
 test('playback ladder tries alternate copies and untried Audius rows', () => {

@@ -21,6 +21,26 @@ export async function fetchWithTimeout(
   }
 }
 
+/** Hard deadline for any promise (response-body reads, Web Locks,
+ *  whole multi-query loads). fetchWithTimeout only bounds the wait
+ *  for response HEADERS — a body that trickles forever, or a lock
+ *  another tab never releases, otherwise hangs the caller (this is
+ *  how Admin sat on "Loading…" forever). The underlying work is not
+ *  cancelled; the caller just stops waiting for it. */
+export function withTimeout<T>(p: Promise<T>, ms: number, label = 'timeout'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), Math.max(1, ms));
+  });
+  // If the deadline wins, a later rejection of p must not surface as
+  // an unhandled rejection.
+  p.catch(() => { /* deadline already reported */ });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
+}
+
+export const isTimeoutError = (e: unknown) =>
+  e instanceof Error && /timeout|timed out|abort/i.test(e.message);
+
 /** Deadline signal for APIs that take a signal but are not fetch. */
 export function timeoutSignal(ms: number, caller?: AbortSignal): AbortSignal {
   const ctrl = new AbortController();

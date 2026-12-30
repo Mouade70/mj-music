@@ -2314,8 +2314,15 @@ html{background:var(--bg)}
    ============================================================ */
 .np{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
 .np-art{width:min(100%,332px,37dvh)}
-.np-dock{margin-top:14px;padding:10px 14px 8px;border-radius:26px;
-  background:rgba(255,255,255,.10);
+/* NP is always a dark surface (black + dimmed artwork, white text)
+   in BOTH app themes, so the dock must never take a light-theme
+   surface token: in light + low-data/lite it painted --elevated
+   (#FFFFFF) under white icons/labels = huge empty white rectangle
+   (2026-12-30 screenshot, Babydoll + Low Data 96kbps). Dock tint
+   and foreground are fixed dark-on-white-text here and in the
+   lite layer below, independent of [data-theme]. */
+.np-dock{margin-top:14px;padding:8px 10px;border-radius:26px;color:#fff;
+  background:rgba(28,28,28,.42);
   -webkit-backdrop-filter:blur(24px) saturate(180%);
   backdrop-filter:blur(24px) saturate(180%);
   border:.5px solid rgba(255,255,255,.20);
@@ -2330,7 +2337,10 @@ html{background:var(--bg)}
 .np-volume-pct{min-width:38px;text-align:end;font-size:12px;font-weight:600;
   color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}
 .np-dock .np-bottom{display:grid;grid-template-columns:repeat(5,1fr);
-  gap:2px;padding:8px 0 0;margin-top:6px;
+  gap:2px;padding:0;margin-top:0;border-top:none}
+/* Divider/extra height only when a volume row actually sits above
+   the actions; without it that reserved strip read as empty dock. */
+.np-dock:has(.np-volume) .np-bottom{padding-top:8px;margin-top:6px;
   border-top:.5px solid rgba(255,255,255,.14)}
 .np-dock .np-bottom-btn{width:auto;height:56px;border-radius:16px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -2346,7 +2356,7 @@ html{background:var(--bg)}
   height:14px;padding:0 3px;border-radius:999px;background:var(--accent);
   color:#fff;font-size:9px;font-weight:800;display:grid;place-items:center}
 @media (prefers-reduced-transparency:reduce){
-  .np-dock{background:rgba(28,28,28,.94);backdrop-filter:none;
+  .np-dock{background:rgba(28,28,28,.97);color:#fff;backdrop-filter:none;
     -webkit-backdrop-filter:none}
 }
 
@@ -3276,15 +3286,31 @@ html.mj-lite *,html.mj-lite *::before,html.mj-lite *::after{
   animation-duration:.01ms!important;animation-iteration-count:1!important;
   transition-duration:.01ms!important;scroll-behavior:auto!important;
 }
-/* Flat opaque chrome instead of glass (readable without blur) */
+/* Flat opaque chrome instead of glass (readable without blur).
+   .np-dock is deliberately NOT in this list: Now Playing is dark
+   in both themes, so the light theme's --elevated (#FFFFFF) here
+   made its white icons/labels invisible (white-on-white dock). */
 html.mj-lite .glass,html.mj-lite .tabbar,html.mj-lite .mini,
 html.mj-lite .sheet,html.mj-lite .menu,html.mj-lite .pwa-banner,
-html.mj-lite .toast,html.mj-lite .np-dock,html.mj-lite .search-morph{
+html.mj-lite .toast,html.mj-lite .search-morph{
   background:var(--elevated);
   box-shadow:0 4px 18px rgba(0,0,0,.16);
   border:.5px solid var(--glass-border);
 }
-html.mj-lite[data-theme="dark"] .np-dock{background:var(--surface)}
+/* NP dock in lite/low-data: flat opaque DARK in light and dark
+   theme alike, white foreground, no blur to pay for. */
+html.mj-lite .np-dock{
+  background:rgba(28,28,28,.97);color:#fff;
+  border:.5px solid rgba(255,255,255,.18);
+  box-shadow:0 4px 18px rgba(0,0,0,.35);
+}
+html.mj-lite .np-dock .np-bottom-btn{color:rgba(255,255,255,.85)}
+html.mj-lite .np-dock .np-bottom-btn:hover{color:#fff;
+  background:rgba(255,255,255,.10)}
+html.mj-lite .np-dock .np-bottom-btn.accent{color:#fff;
+  background:rgba(250,45,72,.34)}
+html.mj-lite .np-dock :is(.np-mute,.np-volume){color:rgba(255,255,255,.85)}
+html.mj-lite .np-dock .np-volume-pct{color:rgba(255,255,255,.68)}
 /* Now Playing backdrop: dim, never blurred or drifting */
 html.mj-lite .np-bg{filter:brightness(.45) saturate(90%);animation:none}
 html.mj-lite .lyric-line{filter:none;transform:none}

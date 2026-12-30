@@ -91,7 +91,7 @@ export function judgeArtistEvidence(ev: ArtistEvidence): boolean {
 export const artistKey = (name: string) => primaryArtist(name || '');
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function fetchJson(url: string, ms = 7000): Promise<any> {
+async function fetchJson(url: string, ms = 5000): Promise<any> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -103,7 +103,7 @@ async function fetchJson(url: string, ms = 7000): Promise<any> {
   }
 }
 
-function deezerJsonp(url: string, ms = 7000): Promise<any> {
+function deezerJsonp(url: string, ms = 5000): Promise<any> {
   return new Promise((resolve, reject) => {
     const cb = `__mjDeezerArtist${Date.now()}${Math.floor(Math.random() * 1e6)}`;
     const script = document.createElement('script');
@@ -139,7 +139,7 @@ async function lookupMusicBrainz(name: string, key: string): Promise<string | un
   const url = 'https://musicbrainz.org/ws/2/artist/?' + new URLSearchParams({
     query: `artist:"${name.replace(/"/g, '')}"`, fmt: 'json', limit: '5',
   });
-  const json = await fetchJson(url, 6000);
+  const json = await fetchJson(url, 4500);
   const hit = (json.artists || []).find(
     (a: any) => a.name && exact(a.name, key) && (a.score ?? 100) >= 90,
   );
@@ -147,17 +147,35 @@ async function lookupMusicBrainz(name: string, key: string): Promise<string | un
 }
 
 
+export interface OfficialTopTrack { title: string; album?: string; cover?: string; date?: string }
+/** Rows behind the discography title list, kept so fetchOfficialArtist
+ *  does not refetch Deezer /top + iTunes songs it just downloaded. */
+const topRowsCache = new Map<string, OfficialTopTrack[]>();
 async function fetchDiscography(ev: ArtistEvidence): Promise<string[]> {
   const titles = new Set<string>();
   const jobs: Promise<void>[] = [];
   if (ev.deezerId) jobs.push((async () => {
     const url = `https://api.deezer.com/artist/${ev.deezerId}/top?limit=50`;
     const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
-    for (const t of json.data || []) if (t.title) titles.add(coreTitle(t.title));
+    const rows: OfficialTopTrack[] = [];
+    for (const t of json.data || []) if (t.title) {
+      titles.add(coreTitle(t.title));
+      rows.push({ title: t.title, album: t.album?.title, cover: t.album?.cover_xl || t.album?.cover_big || '' });
+    }
+    if (rows.length) topRowsCache.set(`d:${ev.deezerId}`, rows);
   })().catch(() => {}));
   if (ev.itunesId) jobs.push((async () => {
     const json = await fetchJson(`https://itunes.apple.com/lookup?id=${ev.itunesId}&entity=song&limit=100`);
-    for (const r of json.results || []) if (r.trackName) titles.add(coreTitle(r.trackName));
+    const rows: OfficialTopTrack[] = [];
+    for (const r of json.results || []) if (r.trackName) {
+      titles.add(coreTitle(r.trackName));
+      rows.push({
+        title: r.trackName, album: r.collectionName,
+        cover: (r.artworkUrl100 || '').replace(/\/\d+x\d+bb\./, '/1000x1000bb.'),
+        date: (r.releaseDate || '').slice(0, 10),
+      });
+    }
+    if (rows.length) topRowsCache.set(`i:${ev.itunesId}`, rows);
   })().catch(() => {}));
   await Promise.all(jobs);
   return [...titles].filter(Boolean).slice(0, REGISTRY_MAX_DISCOGRAPHY);
@@ -356,10 +374,28 @@ export const isRegistryVerified = (t: {
 
 export { norm };
 
-export interface OfficialAlbum { title: string; date: string; cover: string; type: string; source: string; trackCount?: number; collectionId?: number }
-/** One recording from the official most-listened list (Deezer /top rank
- *  order, iTunes song-lookup popularity order as fallback). */
-export interface OfficialTopTrack { title: string; album?: string; cover?: string; date?: string }
+export interface OfficialAlbum { title: string; date: string; cover: string; type: string; source: string; trackCount?: number; collectionId?: number; deezerId?: number }
+/** Merge Deezer+iTunes rows for the same release instead of dropping
+ *  one: Adele "21" kept only the Deezer row, losing the iTunes
+ *  collectionId, so its official tracklist could never load and the
+ *  album page showed no songs at all. Pure + tested. */
+export function mergeOfficialAlbums(albums: OfficialAlbum[]): OfficialAlbum[] {
+  const rank = (t: string) => (t === 'album' ? 0 : t === 'ep' ? 1 : 2);
+  const byTitle = new Map<string, OfficialAlbum>();
+  for (const a of [...albums].sort((x, y) => y.date.localeCompare(x.date))) {
+    const k = coreTitle(a.title);
+    if (!k) continue;
+    const cur = byTitle.get(k);
+    if (!cur) { byTitle.set(k, { ...a }); continue; }
+    cur.collectionId = cur.collectionId || a.collectionId;
+    cur.deezerId = cur.deezerId || a.deezerId;
+    cur.trackCount = cur.trackCount || a.trackCount;
+    cur.cover = cur.cover || a.cover;
+    cur.date = cur.date || a.date;
+    if (rank(a.type) < rank(cur.type)) cur.type = a.type;
+  }
+  return [...byTitle.values()].sort((x, y) => y.date.localeCompare(x.date));
+}
 /** Order playable tracks by the official most-listened list; tracks not
  *  on it keep their relative order after the ranked ones. Pure + tested. */
 export function orderByOfficialTop<T extends { title: string }>(tracks: T[], top: OfficialTopTrack[]): T[] {
@@ -369,9 +405,26 @@ export function orderByOfficialTop<T extends { title: string }>(tracks: T[], top
 }
 /** Official artist profile: image, real fan count, discography newest-first.
  *  Deezer (picture_xl, nb_fan, albums+release_date) + iTunes lookup albums. */
-export async function fetchOfficialArtist(name: string): Promise<{
+export interface OfficialArtist {
   record: ArtistRecord; image: string; fans?: number; albums: OfficialAlbum[]; topTracks: OfficialTopTrack[];
-}> {
+}
+/** Artist page + its album pages ask for the same official profile;
+ *  without this cache every album open refetched the whole
+ *  discography (~2.2s live for Adele/Jul). Empty results are not
+ *  cached, so a transient outage stays retryable. */
+const officialArtistCache = new Map<string, { at: number; job: Promise<OfficialArtist> }>();
+export function fetchOfficialArtist(name: string): Promise<OfficialArtist> {
+  const key = norm(name);
+  const hit = officialArtistCache.get(key);
+  if (hit && Date.now() - hit.at < 15 * 60_000) return hit.job;
+  const job = fetchOfficialArtistUncached(name).then((r) => {
+    if (!r.albums.length && !r.topTracks.length) officialArtistCache.delete(key);
+    return r;
+  }, (e) => { officialArtistCache.delete(key); throw e; });
+  officialArtistCache.set(key, { at: Date.now(), job });
+  return job;
+}
+async function fetchOfficialArtistUncached(name: string): Promise<OfficialArtist> {
   const record = await lookupArtist(name);
   const albums: OfficialAlbum[] = [];
   const deezerTop: OfficialTopTrack[] = [];
@@ -383,9 +436,12 @@ export async function fetchOfficialArtist(name: string): Promise<{
     for (const a of json.data || []) if (a.title) albums.push({
       title: a.title, date: a.release_date || '', cover: a.cover_xl || a.cover_big || '',
       type: a.record_type || 'album', source: 'deezer', trackCount: a.nb_tracks || undefined,
+      deezerId: a.id ? Number(a.id) : undefined,
     });
   })().catch(() => {}));
-  if (record.deezerId) jobs.push((async () => {
+  const cachedDeezerTop = record.deezerId ? topRowsCache.get(`d:${record.deezerId}`) : undefined;
+  if (cachedDeezerTop?.length) deezerTop.push(...cachedDeezerTop);
+  else if (record.deezerId) jobs.push((async () => {
     // Deezer /top is the real most-listened order (rank), not release order.
     const url = `https://api.deezer.com/artist/${record.deezerId}/top?limit=50`;
     const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
@@ -402,7 +458,9 @@ export async function fetchOfficialArtist(name: string): Promise<{
       trackCount: r.trackCount || undefined, collectionId: r.collectionId || undefined,
     });
   })().catch(() => {}));
-  if (record.itunesId) jobs.push((async () => {
+  const cachedItunesTop = record.itunesId ? topRowsCache.get(`i:${record.itunesId}`) : undefined;
+  if (cachedItunesTop?.length) itunesTop.push(...cachedItunesTop);
+  else if (record.itunesId) jobs.push((async () => {
     // iTunes song lookup returns the artist's songs in popularity order
     // (Adele: Skyfall, Easy On Me, Rolling in the Deep, Hello, …) — the
     // most-listened fallback when Deezer is unreachable.
@@ -414,10 +472,7 @@ export async function fetchOfficialArtist(name: string): Promise<{
     });
   })().catch(() => {}));
   await Promise.all(jobs);
-  const seen = new Set<string>();
-  const deduped = albums
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .filter((a) => { const k = coreTitle(a.title); if (seen.has(k)) return false; seen.add(k); return true; });
+  const deduped = mergeOfficialAlbums(albums);
   const topSeen = new Set<string>();
   const topTracks = (deezerTop.length >= 5 ? deezerTop : itunesTop)
     .filter((t) => { const k = coreTitle(t.title); if (!k || topSeen.has(k)) return false; topSeen.add(k); return true; });
@@ -427,21 +482,73 @@ export async function fetchOfficialArtist(name: string): Promise<{
 export const latestOfficialAlbum = (albums: OfficialAlbum[]) =>
   albums.find((a) => a.type === 'album') || albums[0];
 
-/** Official tracklist of one album (iTunes collection lookup), in album
- *  order. Display only — playable streams are resolved separately and
- *  never faked for tracks the catalogue does not carry. */
-export async function fetchOfficialAlbumTracklist(collectionId: number): Promise<{ title: string; duration: number }[]> {
-  const json = await fetchJson(`https://itunes.apple.com/lookup?id=${collectionId}&entity=song&limit=200`);
-  return (json.results || [])
-    .filter((r: any) => r.trackName)
-    .sort((a: any, b: any) => (a.discNumber || 1) - (b.discNumber || 1) || (a.trackNumber || 0) - (b.trackNumber || 0))
-    .map((r: any) => ({ title: r.trackName as string, duration: Math.round((r.trackTimeMillis || 0) / 1000) }));
+/** Official tracklist of one album, in album order. Display only —
+ *  playable streams are resolved separately and never faked for
+ *  tracks the catalogue does not carry. Tries, in order: iTunes
+ *  collection lookup, Deezer album tracks, then an exact
+ *  title+artist catalogue search on both (an album row that lost
+ *  its ids in a merge must still open with its real tracklist). */
+export async function fetchOfficialAlbumTracklist(
+  album: OfficialAlbum | number, artistName = '',
+): Promise<{ title: string; duration: number }[]> {
+  const off: OfficialAlbum = typeof album === 'number'
+    ? { title: '', date: '', cover: '', type: 'album', source: 'itunes', collectionId: album }
+    : album;
+  const byItunes = async (collectionId: number) => {
+    const json = await fetchJson(`https://itunes.apple.com/lookup?id=${collectionId}&entity=song&limit=200`);
+    return (json.results || [])
+      .filter((r: any) => r.trackName && (!artistName || primaryArtist(r.artistName || '') === primaryArtist(artistName)))
+      .sort((a: any, b: any) => (a.discNumber || 1) - (b.discNumber || 1) || (a.trackNumber || 0) - (b.trackNumber || 0))
+      .map((r: any) => ({ title: r.trackName as string, duration: Math.round((r.trackTimeMillis || 0) / 1000) }));
+  };
+  const byDeezer = async (deezerId: number) => {
+    const url = `https://api.deezer.com/album/${deezerId}/tracks?limit=100`;
+    const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
+    if (json?.error) throw new Error('deezer error');
+    return (json.data || [])
+      .filter((r: any) => r.title && (!artistName || primaryArtist(r.artist?.name || artistName) === primaryArtist(artistName)))
+      .map((r: any) => ({ title: r.title as string, duration: Number(r.duration) || 0 }));
+  };
+  const attempts: (() => Promise<{ title: string; duration: number }[]>)[] = [];
+  if (off.collectionId) attempts.push(() => byItunes(off.collectionId!));
+  if (off.deezerId) attempts.push(() => byDeezer(off.deezerId!));
+  if (off.title && artistName) {
+    attempts.push(async () => {
+      const url = 'https://itunes.apple.com/search?' + new URLSearchParams({
+        term: `${off.title} ${artistName}`, media: 'music', entity: 'album', limit: '10',
+      });
+      const json = await fetchJson(url);
+      const hit = (json.results || []).find((r: any) =>
+        coreTitle(r.collectionName || '') === coreTitle(off.title)
+        && primaryArtist(r.artistName || '') === primaryArtist(artistName));
+      if (!hit?.collectionId) throw new Error('no itunes album');
+      return byItunes(Number(hit.collectionId));
+    });
+    attempts.push(async () => {
+      const url = `https://api.deezer.com/search/album?q=${encodeURIComponent(`${artistName} ${off.title}`)}&limit=10`;
+      const json = typeof document !== 'undefined' ? await deezerJsonp(url) : await fetchJson(url);
+      const hit = (json.data || []).find((r: any) =>
+        coreTitle(r.title || '') === coreTitle(off.title)
+        && primaryArtist(r.artist?.name || '') === primaryArtist(artistName));
+      if (!hit?.id) throw new Error('no deezer album');
+      return byDeezer(Number(hit.id));
+    });
+  }
+  for (const attempt of attempts) {
+    try {
+      const rows = await attempt();
+      if (rows.length) return rows;
+    } catch { /* next catalogue */ }
+  }
+  return [];
 }
 
 /** Clear registry cache; in-flight lookups cannot resurrect it. */
 export function clearRegistryCache(): void {
   registryGeneration++;
   mem.clear();
+  topRowsCache.clear();
+  officialArtistCache.clear();
   lookupInflight.clear();
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }

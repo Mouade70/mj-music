@@ -50,7 +50,7 @@ async function apiFetch<T>(path: string): Promise<T> {
   const usable = ordered.filter((b) => (instanceDownUntil.get(b) || 0) <= Date.now());
   for (const base of usable.length ? usable : ordered) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const timer = setTimeout(() => ctrl.abort(), 6000);
     try {
       const res = await fetch(base + path, { signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -253,13 +253,25 @@ async function resolveOfficialAlbums(
   list: OfficialAlbum[], artistName: string, pool: Album[], searchBudget: number,
 ): Promise<Album[]> {
   let budget = searchBudget;
-  return mapBounded(list, 4, (off) => {
+  const job = mapBounded(list, 4, (off) => {
     const inPool = pool.some((a) => coreTitle(a.name) === coreTitle(off.title));
     const allow = inPool || budget-- > 0;
     return resolveOfficialAlbum(off, artistName, pool, allow);
   });
+  // Deadline: unresolved entries keep their official: id and still
+  // open with the official tracklist — never block the artist page.
+  const fallback = await Promise.all(list.map((off) => resolveOfficialAlbum(off, artistName, pool, false)));
+  return withStageDeadline(job, 3500, fallback);
 }
 
+/** Race a stage against a deadline; a slow enrichment stage must
+ *  never hold an artist/album page hostage (Jul took 11-39s). */
+export function withStageDeadline<T>(job: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    job.catch(() => fallback),
+    new Promise<T>((res) => setTimeout(() => res(fallback), ms)),
+  ]);
+}
 const BAD_TOP = /\b(unofficial|remix|live|karaoke|tribute|cover)\b/i;
 /** Find playable originals for an artist's official most-listened
  *  titles. Title-alone first: "Tchikita Jul" makes Saavn's prefix
@@ -283,13 +295,15 @@ export async function discoverArtistSongs(
     coreTitle(t.title) === coreTitle(title)
     && creditIncludes(t.artist, artistName)
     && !BAD.test(t.title) && !BAD_TOP.test(t.title));
-  const work = mapBounded(titles, 4, async (title) => {
+  const work = mapBounded(titles, 6, async (title) => {
     let hits = accept(await searchSongsRaw(title, 10).catch(() => [] as Track[]), title);
-    if (!hits.length)
+    // Short names poison the fallback query ("Tchikita Jul" -> Julie/
+    // July prefix junk): it only costs a round-trip, never finds him.
+    if (!hits.length && norm(artistName).length > 3)
       hits = accept(await searchSongsRaw(`${title} ${artistName}`, 10).catch(() => [] as Track[]), title);
     found.push(...hits);
   });
-  await Promise.race([work, new Promise((r) => setTimeout(r, 9000))]);
+  await Promise.race([work, new Promise((r) => setTimeout(r, 6000))]);
   return dedupe(found);
 }
 
@@ -342,28 +356,11 @@ export async function getArtist(id: string): Promise<ArtistPage> {
   // songs (Hello, Someone Like You, …) and albums 19/21/25 never appeared.
   // The artist-name song search runs alongside, not after, discography.
   const [official, searched] = await Promise.all([
-    fetchOfficialArtist(base.name).catch(() => null),
-    searchSongs(base.name, 40).catch(() => [] as Track[]),
+    withStageDeadline(fetchOfficialArtist(base.name), 9000, null),
+    withStageDeadline(searchSongs(base.name, 40), 5000, [] as Track[]),
   ]);
   const pool = [...saavnAlbums, ...saavnSingles];
   const latestOff = official ? latestOfficialAlbum(official.albums) : undefined;
-  const latest = latestOff ? await resolveOfficialAlbum(latestOff, base.name, pool) : undefined;
-
-  // Discography: every official album, newest first, official artwork;
-  // singles/EPs in their own section. Saavn-only entries are kept only
-  // when no official discography exists (its singles list is junk-prone).
-  let topAlbums: Album[]; let singles: Album[];
-  if (official?.albums.length) {
-    const offAlbums = official.albums.filter((a) => a.type === 'album');
-    const offSingles = official.albums.filter((a) => a.type !== 'album');
-    [topAlbums, singles] = await Promise.all([
-      resolveOfficialAlbums(offAlbums, base.name, pool, 6),
-      resolveOfficialAlbums(offSingles.slice(0, 12), base.name, pool, 4),
-    ]);
-  } else {
-    topAlbums = [...saavnAlbums].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-    singles = [...saavnSingles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-  }
 
   // Top Songs = most-listened first. Pool = Saavn topSongs + an artist
   // search (topSongs alone is ~10 rows, mostly the newest album), kept to
@@ -391,18 +388,42 @@ export async function getArtist(id: string): Promise<ArtistPage> {
     || (!!t.album && coreTitle(t.album) !== norm(base.name)
       && knownAlbums.has(coreTitle(t.album)));
   let discographyPool = knownTitles.size ? rawTop.filter(inDiscography) : rawTop;
-  if (official?.topTracks.length && discographyPool.length < 8) {
-    const discovered = await discoverArtistSongs(base.name, official.topTracks);
-    if (discovered.length) {
-      rawTop = dedupe([...rawTop, ...discovered]);
-      discographyPool = dedupe([...discographyPool, ...discovered.filter(inDiscography)]);
+  // Discography resolution, latest-album resolution and playable-song
+  // discovery are independent: run them together instead of stacking
+  // three sequential search batches (Jul: 66 fetches, 11s+ live).
+  const discographyJob = (async (): Promise<[Album[], Album[], Album | undefined]> => {
+    const latest = latestOff
+      ? await withStageDeadline(resolveOfficialAlbum(latestOff, base.name, pool),
+          3000, await resolveOfficialAlbum(latestOff, base.name, pool, false))
+      : undefined;
+    if (official?.albums.length) {
+      const offAlbums = official.albums.filter((a) => a.type === 'album');
+      const offSingles = official.albums.filter((a) => a.type !== 'album');
+      const [albums, singles] = await Promise.all([
+        resolveOfficialAlbums(offAlbums, base.name, pool, 2),
+        resolveOfficialAlbums(offSingles.slice(0, 12), base.name, pool, 0),
+      ]);
+      return [albums, singles, latest];
     }
+    return [
+      [...saavnAlbums].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)),
+      [...saavnSingles].sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)),
+      latest,
+    ];
+  })();
+  const discoverJob = official?.topTracks.length && discographyPool.length < 8
+    ? discoverArtistSongs(base.name, official.topTracks)
+    : Promise.resolve([] as Track[]);
+  const [[topAlbums, singles, latest], discovered] = await Promise.all([discographyJob, discoverJob]);
+  if (discovered.length) {
+    rawTop = dedupe([...rawTop, ...discovered]);
+    discographyPool = dedupe([...discographyPool, ...discovered.filter(inDiscography)]);
   }
-  if (discographyPool.length < 5 && pool.length) {
+  if (!discographyPool.length && pool.length) {
     // The artist's own Saavn singles/albums sometimes carry the only
     // playable copies. Their songs still pass the credit + discography
     // gates, so other artists' singles on a conflated row stay out.
-    const albumSongs = (await mapBounded(pool.slice(0, 10), 4, async (a) => {
+    const albumSongs = (await mapBounded(pool.slice(0, 6), 4, async (a) => {
       if (!/^\d+$/.test(a.id)) return [] as Track[];
       const ad = await api<any>(`/api/albums?id=${encodeURIComponent(a.id)}`).catch(() => null);
       return ((ad?.songs || []).map(mapSong).filter(Boolean) as Track[])
@@ -416,7 +437,14 @@ export async function getArtist(id: string): Promise<ArtistPage> {
           ? albumSongs.filter((t) => knownTitles.has(coreTitle(t.title)))
           : albumSongs)]);
   }
-  const filtered = await filterToRegistry(discographyPool, { query: base.name, explicitArtistQuery: true });
+  // When the official discography gate already proved every row, a
+  // registry re-check of each collab's primary artist only costs
+  // seconds and then gets rescued below. Otherwise bound it.
+  const filtered = official?.record.verified && knownTitles.size
+    ? discographyPool
+    : await withStageDeadline(
+        filterToRegistry(discographyPool, { query: base.name, explicitArtistQuery: true }),
+        3000, discographyPool);
   // Registry judges the PRIMARY artist; a collab whose primary is
   // someone else (Bande organisée — Kofs first, JUL credited) can be
   // dropped even though it is provably this artist's official song.
@@ -435,10 +463,12 @@ export async function getArtist(id: string): Promise<ArtistPage> {
     enrichMissingTracks(ranked),
     enrichMissingAlbums(topAlbums),
     enrichMissingAlbums(singles),
-    enrichArtistArtwork((d.similarArtists || []).map(mapArtist)),
+    enrichArtistArtwork((d.similarArtists || []).slice(0, 8).map(mapArtist)),
     latest && !latest.cover
       ? enrichAlbumArtwork([latest]).then((x) => x[0]) : Promise.resolve(latest),
   ]);
+  if (!artTop.length && !artAlbums.length && !artSingles.length)
+    throw new Error('artist-empty'); // error+retry, never a cached blank page
   return {
     artist: {
       ...base,
@@ -459,14 +489,14 @@ export async function getArtist(id: string): Promise<ArtistPage> {
  *  catalogue carries as a credited original. Opens with real content
  *  instead of the blank page `ref:` ids used to produce. */
 async function getOfficialArtistPage(name: string): Promise<ArtistPage> {
-  const official = await fetchOfficialArtist(name).catch(() => null);
+  const official = await withStageDeadline(fetchOfficialArtist(name), 9000, null);
   const offAlbums = (official?.albums || []).filter((a) => a.type === 'album');
   const offSingles = (official?.albums || []).filter((a) => a.type !== 'album').slice(0, 12);
   const latestOff = official ? latestOfficialAlbum(official.albums) : undefined;
   const [topAlbums, singles, latest, discovered] = await Promise.all([
-    resolveOfficialAlbums(offAlbums, name, [], 8),
-    resolveOfficialAlbums(offSingles, name, [], 4),
-    latestOff ? resolveOfficialAlbum(latestOff, name, []) : Promise.resolve(undefined),
+    resolveOfficialAlbums(offAlbums, name, [], 2),
+    resolveOfficialAlbums(offSingles, name, [], 0),
+    latestOff ? withStageDeadline(resolveOfficialAlbum(latestOff, name, []), 3000, undefined) : Promise.resolve(undefined),
     official?.topTracks.length
       ? discoverArtistSongs(name, official.topTracks)
       : Promise.resolve([] as Track[]),
@@ -482,6 +512,8 @@ async function getOfficialArtistPage(name: string): Promise<ArtistPage> {
     latest && !latest.cover
       ? enrichAlbumArtwork([latest]).then((x) => x[0]) : Promise.resolve(latest),
   ]);
+  if (!artTop.length && !artAlbums.length && !artSingles.length)
+    throw new Error('artist-empty');
   return {
     artist: {
       id: `ref:${encodeURIComponent(name)}`, name,
@@ -500,51 +532,89 @@ export async function getAlbum(id: string): Promise<AlbumPage> {
   if (id.startsWith('official:')) return getOfficialAlbum(id);
   const d = await api<any>(`/api/albums?id=${encodeURIComponent(id)}`);
   const rawAlbum = { ...mapAlbum(d), description: d.description ? decode(d.description) : undefined };
+  const rawSongs = (d.songs || []).map(mapSong).filter(Boolean) as Track[];
+  if (!rawSongs.length && rawAlbum.artist && rawAlbum.name) {
+    // Catalogue album with no playable rows (streams missing): fall
+    // back to the official tracklist + playable matching instead of
+    // an empty album page.
+    const official = await getOfficialAlbum(
+      `official:${encodeURIComponent(rawAlbum.artist)}:${encodeURIComponent(rawAlbum.name)}`);
+    return { ...official, album: { ...official.album, id, cover: official.album.cover || rawAlbum.cover } };
+  }
   const [album, songs] = await Promise.all([
     enrichAlbumArtwork([rawAlbum]).then((x) => x[0]),
-    enrichArtwork((d.songs || []).map(mapSong).filter(Boolean) as Track[]),
+    enrichArtwork(rawSongs),
   ]);
+  if (!songs.length) throw new Error('album-empty'); // error+retry, never cached blank
   // Every song on the album shares the official album cover.
   return { album, songs: album.cover ? songs.map((t) => ({ ...t, cover: album.cover })) : songs };
 }
 /** Album page for an official discography entry the playable catalogue
- *  does not carry as an album (e.g. Adele "25"): official artwork +
- *  official tracklist, with every track that resolves to an exact-artist
- *  original stream playable. Unresolvable tracks are omitted, never
- *  replaced by covers. */
+ *  does not carry as an album (e.g. Adele "21"): official artwork +
+ *  official tracklist (Deezer/iTunes), with every track that resolves
+ *  to an exact-credit original stream playable, in album order.
+ *  Unresolvable tracks stay visible as unavailable rows, never
+ *  replaced by covers/karaoke. */
 async function getOfficialAlbum(id: string): Promise<AlbumPage> {
   const [, artistEnc = '', titleEnc = ''] = id.split(':');
   const artistName = decodeURIComponent(artistEnc);
   const title = decodeURIComponent(titleEnc);
-  const official = await fetchOfficialArtist(artistName).catch(() => null);
+  const official = await withStageDeadline(fetchOfficialArtist(artistName), 9000, null);
   const off = official?.albums.find((a) => coreTitle(a.title) === coreTitle(title));
   const album: Album = {
     id, name: off?.title || title, artist: artistName, cover: off?.cover || '',
     year: off?.date ? off.date.slice(0, 4) : undefined, songCount: off?.trackCount,
   };
-  // Official tracklist titles for this album from the most-listened list
-  // plus a catalogue search of the artist, exact-artist originals only.
-  const wanted = new Set((official?.topTracks || [])
-    .filter((t) => t.album && coreTitle(t.album) === coreTitle(title))
-    .map((t) => coreTitle(t.title)));
-  const searched = await searchSongs(`${title} ${artistName}`, 40).catch(() => [] as Track[]);
-  const byArtist = await searchSongs(artistName, 40).catch(() => [] as Track[]);
-  const songs = dedupe([...searched, ...byArtist].filter((t) =>
-    primaryArtist(t.artist) === primaryArtist(artistName)
-    && !BAD.test(t.title) && !/\b(unofficial|remix|live|karaoke|tribute|cover)\b/i.test(t.title)
-    && ((t.album && coreTitle(t.album) === coreTitle(title)) || wanted.has(coreTitle(t.title)))));
-  const ordered = orderByOfficialTop(songs, official?.topTracks || []);
+  const clean = (t: Track) => !BAD.test(t.title) && !BAD_TOP.test(t.title);
+  // Official tracklist and the first playable sweep run together.
+  const [tracklist, searched, byArtist] = await Promise.all([
+    withStageDeadline(
+      fetchOfficialAlbumTracklist(off || { title, date: '', cover: '', type: 'album', source: 'search' }, artistName),
+      8000, [] as { title: string; duration: number }[]),
+    withStageDeadline(searchSongs(`${title} ${artistName}`, 40), 5000, [] as Track[]),
+    withStageDeadline(searchSongs(artistName, 40), 5000, [] as Track[]),
+  ]);
+  const wanted = new Map(tracklist.map((t) => [coreTitle(t.title), t]));
+  const accept = (t: Track) => {
+    if (!creditIncludes(t.artist, artistName) || !clean(t)) return false;
+    const want = wanted.get(coreTitle(t.title));
+    if (want) return !want.duration || !t.duration || Math.abs(t.duration - want.duration) <= 12;
+    return !!t.album && coreTitle(t.album) === coreTitle(title);
+  };
+  let songs = dedupe([...searched, ...byArtist].filter(accept));
+  // Per-track matching for the rest of the official tracklist:
+  // "Rolling in the Deep Adele" finds the original compilation row
+  // that album/artist sweeps miss. Bounded + deadline-capped, and
+  // partial results still ship when the deadline hits.
+  const have = new Set(songs.map((t) => coreTitle(t.title)));
+  const missing = tracklist.filter((t) => !have.has(coreTitle(t.title))).slice(0, 24);
+  if (missing.length) {
+    const found: Track[] = [];
+    const work = mapBounded(missing, 4, async (want) => {
+      const hits = await searchSongsRaw(`${want.title} ${artistName}`, 10).catch(() => [] as Track[]);
+      const hit = hits.find((t) => coreTitle(t.title) === coreTitle(want.title) && accept(t));
+      if (hit) found.push(hit);
+    });
+    await Promise.race([work, new Promise((r) => setTimeout(r, 7000))]);
+    if (found.length) songs = dedupe([...songs, ...found]);
+  }
+  // Album order when the official tracklist is known.
+  if (tracklist.length) {
+    const order = new Map(tracklist.map((t, i) => [coreTitle(t.title), i]));
+    songs = [...songs].sort((a, b) =>
+      (order.get(coreTitle(a.title)) ?? 999) - (order.get(coreTitle(b.title)) ?? 999));
+  } else {
+    songs = orderByOfficialTop(songs, official?.topTracks || []);
+  }
   const [artAlbum, artSongs] = await Promise.all([
     enrichAlbumArtwork([album]).then((x) => x[0]),
-    enrichArtwork(ordered),
+    enrichMissingTracks(songs),
   ]);
-  const tracklist = !artSongs.length && off?.collectionId
-    ? await fetchOfficialAlbumTracklist(off.collectionId).catch(() => [])
-    : undefined;
+  if (!artSongs.length && !tracklist.length) throw new Error('album-empty');
   return {
-    album: artAlbum,
+    album: { ...artAlbum, songCount: tracklist.length || artAlbum.songCount },
     songs: artAlbum.cover ? artSongs.map((t) => ({ ...t, cover: artAlbum.cover })) : artSongs,
-    tracklist: tracklist?.length ? tracklist : undefined,
+    tracklist: tracklist.length ? tracklist : undefined,
   };
 }
 export async function suggestions(track: Track, limit = 20): Promise<Track[]> {

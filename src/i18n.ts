@@ -478,7 +478,7 @@ export function localizeError(raw: unknown, t: Strings): string {
   if (/jwt|session.*expired|refresh token/i.test(m)) return t.sessionExpired;
   if (/private/i.test(m)) return t.privatePlaylist;
   if (/playlist could not|import|could not be read|export it as/i.test(m)) return t.importFailed;
-  if (/failed to fetch|network|unreachable|load failed/i.test(m)) return t.networkError;
+  if (/failed to fetch|network|unreachable|load failed|timeout|timed out|abort/i.test(m)) return t.networkError;
   if (/error sending|confirmation email|smtp/i.test(m)) return t.networkError;
   return t.genericError;
 }

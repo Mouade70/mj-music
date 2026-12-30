@@ -883,7 +883,7 @@ function AlbumShelf({ albums, ctx, loading = true, err = false, onRetry }: {
         title={err ? ctx.t.genericError : ctx.t.noResults}
         actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf">{albums.map((a) => (
-    <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
+    <button key={a.id} className="card" onPointerEnter={() => a.id && swrWarm(`album:v2:${a.id}`, 600_000, () => getAlbum(a.id))} onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art" />
       <span className="card-title">{a.name}</span><span className="card-sub">{a.artist}</span>
     </button>))}</div>;
@@ -893,7 +893,7 @@ function AlbumShelf({ albums, ctx, loading = true, err = false, onRetry }: {
 function DiscographyGrid({ albums, ctx }: { albums: Album[]; ctx: Ctx }) {
   return <div className="discography-grid">{albums.map((a) => (
     <button key={a.id + a.name} className="discography-card"
-      onPointerEnter={() => a.id && swrWarm(`album:${a.id}`, 600_000, () => getAlbum(a.id))}
+      onPointerEnter={() => a.id && swrWarm(`album:v2:${a.id}`, 600_000, () => getAlbum(a.id))}
       onClick={() => ctx.go({ name: 'album', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="discography-art" />
       <span className="card-title">{a.name}</span>
@@ -909,7 +909,7 @@ function ArtistShelf({ artists, ctx, loading = true, err = false, onRetry }: {
         title={err ? ctx.t.genericError : ctx.t.noResults}
         actionLabel={err && onRetry ? ctx.t.retry : undefined} onAction={onRetry} />;
   return <div className="shelf artist-shelf">{artists.map((a) => (
-    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:v2:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
+    <button key={a.id} className="card artist-card" onPointerEnter={() => a.id && swrWarm(`artist:v3:${a.id}`, 600_000, () => getArtist(a.id))} onClick={() => ctx.go({ name: 'artist', id: a.id })}>
       <Cover src={a.cover} alt={a.name} className="card-art round" />
       <span className="card-title center">{a.name}</span>
     </button>))}</div>;
@@ -1628,7 +1628,7 @@ function ArtistView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const [retryKey, setRetryKey] = useState(0);
   const data = useLive(() => getArtist(ctx.id), [ctx.id, retryKey],
-    { key: `artist:v2:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
+    { key: `artist:v3:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
   const [showAllTop, setShowAllTop] = useState(false);
   const [starred, setStarred] = useState(() => {
@@ -1673,11 +1673,14 @@ function ArtistView(ctx: Ctx & { id: string }) {
         <button className="artist-side" aria-label={t.artistInfo}
           onClick={() => document.getElementById('artist-latest')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
           <Icon name="info" size={21} /></button>
-        <button className="artist-play" aria-label={t.play} onClick={() => play(topSongs)}><Icon name="play" size={26} /></button>
+        <button className="artist-play" aria-label={t.play} disabled={!topSongs.length} onClick={() => play(topSongs)}><Icon name="play" size={26} /></button>
         <button className={`artist-side ${starred ? 'starred' : ''}`} aria-label={t.favorite} aria-pressed={starred}
           onClick={toggleStar}><Icon name="star" size={21} /></button>
       </div>
     </div>
+    {!topSongs.length && !topAlbums.length && !singles.length &&
+      <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint}
+        actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
     {latest && <button id="artist-latest" className="artist-latest" onClick={() => latest.id && ctx.go({ name: 'album', id: latest.id })}>
       <Cover src={latest.cover} alt="" className="artist-latest-art" />
       <span className="artist-latest-meta">
@@ -1693,17 +1696,16 @@ function ArtistView(ctx: Ctx & { id: string }) {
     {topAlbums.length > 0 && <Section title={t.discography} t={t}><DiscographyGrid albums={topAlbums} ctx={ctx} /></Section>}
     {singles.length > 0 && <Section title={t.singles} t={t}><DiscographyGrid albums={singles} ctx={ctx} /></Section>}
     {similar.length > 0 && <Section title={t.similar} t={t}><ArtistShelf artists={similar} ctx={ctx} /></Section>}
-    {!topSongs.length && !topAlbums.length && !singles.length &&
-      <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint}
-        actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
   </div>;
 }
 function AlbumView(ctx: Ctx & { id: string }) {
   const { t } = ctx;
   const [retryKey, setRetryKey] = useState(0);
   const data = useLive(() => getAlbum(ctx.id), [ctx.id, retryKey],
-    { key: `album:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
+    { key: `album:v2:${ctx.id}`, freshMs: retryKey ? 0 : 600_000 });
   const play = usePlayer((s) => s.playTracks);
+  const currentId = usePlayer((s) => s.queue[s.index]?.id);
+  const playing = usePlayer((s) => s.playing);
   if (!data.data) return <div className="page">
     {data.err
       ? <StateView kind="error" title={t.genericError}
@@ -1711,29 +1713,39 @@ function AlbumView(ctx: Ctx & { id: string }) {
       : <StateView kind="loading" title={t.loading} />}
   </div>;
   const { album, songs, tracklist } = data.data;
+  const total = tracklist?.length || songs.length;
+  const titleKey = (x: string) => x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const playableByTitle = new Map(songs.map((tr) => [titleKey(tr.title), tr]));
   return <div className="page">
     <div className="detail-head">
       <Cover src={album.cover} alt={album.name} className="detail-art" />
       <div><h1 className="detail-title">{album.name}</h1>
         <p className="detail-sub accent">{album.artist}</p>
-        <p className="detail-sub">{[album.year, `${songs.length} ${t.tracks}`].filter(Boolean).join(' · ')}</p>
+        <p className="detail-sub">{[album.year, `${total} ${t.tracks}`].filter(Boolean).join(' · ')}</p>
         <div className="play-row">
-          <button className="btn btn-primary" onClick={() => play(songs)}><Icon name="play" size={16} />{t.play}</button>
-          <button className="btn" onClick={() => play(songs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
+          <button className="btn btn-primary" disabled={!songs.length} onClick={() => play(songs)}><Icon name="play" size={16} />{t.play}</button>
+          <button className="btn" disabled={!songs.length} onClick={() => play(songs, 0, true)}><Icon name="shuffle" size={16} />{t.shufflePlay}</button>
         </div></div>
     </div>
-    {songs.length > 0
-      ? <Rows tracks={songs} ctx={ctx} numbered />
-      : tracklist?.length
-        ? <div className="rows">{tracklist.map((tr, i) => (
-          <div key={tr.title + i} className="row row-unavailable">
-            <span className="row-num">{i + 1}</span>
-            <Cover src={album.cover} alt="" className="row-art" />
-            <span className="row-main"><span className="row-title">{tr.title}</span>
-              <span className="row-sub">{album.artist} · {t.error}</span></span>
-            <span className="row-end">{fmtTime(tr.duration)}</span>
-          </div>))}</div>
-        : <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint} />}
+    {tracklist?.length
+      ? <div className="rows">{tracklist.map((tr, i) => {
+          const hit = playableByTitle.get(titleKey(tr.title));
+          return hit
+            ? <Row key={hit.id + i} tr={hit} i={i} tracks={songs} t={t}
+                openMenu={ctx.openMenu} numbered isCurrent={currentId === hit.id} playing={currentId === hit.id && playing} />
+            : <div key={tr.title + i} className="row row-unavailable">
+                <span className="row-num">{i + 1}</span>
+                <Cover src={album.cover} alt="" className="row-art" />
+                <span className="row-main"><span className="row-title">{tr.title}</span>
+                  <span className="row-sub">{album.artist} · {t.error}</span></span>
+                <span className="row-end">{fmtTime(tr.duration)}</span>
+              </div>;
+        })}</div>
+      : songs.length > 0
+        ? <Rows tracks={songs} ctx={ctx} numbered />
+        : <StateView kind="empty" compact title={t.noResults} hint={t.noResultsHint}
+            actionLabel={t.retry} onAction={() => setRetryKey((k) => k + 1)} />}
   </div>;
 }
 function ShelfPage(ctx: Ctx & { title: string; tracks: Track[] }) {
@@ -2546,6 +2558,18 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
   const [copied, setCopied] = useState(false);
   const trapRef = useFocusTrap<HTMLDivElement>(close);
   useEffect(() => { audio.volume = 1; }, []);
+  // Now Playing is a black surface in both themes: pin the browser/
+  // PWA chrome (theme-color) to black while it is open, so light
+  // theme does not paint a white/red bar under the player, and
+  // restore the app theme's chrome colour on close.
+  useEffect(() => {
+    const metas = document.querySelectorAll('meta[name=theme-color]');
+    metas.forEach((m) => m.setAttribute('content', '#000000'));
+    return () => {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      metas.forEach((m) => m.setAttribute('content', dark ? '#000000' : '#ffffff'));
+    };
+  }, []);
   const [lyricScale, setLyricScale] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-size')); return v >= 0.8 && v <= 1.35 ? v : 1;
   });

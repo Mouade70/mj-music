@@ -3,7 +3,8 @@ import { T, localizeError, type Lang } from '../i18n';
 import {
   currentSession, signUp, signIn,
   signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
-  pushLibrary, pullLibrary, runLibrarySync, syncStatus, fetchAppConfig, adminListUsers, adminSetRole,
+  pushLibrary, pullLibrary, runLibrarySync, syncStatus, fetchAppConfig, adminListUsersDetailed,
+  cachedAdminUsers, cachedMyProfile, adminSetRole,
   adminSaveConfig, adminSetBanned, requestAccountDeletion, deleteMyAccount,
   deletionReadyToConfirm, deleteIntent, clearDeleteIntent,
   type AccountProfile, type AdminUser,
@@ -20,13 +21,17 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
   const t = { ...base, guestSub: base.guestSub, confirm: base.confirmEmailSignIn, pull: base.pullLibraryLabel, avatar: base.changePhoto, admin: base.adminLabel, localOnly: base.localOnly };
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [me, setMe] = useState<AccountProfile | null>(null);
+  // Paint from the in-memory cache first (revisiting Admin used to
+  // show a bare "Loading…" until every query landed); the live
+  // refresh below reconciles behind it.
+  const [me, setMe] = useState<AccountProfile | null>(() => cachedMyProfile());
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [users, setUsers] = useState<AdminUser[]>(() => cachedAdminUsers()?.users || []);
   const [announcement, setAnnouncement] = useState('');
   const [adminErr, setAdminErr] = useState('');
-  const [adminLoading, setAdminLoading] = useState(true);
+  const [adminPartial, setAdminPartial] = useState(() => !!cachedAdminUsers()?.partial);
+  const [adminLoading, setAdminLoading] = useState(() => cachedMyProfile()?.role !== 'admin');
   const [sync, setSync] = useState(syncStatus());
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteUnderstand, setDeleteUnderstand] = useState(false);
@@ -46,23 +51,40 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
   const refreshSeq = useRef(0);
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
-    if (!currentSession()) { setMe(null); setUsers([]); setAdminLoading(false); return; }
+    if (!currentSession()) {
+      setMe(null); setUsers([]); setAdminPartial(false); setAdminLoading(false); return;
+    }
+    // Hard UI deadline: whatever the network does, "Loading…" ends
+    // within 15s with an error + Retry (cached users stay on screen).
+    // The work itself keeps running and still applies if it lands.
+    const deadline = setTimeout(() => {
+      if (seq === refreshSeq.current) {
+        setAdminLoading(false);
+        setAdminErr((prev) => prev || localizeError(new Error('timeout'), base));
+      }
+    }, 15_000);
     try {
       const p = await fetchMyProfile();
       if (seq !== refreshSeq.current) return;
-      setMe(p);
+      setMe(p); setAdminErr('');
       if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country, p.avatarUrl || undefined);
       if (p?.role === 'admin') {
+        // Announcement config is non-critical: never block the list
+        // (or the loading state) on it.
+        void fetchAppConfig().catch(() => null).then((c) => {
+          if (seq === refreshSeq.current) setAnnouncement(c?.announcement || '');
+        });
         try {
-          const list = await adminListUsers();
+          const list = await adminListUsersDetailed();
           if (seq !== refreshSeq.current) return;
-          setUsers(list); setAdminErr('');
+          setUsers(list.users); setAdminPartial(list.partial); setAdminErr('');
         } catch (e) { if (seq === refreshSeq.current) setAdminErr(localizeError(e, base)); }
-        const c = await fetchAppConfig().catch(() => null);
-        if (seq === refreshSeq.current) setAnnouncement(c?.announcement || '');
-      } else setUsers([]);
+      } else { setUsers([]); setAdminPartial(false); }
     } catch (e) { if (seq === refreshSeq.current) setAdminErr(localizeError(e, base)); }
-    if (seq === refreshSeq.current) setAdminLoading(false);
+    finally {
+      clearTimeout(deadline);
+      if (seq === refreshSeq.current) setAdminLoading(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -75,13 +97,23 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
      fresh device/last-use records appear without leaving Settings.
      The list query is light now (counts RPC), 30s + focus is cheap. */
   const isAdmin = me?.role === 'admin';
+  const pollSeq = useRef(0);
   useEffect(() => {
     if (!isAdmin) return;
     const poll = () => {
       if (document.visibilityState !== 'visible') return;
-      const seq = ++refreshSeq.current;
-      void adminListUsers()
-        .then((list) => { if (seq === refreshSeq.current) { setUsers(list); setAdminErr(''); } })
+      // A poll must NOT bump refreshSeq: doing so invalidated an
+      // in-flight initial refresh (focus/30s tick during a slow
+      // first load), which then never cleared adminLoading.
+      const seq = ++pollSeq.current;
+      const refreshAtStart = refreshSeq.current;
+      void adminListUsersDetailed()
+        .then((list) => {
+          if (seq === pollSeq.current && refreshAtStart === refreshSeq.current) {
+            setUsers(list.users); setAdminPartial(list.partial);
+            setAdminErr(''); setAdminLoading(false);
+          }
+        })
         .catch(() => { /* keep the list on screen */ });
     };
     const id = setInterval(poll, 30_000);
@@ -193,12 +225,25 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
       {msg && <p className="account-msg" role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</p>}
     </div>
     {session && <p className="settings-footnote">{t.localOnly}</p>}</>}
-    {adminOnly && adminLoading && <p className="settings-footnote" role="status">{base.loading}</p>}
-    {adminOnly && !adminLoading && me?.role !== 'admin' && <p className="account-msg" role="alert">{adminErr || base.genericError}</p>}
+    {adminOnly && adminLoading && me?.role !== 'admin' &&
+      <p className="settings-footnote" role="status">{base.loading}</p>}
+    {adminOnly && !adminLoading && me?.role !== 'admin' && <>
+      <p className="account-msg" role="alert">{adminErr || base.genericError}</p>
+      <button type="button" className="btn btn-small" disabled={busy}
+        onClick={() => { setAdminLoading(true); setAdminErr(''); void refresh(); }}>{base.retry}</button>
+    </>}
 
     {me?.role === 'admin' && <>
       <h2 className="settings-heading">{t.admin} · {t.users} ({users.length})</h2>
+      {adminLoading && users.length === 0 &&
+        <p className="settings-footnote" role="status">{base.loading}</p>}
       {adminErr && <p className="account-msg" role="alert">{adminErr}</p>}
+      {(adminErr || adminPartial) && !adminLoading && <>
+        {adminPartial && !adminErr &&
+          <p className="settings-footnote" role="status">{base.partialResults}</p>}
+        <button type="button" className="btn btn-small" disabled={busy}
+          onClick={() => { if (users.length === 0) setAdminLoading(true); setAdminErr(''); void refresh(); }}>{base.retry}</button>
+      </>}
       <div className="settings-group account-box">
         {users.map((u) => (
           <div key={u.id} className="admin-user-wrap">
