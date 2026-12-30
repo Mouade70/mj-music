@@ -5,7 +5,7 @@ import { T, LANGUAGES, detectLang, isRtlLang, localizedTerm, localizeError, type
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
-import { fetchLyrics, lyricIndexAt, leadFor, type LyricLine } from './engine/lyrics';
+import { fetchLyrics, lyricIndexAt, leadFor, newEmbedClock, tickEmbedClock, type LyricLine } from './engine/lyrics';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './engine/artwork';
 import { madeForYou } from './engine/recommend';
 import type { ImportedList } from './engine/importer';
@@ -2499,21 +2499,14 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
        paused at 0) froze/mis-synced the words. Embed position only
        lands in the store every 500ms, so interpolate between polls
        and re-anchor on jumps (seek/track change). */
-    const anchor = { pos: usePlayer.getState().position, at: performance.now() };
+    const clock = newEmbedClock(usePlayer.getState().position, performance.now());
     const tick = () => {
       raf = requestAnimationFrame(tick);
       if (document.hidden) return;
       const st = usePlayer.getState();
-      let pos: number;
-      if (st.embedVideoId) {
-        const predicted = anchor.pos + (st.playing ? (performance.now() - anchor.at) / 1000 : 0);
-        if (Math.abs(st.position - predicted) > 0.45) {
-          anchor.pos = st.position; anchor.at = performance.now(); pos = st.position;
-        } else pos = predicted;
-      } else {
-        pos = audio.currentTime;
-        anchor.pos = pos; anchor.at = performance.now();
-      }
+      const pos = st.embedVideoId
+        ? tickEmbedClock(clock, st.position, st.playing, st.loading, performance.now())
+        : audio.currentTime;
       const shifted = pos + leadFor(lines) + syncOffset;
       const idx = lyricIndexAt(lines, pos, syncOffset);
       if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); }
@@ -2537,7 +2530,8 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
     const box = boxRef.current;
     const el = box?.querySelector<HTMLElement>('.lyric-line.active');
     if (!box || !el) return;
-    const target = el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2;
+    const boxRect = box.getBoundingClientRect(); const elRect = el.getBoundingClientRect();
+    const target = box.scrollTop + (elRect.top - boxRect.top) - box.clientHeight / 2 + elRect.height / 2;
     cancelAnimationFrame(scrollAnim.current);
     if (instant || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       box.scrollTop = target; return;
@@ -2574,7 +2568,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
         const prevTime = i === 0 ? 0 : (lines[i - 1].end ?? lines[i - 1].time);
         const gap = l.time >= 0 ? l.time - prevTime : 0;
         return <div key={i} className="lyric-row">
-          {gap > 5 && i === focus && <div className="lyrics-dots" aria-hidden="true"><i /><i /><i /></div>}
+          {gap > 5 && <div className={`lyrics-dots${i === focus ? ' show' : ''}`} aria-hidden="true"><i /><i /><i /></div>}
           <button type="button" dir="auto"
           className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} dist-${Math.min(3, Math.abs(i - focus))}`}
           aria-current={i === active ? 'true' : undefined}

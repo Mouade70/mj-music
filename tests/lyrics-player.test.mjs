@@ -16,7 +16,7 @@ test('white screen: error boundary wraps the app with dark fallback', () => {
 
 test('lyrics clock follows embed playback, not the paused audio element', () => {
   assert.match(app, /st\.embedVideoId/);
-  assert.match(app, /anchor\.pos/);
+  assert.match(app, /tickEmbedClock/);
   assert.doesNotMatch(app, /const pos = audio\.currentTime \+ leadFor/);
 });
 

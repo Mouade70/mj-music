@@ -3576,3 +3576,24 @@ html.mj-lite .card-art img,html.mj-lite .row{transition:none}
 .np:has(.lyrics-wrap) .controls .play-btn{transform:scale(1.08)}
 @media (prefers-reduced-motion:reduce){.lyrics-dots i{animation:none;opacity:.7}.lyric-line{transition:none;transform:none}}
 html.mj-lite .np:has(.lyrics-wrap) .np-bg{filter:blur(36px) saturate(110%) brightness(.45)}
+
+/* Lyrics clock/layout fix (2026-12-30): no overlap, no shift.
+   Lyrics area is a bounded flex child; PiP sits in the masked top
+   zone instead of over the words/actions; dots reserve their row. */
+.np-inner{min-height:0;overflow:hidden}
+.lyrics-wrap{flex:1 1 auto;min-height:0;overflow:hidden}
+.lyrics{height:100%;box-sizing:border-box;padding:16dvh 2px 20dvh;overscroll-behavior:contain}
+.lyric-row{min-height:0}
+.lyrics-dots{height:29px;box-sizing:border-box;opacity:0;transition:opacity .4s var(--ease)}
+.lyrics-dots.show{opacity:1}
+.lyric-line{overflow-wrap:break-word}
+.yt-embed-wrap.lyrics-pip{
+  top:calc(74px + env(safe-area-inset-top));bottom:auto;
+  inset-inline-end:14px;left:auto;right:auto;
+  width:min(30vw,112px);z-index:96;
+}
+[dir="rtl"] .yt-embed-wrap.lyrics-pip{left:14px;right:auto}
+@media (max-height:700px){
+  .lyrics{padding:10dvh 2px 14dvh}
+  .lyric-line,.lyric-line.active{font-size:calc(27px * var(--lyric-scale,1))}
+}

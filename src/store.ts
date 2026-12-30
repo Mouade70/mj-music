@@ -296,7 +296,7 @@ async function startEmbed(
       if (!get().embedVideoId) { if (embedPoll) clearInterval(embedPoll); embedPoll = null; return; }
       const t = ytEmbedTime();
       set({ position: t.position, ...(t.duration ? { duration: t.duration } : {}) });
-    }, 500);
+    }, 250);
     return true;
   } catch {
     if (!stale()) stopEmbed(set);

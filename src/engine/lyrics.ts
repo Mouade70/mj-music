@@ -459,9 +459,9 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
 /** Perceptual lead: LRCLIB tags land on/after the vocal onset and audio
  *  output adds latency, so highlight 350ms early — words then start WITH
  *  the singing instead of trailing it. User offset adds on top. */
-export const LYRICS_LEAD = 0.68;
+export const LYRICS_LEAD = 0.35;
 /** Aligned lines already sit on the vocal onset: only output latency. */
-export const ALIGNED_LEAD = 0.5;
+export const ALIGNED_LEAD = 0.25;
 export const leadFor = (lines: LyricLine[]): number =>
   lines.some((l) => l.aligned) ? ALIGNED_LEAD : LYRICS_LEAD;
 /** Active line index at a playback position, with perceptual lead-in
@@ -472,4 +472,40 @@ export function lyricIndexAt(lines: LyricLine[], pos: number, userOffset = 0): n
   while (lo <= hi) { const mid = (lo + hi) >> 1;
     if (lines[mid].time >= 0 && p >= lines[mid].time) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
   return idx;
+}
+
+/** Embed playback clock. The IFrame API only lands a position sample
+ *  every poll; interpolating naively from a stale anchor made words
+ *  jump AHEAD after pause/buffering (anchor time kept ageing while
+ *  playback was frozen, so resume predicted position+pause-length =
+ *  "lyrics faster than the music"), and drift when polls disagreed.
+ *  Rules: re-anchor on every fresh sample, freeze while paused or
+ *  buffering, cap interpolation just past the last sample so it can
+ *  never run away, and stay monotonic except on a real seek. */
+export interface EmbedClock { anchorPos: number; anchorAt: number; lastSample: number; lastPos: number }
+export const newEmbedClock = (pos = 0, now = 0): EmbedClock =>
+  ({ anchorPos: pos, anchorAt: now, lastSample: pos, lastPos: pos });
+export function tickEmbedClock(c: EmbedClock, sample: number, playing: boolean, loading: boolean, now: number): number {
+  const advancing = playing && !loading;
+  const predicted = c.anchorPos + (advancing ? Math.max(0, now - c.anchorAt) / 1000 : 0);
+  if (sample !== c.lastSample) {
+    const seek = Math.abs(sample - predicted) > 0.6;
+    c.anchorPos = seek ? sample : (predicted + sample) / 2;
+    c.anchorAt = now;
+    c.lastSample = sample;
+    if (seek) { c.lastPos = sample; return sample; }
+  }
+  if (!advancing) {
+    // Freeze: re-anchor at the current spot so resume starts from
+    // here, not from an anchor aged by the whole pause.
+    c.anchorPos = Math.max(c.lastSample, Math.min(predicted, c.lastSample + 0.65));
+    if (!playing) c.anchorPos = c.lastSample;
+    c.anchorAt = now;
+    c.lastPos = c.anchorPos;
+    return c.anchorPos;
+  }
+  const pos = Math.min(c.anchorPos + Math.max(0, now - c.anchorAt) / 1000, c.lastSample + 0.65);
+  const out = Math.max(c.lastPos, pos);
+  c.lastPos = out;
+  return out;
 }
