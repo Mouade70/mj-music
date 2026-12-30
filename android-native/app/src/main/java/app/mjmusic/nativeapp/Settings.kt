@@ -228,12 +228,12 @@ fun SettingsRootScreen(app: AppState) {
             }
             Spacer(Modifier.height(22.dp))
             SettingsGroup {
-                SettingsRow(Icons.Filled.Info, t["about"], value = "4.1.0") {
+                SettingsRow(Icons.Filled.Info, t["about"], value = "4.2.0") {
                     app.push(Route.SettingsPage("about"))
                 }
             }
             Spacer(Modifier.height(28.dp))
-            Text("MJ Music 4.1.0", color = p.label3, fontSize = 13.sp,
+            Text("MJ Music 4.2.0", color = p.label3, fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally))
         }
     }
@@ -736,7 +736,7 @@ fun AboutScreen(app: AppState) {
                 Spacer(Modifier.height(12.dp))
                 Text("MJ Music", color = p.label, fontSize = 22.sp,
                     fontWeight = FontWeight.Bold)
-                Text(t["version"] + " 4.1.0", color = p.label2, fontSize = 15.sp)
+                Text(t["version"] + " 4.2.0", color = p.label2, fontSize = 15.sp)
             }
             Spacer(Modifier.height(24.dp))
             SettingsGroup {
@@ -784,11 +784,52 @@ Do not use MJ Music to infringe copyright, abuse the service, or access other us
 
 The service is provided as-is, without warranty. Catalogue availability depends on third-party sources and may change."""
 
-private const val PRIVACY_TEXT = """What MJ Music stores: your name, email, country and profile photo choice, plus your playlists, favorites and history when you sign in. This data lives in the MJ Music database with row-level security — only you (and an admin for moderation) can read it.
+private const val PRIVACY_TEXT = """What MJ Music stores: your full name, email, the country you chose at signup and profile photo choice, plus your playlists, favorites and history when you sign in. For account security and moderation it also records your device model, operating system, the country your IP address is in (never the IP address itself) and when you last used the app; only an admin can see device records. This data lives in the MJ Music database with row-level security — only you (and an admin for moderation) can read it.
 
 Searching and playing sends your search text and the track you play to the music sources that answer the request. Streaming contacts the source hosting the stream, which sees your IP address like any website.
 
 MJ Music does not sell personal data and does not use advertising trackers. You can export your library at any time and request account deletion from Settings."""
+
+/** "android-native" -> "Android app", "web" -> "Web", … (raw otherwise). */
+private fun platformLabel(platform: String): String = when (platform.trim().lowercase()) {
+    "android-native" -> "Android app"
+    "android" -> "Android"
+    "web", "pwa" -> "Web"
+    "ios" -> "iOS"
+    "desktop" -> "Desktop"
+    else -> platform.trim()
+}
+
+/** ISO timestamp -> "30 Dec 2026, 12:04 · 5 min ago" in local time. */
+private fun formatSeen(iso: String): String {
+    val instant = runCatching { java.time.Instant.parse(iso) }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+        ?: return iso
+    val zone = java.time.ZoneId.systemDefault()
+    val absolute = java.time.format.DateTimeFormatter
+        .ofPattern("d MMM yyyy, HH:mm", java.util.Locale.ENGLISH)
+        .withZone(zone).format(instant)
+    val mins = java.time.Duration.between(instant, java.time.Instant.now()).toMinutes()
+    val relative = when {
+        mins < 1 -> "just now"
+        mins < 60 -> "$mins min ago"
+        mins < 60 * 24 -> "${mins / 60} h ago"
+        mins < 60 * 24 * 30 -> "${mins / (60 * 24)} d ago"
+        else -> ""
+    }
+    return if (relative.isEmpty()) absolute else "$absolute · $relative"
+}
+
+@Composable
+private fun AdminDetailLine(label: String, value: String) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().padding(top = 3.dp)) {
+        Text(label, color = p.label3, fontSize = 13.sp,
+            modifier = Modifier.width(118.dp))
+        Text(value, color = p.label2, fontSize = 13.sp,
+            modifier = Modifier.weight(1f))
+    }
+}
 
 @Composable
 fun AdminScreen(app: AppState) {
@@ -800,7 +841,7 @@ fun AdminScreen(app: AppState) {
     var announcement by remember { mutableStateOf(app.announcement) }
     var error by remember { mutableStateOf("") }
     fun reload() {
-        loading = true
+        loading = true; error = ""
         scope.launch {
             runCatching { users = Supabase.adminUsers() }
                 .onFailure { error = it.message ?: "failed" }
@@ -839,64 +880,118 @@ fun AdminScreen(app: AppState) {
                 Text(t["announcement"], fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(24.dp))
-            Text(t["users"] + " (${users.size})", color = p.label2, fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 36.dp, bottom = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 20.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(t["users"] + " (${users.size})", color = p.label2, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { reload() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Refresh, t["retry"], tint = Accent,
+                        modifier = Modifier.size(20.dp))
+                }
+            }
             if (loading) LoadingBox()
             if (error.isNotEmpty()) Text(error, color = Accent,
                 modifier = Modifier.padding(horizontal = 20.dp))
         }
         items(users, key = { it.id }) { user ->
             Column(Modifier.padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(p.grouped).padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp).clip(CircleShape)
-                        .background(genreGradient(user.email.hashCode())),
-                        contentAlignment = Alignment.Center) {
-                        Text(user.name.take(1).uppercase()
-                            .ifEmpty { user.email.take(1).uppercase() },
-                            color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(user.name.ifEmpty { "MJ Music" }, color = p.label,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false))
-                            if (user.role == "admin") {
-                                Spacer(Modifier.width(6.dp))
-                                Box(Modifier.clip(RoundedCornerShape(999.dp))
-                                    .background(Accent)
-                                    .padding(horizontal = 7.dp, vertical = 1.dp)) {
-                                    Text(t["admin"], color = Color.White, fontSize = 11.sp,
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(p.grouped).padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(44.dp).clip(CircleShape)
+                            .background(genreGradient(user.email.hashCode())),
+                            contentAlignment = Alignment.Center) {
+                            Text(user.name.take(1).uppercase()
+                                .ifEmpty { user.email.take(1).uppercase() },
+                                color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(user.name.ifEmpty { t["unknown"] }, color = p.label,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false))
+                                if (user.role == "admin") {
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(Modifier.clip(RoundedCornerShape(999.dp))
+                                        .background(Accent)
+                                        .padding(horizontal = 7.dp, vertical = 1.dp)) {
+                                        Text(t["admin"], color = Color.White, fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (user.banned) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(t["banned"], color = Accent, fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold)
                                 }
                             }
-                            if (user.banned) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(t["banned"], color = Accent, fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold)
+                            Text(user.email, color = p.label2, fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        if (user.id != Supabase.userId) {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        Supabase.adminSetBanned(user.id, !user.banned)
+                                    }.onSuccess { reload() }
+                                        .onFailure { app.toast = it.message ?: "failed" }
+                                }
+                            }) {
+                                Text(if (user.banned) t["unban"] else t["ban"],
+                                    color = Accent, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Text(user.email, color = p.label2, fontSize = 13.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                        if (user.country.isNotEmpty())
-                            Text(flagEmoji(user.country) + " " + countryName(user.country),
-                                color = p.label2, fontSize = 13.sp)
                     }
-                    if (user.id != Supabase.userId) {
-                        TextButton(onClick = {
-                            scope.launch {
-                                runCatching {
-                                    Supabase.adminSetBanned(user.id, !user.banned)
-                                }.onSuccess { reload() }
-                                    .onFailure { app.toast = it.message ?: "failed" }
+                    Spacer(Modifier.height(8.dp))
+                    AdminDetailLine(t["chosenCountry"],
+                        countryLabel(user.country).ifEmpty { "—" })
+                    AdminDetailLine(t["ipCountry"],
+                        countryLabel(user.ipCountry).ifEmpty { "—" })
+                    AdminDetailLine(t["lastSeen"],
+                        if (user.lastSeenAt.isEmpty()) t["never"]
+                        else formatSeen(user.lastSeenAt) +
+                            platformLabel(user.lastPlatform)
+                                .let { if (it.isEmpty()) "" else " · $it" })
+                    if (user.createdAt.isNotEmpty())
+                        AdminDetailLine(t["joined"], formatSeen(user.createdAt))
+                    if (user.devices.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(t["devices"] + " (${user.devices.size})",
+                            color = p.label3, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold)
+                        user.devices.forEach { device ->
+                            Row(Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalAlignment = Alignment.Top) {
+                                Icon(
+                                    when (device.deviceType) {
+                                        "tablet" -> Icons.Filled.TabletAndroid
+                                        "laptop" -> Icons.Filled.Laptop
+                                        "desktop" -> Icons.Filled.Computer
+                                        else -> Icons.Filled.PhoneAndroid
+                                    },
+                                    null, tint = p.label2,
+                                    modifier = Modifier.size(18.dp).padding(top = 1.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        listOf(device.model, device.os)
+                                            .filter { it.isNotEmpty() }
+                                            .joinToString(" · ")
+                                            .ifEmpty { t["device"] },
+                                        color = p.label, fontSize = 13.sp)
+                                    val sub = listOf(
+                                        platformLabel(device.platform)
+                                            .ifEmpty { device.browser },
+                                        countryLabel(device.ipCountry),
+                                        if (device.lastSeenAt.isEmpty()) ""
+                                        else formatSeen(device.lastSeenAt),
+                                    ).filter { it.isNotEmpty() }.joinToString(" · ")
+                                    if (sub.isNotEmpty())
+                                        Text(sub, color = p.label2, fontSize = 12.sp)
+                                }
                             }
-                        }) {
-                            Text(if (user.banned) t["unban"] else t["ban"],
-                                color = Accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

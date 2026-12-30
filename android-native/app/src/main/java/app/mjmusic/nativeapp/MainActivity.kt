@@ -122,6 +122,8 @@ fun App() {
             if (!ok) {
                 if (Supabase.refresh(ctx)) Supabase.fetchProfile()
             }
+            // App open: device row + last use / platform / IP country.
+            if (!Supabase.banned) Supabase.recordPresence(ctx)
             when {
                 Supabase.banned -> app.gate = "banned"
                 !prefs.onboarded -> app.gate = "onboarding"

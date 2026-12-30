@@ -77,11 +77,41 @@ val COUNTRIES = listOf(
     Country("UA", "Ukraine"), Country("CN", "China"), Country("JP", "Japan"),
     Country("IN", "India"), Country("BR", "Brazil"), Country("NG", "Nigeria"),
     Country("SN", "Senegal"), Country("ML", "Mali"), Country("MR", "Mauritania"),
+    Country("SD", "Sudan"), Country("OM", "Oman"), Country("BH", "Bahrain"),
+    Country("NL", "Netherlands"), Country("PT", "Portugal"), Country("AT", "Austria"),
+    Country("SE", "Sweden"), Country("NO", "Norway"), Country("DK", "Denmark"),
+    Country("FI", "Finland"), Country("IE", "Ireland"), Country("GR", "Greece"),
+    Country("PL", "Poland"), Country("RO", "Romania"), Country("HU", "Hungary"),
+    Country("MX", "Mexico"), Country("AR", "Argentina"), Country("CL", "Chile"),
+    Country("CO", "Colombia"), Country("ZA", "South Africa"), Country("KE", "Kenya"),
+    Country("GH", "Ghana"), Country("CI", "Côte d'Ivoire"), Country("CM", "Cameroon"),
+    Country("PK", "Pakistan"), Country("BD", "Bangladesh"), Country("ID", "Indonesia"),
+    Country("MY", "Malaysia"), Country("PH", "Philippines"), Country("VN", "Vietnam"),
+    Country("TH", "Thailand"), Country("KR", "South Korea"), Country("AU", "Australia"),
+    Country("NZ", "New Zealand"),
 )
 fun flagEmoji(code: String): String {
-    if (code.length != 2) return ""
-    val a = 0x1F1E6 + (code[0].uppercaseChar() - 'A')
-    val b = 0x1F1E6 + (code[1].uppercaseChar() - 'A')
+    val c = code.trim().uppercase()
+    if (c.length != 2 || !c.all { it in 'A'..'Z' }) return ""
+    val a = 0x1F1E6 + (c[0] - 'A')
+    val b = 0x1F1E6 + (c[1] - 'A')
     return String(Character.toChars(a)) + String(Character.toChars(b))
 }
-fun countryName(code: String) = COUNTRIES.firstOrNull { it.code == code }?.name ?: code
+
+/** Display name for any ISO code (IP countries may be outside COUNTRIES). */
+fun countryName(code: String): String {
+    val c = code.trim().uppercase()
+    if (c.isEmpty() || c == "GLOBAL") return c
+    COUNTRIES.firstOrNull { it.code == c }?.let { return it.name }
+    val name = runCatching {
+        java.util.Locale("", c).getDisplayCountry(java.util.Locale.ENGLISH)
+    }.getOrDefault("")
+    return name.ifEmpty { c }
+}
+
+/** "🇩🇿 Algeria (DZ)", or "" when unknown. */
+fun countryLabel(code: String): String {
+    val c = code.trim().uppercase()
+    if (c.length != 2) return ""
+    return "${flagEmoji(c)} ${countryName(c)} ($c)".trim()
+}
