@@ -322,11 +322,6 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     if (stale()) return;
     if (fresh) { url = cappedStreamFor(fresh, get().quality); }
   }
-  if (!url && track.source !== 'local') { // Audius confident-match fallback — never a preview
-    const alt = await audiusMatch(track.title, track.artist).catch(() => null);
-    if (stale()) return;
-    if (alt) url = alt.streamUrl;
-  }
   // YouTube Music first (web only): when the track carries a videoId
   // (album/artist catalogue fill) or confidently matches one, try
   // the YTM stream before the Saavn ladder. Bot-blocked (the usual
@@ -359,12 +354,24 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     }
   }
   if (!url && ytUrl) url = ytUrl;
-  if (!url && ytVideoId && ytDirectEligible) {
-    // Invidious audio rung: direct audio from the user's browser,
-    // before the visible official embed.
-    const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
+  // Wrong-song fix (2026-12-30): a track that CARRIED its videoId
+  // (album/artist catalogue fill) has YouTube identity proof; a
+  // Saavn/Audius same-title copy must not preempt it. Fetch the
+  // Invidious audio for that exact video even when another url
+  // exists, and rank it first in the candidate ladder below.
+  const carriedYtId = !!track.ytVideoId;
+  let invUrl: string | null = null;
+  if (ytVideoId && ytDirectEligible && (!url || carriedYtId)) {
+    invUrl = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
     if (stale()) return;
-    if (inv) url = inv;
+    if (!url && invUrl) url = invUrl;
+  }
+  if (!url && track.source !== 'local') {
+    // Audius last among direct streams: user uploads, same-title
+    // covers — only after YTM/Invidious/Saavn identity routes fail.
+    const alt = await audiusMatch(track.title, track.artist, new Set(), track.duration).catch(() => null);
+    if (stale()) return;
+    if (alt) url = alt.streamUrl;
   }
   if (!url) {
     if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) return;
@@ -408,8 +415,10 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
   if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
   else {
-    pushCand(ytUrl); // YTM stream first, Saavn qualities right behind it
+    pushCand(ytUrl); // YTM stream first
+    if (carriedYtId) pushCand(invUrl); // exact video before any copy
     cappedCandidates(track, get().quality).forEach(pushCand);
+    if (!carriedYtId) pushCand(invUrl);
   }
   pushCand(url);
   let played = false;
@@ -450,7 +459,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       }
       for (const alt of alts) cappedCandidates(alt, get().quality).slice(0, 2).forEach(pushCand);
     } else if (round === 2 && track.source !== 'local') {
-      const alt = await audiusMatch(track.title, track.artist, tried).catch(() => null);
+      const alt = await audiusMatch(track.title, track.artist, tried, track.duration).catch(() => null);
       if (alt) pushCand(alt.streamUrl);
     } else if (round === 3 && ytMatchEligible && !ytUrl) {
       // Last resort before 'unavailable': YTM may have been cooling
