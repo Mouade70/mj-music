@@ -96,3 +96,15 @@ see the in-app Privacy Policy (`src/legal.ts`) for what is sent where.
   (artwork-tinted ambient glow, equalizer micro-animation).
   See docs/LASTWAVE_ENGINE.md for what was built and its measured
   limits (datacenter-IP bot-blocking).
+
+## Nuclear / OpenSpot — playback patterns (clean-room)
+
+- Nuclear (https://github.com/nukeop/nuclear, AGPL-3.0) and OpenSpot
+  Music (https://github.com/BlackHatDevX/openspot-music-app, MIT)
+  were studied as references only; no code or assets were copied.
+  Reimplemented ideas: provider stream-candidate resolution with a
+  verified-candidate cache (a stream that proved playable is
+  remembered and evicted on failure), resolving/preloading the
+  next queue track's stream while the current one plays, and
+  client/provider rotation with per-provider cooldown instead of
+  one fixed source. See docs/PLAYBACK_INSPIRATION.md.

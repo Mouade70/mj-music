@@ -18,7 +18,7 @@ import {
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
 import { matchYtVideo, resolveYtStream, ytRadio } from './engine/ytmusic';
-import { invidiousAudioUrl } from './engine/invidious';
+import { evictInvidiousAudio, invidiousAudioUrl } from './engine/invidious';
 import {
   setYtEmbedEvents, ytEmbedPlay, ytEmbedPause, ytEmbedResume,
   ytEmbedSeek, ytEmbedStop, ytEmbedTime,
@@ -143,13 +143,30 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
   const playOrTimeout = () => new Promise<void>((resolve, reject) => {
     // Fast-fail on the element's error event instead of waiting out
     // the timeout on a dead stream; the timeout only bounds stalls.
-    // (Live CDN first-byte can take ~9s, so the stall bound stays
-    // generous — but a hard error must move the ladder on at once.)
-    const timer = setTimeout(() => { cleanup(); reject(new Error('stream-timeout')); }, 12000);
+    // googlevideo first-byte is slow (~4s measured) but a candidate
+    // that has not STARTED in 8s is dead for this phone — move the
+    // ladder on (next copy / official embed) instead of sitting at
+    // 0:00 with a pause icon (Adele, 2026-12-30).
+    const isYt = /googlevideo\.com/.test(url);
+    const timer = setTimeout(() => { cleanup(); reject(new Error('stream-timeout')); }, isYt ? 8000 : 12000);
     const onError = () => { cleanup(); reject(new Error('stream-error')); };
     const cleanup = () => { clearTimeout(timer); audio.removeEventListener('error', onError); };
     audio.addEventListener('error', onError);
-    audio.play().then(() => { cleanup(); resolve(); }, (e) => { cleanup(); reject(e); });
+    audio.play().then(() => {
+      // play() can resolve while the element is still starved at
+      // 0:00 (slow googlevideo redirect chain). Require real
+      // progress within 3.5s, else treat as a stall and fall
+      // through to the next rung instead of fake-playing silence.
+      const startAt = audio.currentTime;
+      const deadline = Date.now() + 3500;
+      const check = () => {
+        if (!playbackGuard.isCurrent(req)) { cleanup(); resolve(); return; }
+        if (audio.currentTime > startAt + 0.05 || audio.ended) { cleanup(); resolve(); return; }
+        if (Date.now() > deadline) { cleanup(); reject(new Error('stream-stall')); return; }
+        setTimeout(check, 250);
+      };
+      check();
+    }, (e) => { cleanup(); reject(e); });
   });
   try {
     await playOrTimeout();
@@ -341,31 +358,36 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const ytMatchEligible = track.source !== 'local' && !url?.startsWith('blob:')
     && !nativePlayerAvailable();
   const ytDirectEligible = ytMatchEligible && get().eq === 'flat' && !eqCtx;
+  // Wrong-song fix (2026-12-30): a track that CARRIED its videoId
+  // (album/artist catalogue fill) has YouTube identity proof; a
+  // Saavn/Audius same-title copy must not preempt it.
+  const carriedYtId = !!track.ytVideoId;
+  let invUrl: string | null = null;
   if (ytMatchEligible) {
     const videoId = await matchYtVideo(track).catch(() => null);
     if (stale()) return;
     if (videoId) {
       ytVideoId = videoId;
       if (ytDirectEligible) {
-        const stream = await resolveYtStream(videoId).catch(() => null);
+        // PARALLEL with hard caps (Adele stuck 0:00): YTM player
+        // (~2.4s bot-blocked) and Invidious (~2.8s) used to run
+        // sequentially before any candidate even started. Race
+        // them together; total pre-play wait is the slower of the
+        // two, bounded at 5s, then the ladder/embed takes over.
+        const [stream, inv] = await Promise.all([
+          resolveYtStream(videoId, undefined, 5000).catch(() => null),
+          (!url || carriedYtId)
+            ? invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         if (stale()) return;
         if (stream?.url) ytUrl = stream.url;
+        invUrl = inv;
       }
     }
   }
   if (!url && ytUrl) url = ytUrl;
-  // Wrong-song fix (2026-12-30): a track that CARRIED its videoId
-  // (album/artist catalogue fill) has YouTube identity proof; a
-  // Saavn/Audius same-title copy must not preempt it. Fetch the
-  // Invidious audio for that exact video even when another url
-  // exists, and rank it first in the candidate ladder below.
-  const carriedYtId = !!track.ytVideoId;
-  let invUrl: string | null = null;
-  if (ytVideoId && ytDirectEligible && (!url || carriedYtId)) {
-    invUrl = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
-    if (stale()) return;
-    if (!url && invUrl) url = invUrl;
-  }
+  if (!url && invUrl) url = invUrl;
   if (!url && track.source !== 'local') {
     // Audius last among direct streams: user uploads, same-title
     // covers — only after YTM/Invidious/Saavn identity routes fail.
@@ -428,6 +450,10 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       if (tried.has(cand)) continue;
       tried.add(cand);
       if (stale()) return;
+      // A leftover crossOrigin='anonymous' (earlier EQ session)
+      // makes non-CORS googlevideo fail outright. Direct YT audio
+      // only runs with no EQ graph, so drop it for those candidates.
+      if (/googlevideo\.com/.test(cand) && !eqCtx) audio.removeAttribute('crossorigin');
       audio.src = cand;
       committedToken = req;
       committedTrackId = track.id;
@@ -435,7 +461,12 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       try {
         await playWithRetry(track, cand, req);
         played = true;
-      } catch { if (stale()) return; /* next candidate */ }
+      } catch {
+        if (stale()) return;
+        // Verified-candidate cache must not keep a dead URL.
+        if (/googlevideo\.com/.test(cand)) evictInvidiousAudio(ytVideoId);
+        /* next candidate */
+      }
     }
     if (played || stale()) break;
     if (round === 0 && track.source === 'saavn') {
@@ -471,15 +502,14 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       if (videoId) {
         ytVideoId = videoId;
         if (ytDirectEligible) {
-          const stream = await resolveYtStream(videoId).catch(() => null);
+          const [stream, inv] = await Promise.all([
+            resolveYtStream(videoId, undefined, 5000).catch(() => null),
+            invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null),
+          ]);
           if (stale()) return;
           if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
+          if (inv && !tried.has(inv)) pushCand(inv);
         }
-      }
-      if (ytVideoId && ytDirectEligible) {
-        const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
-        if (stale()) return;
-        if (inv && !tried.has(inv)) pushCand(inv);
       }
     }
   }
@@ -586,6 +616,14 @@ function preloadNext(get: () => PlayerState) {
     // song of data). A downloaded/local next track costs nothing.
     if (!url && isLowDataActive()) { if (preloadedFor === next.id) preloadedFor = ''; return; }
     if (!url) url = cappedStreamFor(next, get().quality);
+    // Stream-resolution-ahead (Nuclear queue pipeline / OpenSpot
+    // shared-core prefetch): a next track carrying a videoId gets
+    // its exact-video audio resolved + warmed now, so the
+    // transition does not pay resolve+first-byte at track start.
+    if (next.ytVideoId && get().eq === 'flat' && !eqCtx) {
+      const inv = await invidiousAudioUrl(next.ytVideoId, isLowDataActive()).catch(() => null);
+      if (inv) url = inv;
+    }
     if (url && preloadedFor === next.id && preloadAudio.src !== url) {
       preloadAudio.src = url;
       preloadAudio.load();

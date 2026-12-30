@@ -442,13 +442,14 @@ const streamCache = new Map<string, YtStream>();
 export async function resolveYtStream(
   videoId: string,
   quality?: 'low' | 'medium' | 'high',
+  timeoutMs = 18_000,
 ): Promise<YtStream | null> {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) return null;
   const q = quality || (isLowDataActive() ? 'low' : 'high');
   const cacheKey = `${videoId}|${q}`;
   const cached = streamCache.get(cacheKey);
   if (cached && (!cached.expiresAt || cached.expiresAt - Date.now() > 60_000)) return cached;
-  const json = await callApi({ action: 'player', videoId, quality: q }, 18_000, 'player');
+  const json = await callApi({ action: 'player', videoId, quality: q }, timeoutMs, 'player');
   if (!json?.url || typeof json.url !== 'string') return null;
   const stream: YtStream = {
     url: json.url,

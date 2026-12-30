@@ -612,10 +612,24 @@ export default function App() {
    Never hidden while playing: the embed terms require visibility. */
 function YtEmbedPlayer({ nowOpen }: { nowOpen: boolean }) {
   const embedVideoId = usePlayer((s) => s.embedVideoId);
+  const playing = usePlayer((s) => s.playing);
+  const loading = usePlayer((s) => s.loading);
+  const [mini, setMini] = useState(false);
+  // Visible while actually playing/loading (embed terms) or in Now
+  // Playing; PAUSED outside Now Playing it hides completely instead
+  // of floating over albums/miniplayer (Jul, 2026-12-30). Resume
+  // from the miniplayer brings it back. The toggle shrinks it to a
+  // small PiP above the dock — still visible, never covering lists.
+  const visible = !!embedVideoId && (nowOpen || playing || loading);
   return (
-    <div className={`yt-embed-wrap${embedVideoId ? ' active' : ''}${nowOpen ? ' large' : ''}`}
-      aria-hidden={!embedVideoId}>
+    <div className={`yt-embed-wrap${visible ? ' active' : ''}${nowOpen ? ' large' : ''}${mini && !nowOpen ? ' mini' : ''}`}
+      aria-hidden={!visible}>
       <div id="mj-yt-embed" />
+      {visible && !nowOpen && (
+        <button type="button" className="yt-embed-toggle"
+          aria-label={mini ? 'Expand video' : 'Minimize video'}
+          onClick={() => setMini((m) => !m)}>{mini ? '+' : '−'}</button>
+      )}
     </div>
   );
 }

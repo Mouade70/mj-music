@@ -3467,3 +3467,11 @@ html.mj-lite .card-art img,html.mj-lite .row{transition:none}
 @media (max-width:699px){
   .pick-card,.pick-card.skeleton{height:min(300px,40dvh)}
 }
+
+/* Embed PiP minimize (2026-12-30): small, above dock+mini, toggle
+   chip; paused embed hides via App.tsx visible logic. */
+.yt-embed-wrap{width:min(38vw,144px)}
+.yt-embed-wrap.mini{width:96px;border-radius:10px}
+.yt-embed-toggle{position:absolute;top:4px;inset-inline-end:4px;width:28px;height:28px;
+  border:0;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:18px;
+  line-height:1;display:grid;place-items:center;cursor:pointer;z-index:2}
