@@ -8,13 +8,17 @@ import './white-edge.css';
 import './admin-info.css';
 import { initNative, isNativeApp } from './native';
 import { initLowData } from './engine/lowdata';
+import { MAINTENANCE_MODE } from './maintenance';
+import Maintenance from './Maintenance';
 
-initLowData(); // html.mj-low-data / mj-lite before first React paint
-initPwa();
-initNative();
+if (!MAINTENANCE_MODE) {
+  initLowData(); // html.mj-low-data / mj-lite before first React paint
+  initPwa();
+  initNative();
+}
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode><App /></StrictMode>,
+  <StrictMode>{MAINTENANCE_MODE ? <Maintenance /> : <App />}</StrictMode>,
 );
 // Fade the instant shell once React has painted underneath it.
 requestAnimationFrame(() => requestAnimationFrame(() => {
