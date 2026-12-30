@@ -239,15 +239,30 @@ export function ytArtistCreditScore(
  * duration within 12s when both known — a wrong match playing a
  * cover is worse than no match, so the bar stays high.
  */
-export function ytMatchScore(candidate: Track, title: string, artist: string, duration = 0): number {
-  const titleSim = stringSimilarity(coreTitle(candidate.title), coreTitle(title));
+export function ytMatchScore(
+  candidate: Track, title: string, artist: string, duration = 0, album = '',
+): number {
+  // Strict identity (2026-12-30, "plays wrong songs"): fuzzy title
+  // 0.85 + fuzzy artist 0.7 let same-title strangers and near-title
+  // songs by the same artist steal the match. Now: exact core title
+  // (or >=0.96, punctuation-level), exact credited artist, duration
+  // within 8s, and album agreement when both sides name one.
+  const candTitle = coreTitle(candidate.title);
+  const wantTitle = coreTitle(title);
+  const titleSim = stringSimilarity(candTitle, wantTitle);
+  if (candTitle !== wantTitle && titleSim < 0.96) return 0;
   const artistSim = ytArtistCreditScore(candidate.artist, artist, candidate.title);
-  if (titleSim < 0.85 || artistSim < 0.7) return 0;
+  if (artistSim !== 1) return 0;
   let score = titleSim * 60 + artistSim * 40;
   if (duration && candidate.duration) {
     const d = Math.abs(candidate.duration - duration);
     if (d <= 3) score += 10;
-    else if (d > 12) return 0;
+    else if (d > 8) return 0;
+    else score -= d;
+  }
+  if (album && candidate.album) {
+    if (coreTitle(candidate.album) === coreTitle(album)) score += 15;
+    else score -= 25;
   }
   if (/\b(live|cover|karaoke|remix|sped|slowed|nightcore|tribute|instrumental)\b/i.test(candidate.title)
     && !/\b(live|cover|karaoke|remix|sped|slowed|nightcore|tribute|instrumental)\b/i.test(title)) return 0;
@@ -256,11 +271,11 @@ export function ytMatchScore(candidate: Track, title: string, artist: string, du
 
 /** Best confident candidate for a wanted recording, or null. Pure. */
 export function pickYtMatch(
-  candidates: Track[], want: { title: string; artist: string; duration?: number },
+  candidates: Track[], want: { title: string; artist: string; duration?: number; album?: string },
 ): Track | null {
   const best = candidates
     .filter((t) => t.ytVideoId)
-    .map((t) => ({ t, s: ytMatchScore(t, want.title, want.artist, want.duration || 0) }))
+    .map((t) => ({ t, s: ytMatchScore(t, want.title, want.artist, want.duration || 0, want.album || '') }))
     .sort((a, b) => b.s - a.s)[0];
   return best && best.s >= 85 ? best.t : null;
 }
@@ -276,7 +291,7 @@ export async function matchYtVideo(track: Track, _forPlayback = true): Promise<s
   // still needed then — Invidious audio and the official embed play
   // from the user's IP — so a player cooldown must never skip
   // matching. Only resolveYtStream is player-scoped.
-  const key = `${norm(track.title)}|${norm(primaryArtist(track.artist))}`;
+  const key = `${coreTitle(track.title)}|${norm(primaryArtist(track.artist))}|${track.duration || 0}|${coreTitle(track.album || '')}`;
   if (matchCache.has(key)) return matchCache.get(key) || null;
   const { tracks } = await searchYtMusic(`${track.title} ${primaryArtist(track.artist)}`, 'songs');
   const videoId = pickYtMatch(tracks, track)?.ytVideoId || null;
