@@ -171,12 +171,17 @@ export function AccountPanel({ lang, name, country, onProfile }: {
         {users.map((u) => (
           <div key={u.id} className="admin-user-wrap">
           <div className="admin-user">
-            {u.avatarUrl
-              ? <img className="account-avatar small" src={u.avatarUrl} alt="" />
-              : <span className="account-avatar small account-initials">{(u.name || u.email).slice(0, 2).toUpperCase()}</span>}
-            <span className="account-id">
-              <strong>{u.name || u.email}</strong>
-              <span className="dim" dir="ltr">{u.email}</span>
+            <div className="admin-user-head">
+              {u.avatarUrl
+                ? <img className="account-avatar small" src={u.avatarUrl} alt="" />
+                : <span className="account-avatar small account-initials">{(u.name || u.email).slice(0, 2).toUpperCase()}</span>}
+              <span className="account-id admin-identity">
+                <strong>{u.name || u.email}</strong>
+                <span className="dim admin-email" dir="ltr">{u.email}</span>
+              </span>
+              {u.banned && <span className="account-role">{t.banned}</span>}
+            </div>
+            <div className="admin-user-meta">
               <span className="dim admin-meta">
                 {flagUrl(u.country) && <img className="flag-img flag-chip" src={flagUrl(u.country)!} alt="" aria-hidden="true" loading="lazy" />}
                 {base.chosenCountry}: {countryName(u.country, lang)}
@@ -189,23 +194,24 @@ export function AccountPanel({ lang, name, country, onProfile }: {
                 {u.lastPlatform ? ` · ${base.platformLabel}: ${u.lastPlatform}` : ''}
               </span>
               <span className="dim">{u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
-            </span>
-            {u.banned && <span className="account-role">{t.banned}</span>}
-            <button type="button" className="btn btn-small" disabled={busy}
-              onClick={() => void run(async () => {
-                await adminSetBanned(u.id, !u.banned);
-                setUsers(await adminListUsers());
-                return t.synced;
-              })}>{u.banned ? t.unban : t.ban}</button>
-            <select className="settings-select" value={u.role} aria-label={t.role}
-              onChange={(e) => void run(async () => {
-                await adminSetRole(u.id, e.target.value as 'user' | 'admin');
-                setUsers(await adminListUsers());
-                return t.synced;
-              })}>
-              <option value="user">{base.userLabel}</option>
-              <option value="admin">{base.adminLabel}</option>
-            </select>
+            </div>
+            <div className="admin-user-controls">
+              <button type="button" className="btn btn-small" disabled={busy}
+                onClick={() => void run(async () => {
+                  await adminSetBanned(u.id, !u.banned);
+                  setUsers(await adminListUsers());
+                  return t.synced;
+                })}>{u.banned ? t.unban : t.ban}</button>
+              <select className="settings-select" value={u.role} aria-label={t.role}
+                onChange={(e) => void run(async () => {
+                  await adminSetRole(u.id, e.target.value as 'user' | 'admin');
+                  setUsers(await adminListUsers());
+                  return t.synced;
+                })}>
+                <option value="user">{base.userLabel}</option>
+                <option value="admin">{base.adminLabel}</option>
+              </select>
+            </div>
           </div>
           {u.devices.length > 0 && <ul className="admin-devices" aria-label={base.devices}>
             {u.devices.map((d, i) => (

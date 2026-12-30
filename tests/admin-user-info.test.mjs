@@ -38,3 +38,13 @@ test('migration adds admin info columns idempotently', () => {
     'user_devices add column if not exists platform'])
     assert.ok(sql.includes(col), col);
 });
+
+test('admin card is stacked full width with controls below', () => {
+  const account = read('src/components/Account.tsx');
+  const css = read('src/admin-info.css');
+  assert.ok(account.includes('admin-user-head'));
+  assert.ok(account.includes('admin-user-controls'));
+  assert.ok(css.includes('flex-direction:column'));
+  assert.ok(css.includes('overflow-wrap:anywhere'));
+  assert.ok(css.includes('.admin-user-controls .btn-small{flex:1'));
+});

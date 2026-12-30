@@ -1,2 +1,13 @@
+/* Admin user card: full-width stacked, nothing truncated/squeezed. */
+.admin-user{flex-direction:column;align-items:stretch;gap:8px;width:100%;box-sizing:border-box}
+.admin-user-head{display:flex;align-items:center;gap:12px;width:100%;min-width:0}
+.admin-identity{flex:1;min-width:0}
+.admin-identity strong{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.25}
+.admin-email{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;text-align:start}
+.admin-user-meta{display:flex;flex-direction:column;gap:3px;width:100%}
+.admin-user-meta .dim{display:block;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.45}
 .admin-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.account-id .dim{display:block}
+.admin-user-controls{display:flex;gap:10px;width:100%}
+.admin-user-controls .btn-small{flex:1;min-height:44px}
+.admin-user-controls .settings-select{flex:1;max-width:none;min-height:44px;width:100%}
+.admin-devices{padding-inline-start:0!important}
