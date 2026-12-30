@@ -615,14 +615,30 @@ function YtEmbedPlayer({ nowOpen }: { nowOpen: boolean }) {
   const playing = usePlayer((s) => s.playing);
   const loading = usePlayer((s) => s.loading);
   const [mini, setMini] = useState(false);
-  // Visible while actually playing/loading (embed terms) or in Now
-  // Playing; PAUSED outside Now Playing it hides completely instead
-  // of floating over albums/miniplayer (Jul, 2026-12-30). Resume
-  // from the miniplayer brings it back. The toggle shrinks it to a
-  // small PiP above the dock — still visible, never covering lists.
-  const visible = !!embedVideoId && (nowOpen || playing || loading);
+  const [npView, setNpView] = useState<'art' | 'lyrics' | 'queue'>('art');
+  useEffect(() => {
+    const on = (e: Event) => setNpView((e as CustomEvent<'art' | 'lyrics' | 'queue'>).detail);
+    window.addEventListener('mj-np-view', on);
+    return () => window.removeEventListener('mj-np-view', on);
+  }, []);
+  /* Hysteresis: playing/loading flap during buffering and track
+     changes, and the wrap used to pop in/out with every flap —
+     the "YouTube screen appears and disappears" flash. Once shown
+     for a video it stays shown until the embed truly ends or the
+     user pauses outside Now Playing for a beat. */
+  const wantVisible = !!embedVideoId && (nowOpen || playing || loading);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (wantVisible) { setVisible(true); return; }
+    const id = setTimeout(() => setVisible(false), embedVideoId ? 900 : 0);
+    return () => clearTimeout(id);
+  }, [wantVisible, embedVideoId]);
+  // In lyrics/queue the large embed covered the words; shrink to a
+  // small PiP above the player dock instead (still visible, per
+  // embed terms, never over the lyrics).
+  const pip = nowOpen && npView !== 'art';
   return (
-    <div className={`yt-embed-wrap${visible ? ' active' : ''}${nowOpen ? ' large' : ''}${mini && !nowOpen ? ' mini' : ''}`}
+    <div className={`yt-embed-wrap${visible ? ' active' : ''}${nowOpen && !pip ? ' large' : ''}${pip ? ' lyrics-pip' : ''}${mini && !nowOpen ? ' mini' : ''}`}
       aria-hidden={!visible}>
       <div id="mj-yt-embed" />
       {visible && !nowOpen && (
@@ -2460,6 +2476,7 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
   lines: LyricLine[] | null | undefined; t: Strings; seek: (s: number) => void; scale: number;
 }) {
   const [active, setActive] = useState(-1);
+  const [held, setHeld] = useState(false);
   const [syncOffset, setSyncOffset] = useState(() => {
     const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
   });
@@ -2471,56 +2488,107 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
   const boxRef = useRef<HTMLDivElement>(null);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const activeRef = useRef(-1);
-  useEffect(() => { activeRef.current = -1; setActive(-1); }, [lines]);
+  const holdUntil = useRef(0);
+  const scrollAnim = useRef(0);
+  useEffect(() => { activeRef.current = -1; setActive(-1); wordRefs.current = []; }, [lines]);
   useEffect(() => {
     if (!lines?.length) return;
     let raf = 0;
+    /* One clock for every playback rung. The old view read
+       audio.currentTime directly, so embed playback (audio element
+       paused at 0) froze/mis-synced the words. Embed position only
+       lands in the store every 500ms, so interpolate between polls
+       and re-anchor on jumps (seek/track change). */
+    const anchor = { pos: usePlayer.getState().position, at: performance.now() };
     const tick = () => {
       raf = requestAnimationFrame(tick);
-      // Every frame, DOM-only: the old 30fps throttle + early return on
-      // line change added 50-90ms of visible lag behind the voice.
-      // Lead-in + user offset live in lyricIndexAt; word sweep uses the
-      // same shifted clock so words and lines never disagree.
-      const pos = audio.currentTime + leadFor(lines) + syncOffset;
-      const idx = lyricIndexAt(lines, audio.currentTime, syncOffset);
+      if (document.hidden) return;
+      const st = usePlayer.getState();
+      let pos: number;
+      if (st.embedVideoId) {
+        const predicted = anchor.pos + (st.playing ? (performance.now() - anchor.at) / 1000 : 0);
+        if (Math.abs(st.position - predicted) > 0.45) {
+          anchor.pos = st.position; anchor.at = performance.now(); pos = st.position;
+        } else pos = predicted;
+      } else {
+        pos = audio.currentTime;
+        anchor.pos = pos; anchor.at = performance.now();
+      }
+      const shifted = pos + leadFor(lines) + syncOffset;
+      const idx = lyricIndexAt(lines, pos, syncOffset);
       if (idx !== activeRef.current) { activeRef.current = idx; setActive(idx); }
       const words = idx >= 0 ? lines[idx].words : undefined;
       if (words?.length) words.forEach((w, j) => {
         const el = wordRefs.current[j]; if (!el) return;
-        const wp = Math.min(1, Math.max(0, (pos - w.start) / Math.max(0.12, w.end - w.start)));
+        const wp = Math.min(1, Math.max(0, (shifted - w.start) / Math.max(0.12, w.end - w.start)));
         el.style.setProperty('--wp', `${wp * 100}%`);
-        el.classList.toggle('sung', pos >= w.end);
-        el.classList.toggle('singing', pos >= w.start && pos < w.end);
+        el.classList.toggle('sung', shifted >= w.end);
+        el.classList.toggle('singing', shifted >= w.start && shifted < w.end);
       });
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [lines, syncOffset]);
+  /* Apple-style centring with our own eased scroll: native
+     scrollIntoView({behavior:'smooth'}) restarted on every line
+     and fought the user's finger. A user scroll holds auto-scroll
+     for a few seconds; the sync pill (or tapping a line) resumes. */
+  const centreActive = useCallback((instant = false) => {
+    const box = boxRef.current;
+    const el = box?.querySelector<HTMLElement>('.lyric-line.active');
+    if (!box || !el) return;
+    const target = el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2;
+    cancelAnimationFrame(scrollAnim.current);
+    if (instant || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      box.scrollTop = target; return;
+    }
+    const from = box.scrollTop; const start = performance.now(); const dur = 620;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - start) / dur);
+      box.scrollTop = from + (target - from) * (1 - Math.pow(1 - k, 3));
+      if (k < 1) scrollAnim.current = requestAnimationFrame(step);
+    };
+    scrollAnim.current = requestAnimationFrame(step);
+  }, []);
   useEffect(() => {
-    if (active < 0) return;
-    boxRef.current?.querySelector('.lyric-line.active')
-      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [active]);
+    if (active < 0 || Date.now() < holdUntil.current) return;
+    centreActive();
+  }, [active, centreActive]);
+  useEffect(() => () => cancelAnimationFrame(scrollAnim.current), []);
+  const userHold = () => {
+    cancelAnimationFrame(scrollAnim.current);
+    holdUntil.current = Date.now() + 4000;
+    setHeld(true);
+    window.setTimeout(() => {
+      if (Date.now() >= holdUntil.current) { setHeld(false); centreActive(); }
+    }, 4100);
+  };
   if (lines === undefined) return <div className="lyrics" role="status">
     <p className="lyrics-loading"><Spinner bars size={34} label={t.loadingLyrics} />{t.loadingLyrics}</p></div>;
   if (!lines?.length) return <div className="lyrics"><p className="lyric-line active">{t.noLyrics}</p></div>;
-  return <div className="lyrics" ref={boxRef} style={{ '--lyric-scale': scale } as React.CSSProperties}>
-    {lines.map((l, i) => (
-      <button type="button" key={i} dir="auto"
-        className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} ${active >= 0 ? `dist-${Math.min(3, Math.abs(i - active))}` : ''}`}
-        aria-current={i === active ? 'true' : undefined}
-        onClick={() => l.time >= 0 && seek(l.time)}>
-        {i === active && l.words?.length
-          ? l.words.map((w, j) => (
-              <span key={j} ref={(el) => { wordRefs.current[j] = el; }}
-                className={`lyric-word ${w.background ? 'bg' : ''}`}>
-                {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>))
-          : (l.text || '♪')}
-      </button>
-    ))}
-  </div>;
+  return <>
+    <div className="lyrics" ref={boxRef} style={{ '--lyric-scale': scale } as React.CSSProperties}
+      onWheel={userHold} onTouchMove={userHold}>
+      {lines.map((l, i) => (
+        <button type="button" key={i} dir="auto"
+          className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} ${active >= 0 ? `dist-${Math.min(3, Math.abs(i - active))}` : ''}`}
+          aria-current={i === active ? 'true' : undefined}
+          onClick={() => { if (l.time >= 0) { holdUntil.current = 0; setHeld(false); seek(l.time); } }}>
+          {i === active && l.words?.length
+            ? l.words.map((w, j) => (
+                <span key={j} ref={(el) => { wordRefs.current[j] = el; }}
+                  className={`lyric-word ${w.background ? 'bg' : ''}`}>
+                  {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>))
+            : (l.text || '♪')}
+        </button>
+      ))}
+    </div>
+    {held && <button type="button" className="lyrics-sync-pill"
+      onClick={() => { holdUntil.current = 0; setHeld(false); centreActive(); }}>
+      <Icon name="lyrics" size={16} />{t.lyrics}
+    </button>}
+  </>;
 });
-
 // Isolated: only this subscribes to position (ticks ~4x/s), so the
 // rest of Now Playing no longer re-renders with every tick.
 const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
@@ -2565,6 +2633,10 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
     window.addEventListener('mj-open-lyrics', on);
     return () => window.removeEventListener('mj-open-lyrics', on);
   }, []);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('mj-np-view', { detail: view }));
+    return () => { window.dispatchEvent(new CustomEvent('mj-np-view', { detail: 'art' })); };
+  }, [view]);
   // undefined = loading, null = no lyrics found (distinct states, MM008)
   const [lines, setLines] = useState<LyricLine[] | null | undefined>(undefined);
   const [fav, setFav] = useState(false);

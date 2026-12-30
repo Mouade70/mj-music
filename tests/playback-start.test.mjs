@@ -29,7 +29,7 @@ test('invidious prefers AAC/mp4a and short cooldown', () => {
   assert.doesNotMatch(inv, /cooldownUntil = Date.now()/);
 });
 test('embed hides when paused outside Now Playing, PiP minimize exists', () => {
-  assert.match(app, /const visible = !!embedVideoId && \(nowOpen \|\| playing \|\| loading\)/);
+  assert.match(app, /const wantVisible = !!embedVideoId && \(nowOpen \|\| playing \|\| loading\)/);
   assert.match(app, /yt-embed-toggle/);
   assert.match(css, /\.yt-embed-wrap\.mini\{width:96px/);
 });

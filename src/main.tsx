@@ -10,6 +10,7 @@ import { initNative, isNativeApp } from './native';
 import { initLowData } from './engine/lowdata';
 import { MAINTENANCE_MODE } from './maintenance';
 import Maintenance from './Maintenance';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 if (!MAINTENANCE_MODE) {
   initLowData(); // html.mj-low-data / mj-lite before first React paint
@@ -18,7 +19,7 @@ if (!MAINTENANCE_MODE) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{MAINTENANCE_MODE ? <Maintenance /> : <App />}</StrictMode>,
+  <StrictMode><ErrorBoundary>{MAINTENANCE_MODE ? <Maintenance /> : <App />}</ErrorBoundary></StrictMode>,
 );
 // Fade the instant shell once React has painted underneath it.
 requestAnimationFrame(() => requestAnimationFrame(() => {
