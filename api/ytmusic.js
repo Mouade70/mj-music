@@ -704,7 +704,10 @@ export function pickInvAudio(formats, lowData = false) {
 }
 
 async function invFromInstance(fetchImpl, base, videoId, lowData, signal) {
-  const res = await fetchImpl(`${base}/api/v1/videos/${videoId}`, { signal });
+  const res = await fetchImpl(`${base}/api/v1/videos/${videoId}`, {
+    signal,
+    headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' },
+  });
   if (!res.ok) throw new Error(`invidious ${res.status}`);
   const json = await res.json();
   const format = pickInvAudio(json?.adaptiveFormats, lowData);

@@ -111,10 +111,11 @@ export async function invidiousAudioUrl(
   const cached = readUrlCache()[videoId];
   if (cached && Date.now() - cached.at < URL_CACHE_TTL) return cached.url;
   if (Date.now() < cooldownUntil) return null;
-  // Same-origin resolver first: CDN-cached after the first play of a
-  // song (any user), so Adele/Jul exact-video audio starts without
-  // the ~3s instance resolve. Direct instance race stays as fallback.
-  try {
+  // Same-origin resolver races the direct instance: CDN-cached
+  // after the first play of a song (any user) it wins instantly;
+  // if the server egress is refused by the instance, the direct
+  // user-IP request is already in flight — no added latency.
+  const sameOrigin = (async (): Promise<string> => {
     const ctrl0 = new AbortController();
     const t0 = setTimeout(() => ctrl0.abort(), 4500);
     try {
@@ -122,18 +123,18 @@ export async function invidiousAudioUrl(
         `/api/ytmusic?action=audio&videoId=${videoId}&quality=${lowData ? 'low' : 'high'}`,
         { signal: ctrl0.signal, headers: { Accept: 'application/json' } });
       const json = await res.json().catch(() => null) as { ok?: boolean; url?: string } | null;
-      if (json?.ok && json.url && /^https:\/\/[^/]*\.googlevideo\.com\//.test(json.url)) {
-        const c = readUrlCache(); c[videoId] = { url: json.url, at: Date.now() }; writeUrlCache(c);
+      if (json?.ok && json.url && /^https:\/\/[^/]*\.googlevideo\.com\//.test(json.url))
         return json.url;
-      }
+      throw new Error('same-origin audio unavailable');
     } finally { clearTimeout(t0); }
-  } catch { /* fall through to direct instances */ }
+  })();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), INVIDIOUS_BUDGET_MS);
   try {
     // Fallback instance starts NOW; registry instances join the race
     // when/if the registry answers inside the same budget.
     const racers: Array<Promise<string>> = [
+      sameOrigin,
       fromInstance(FALLBACK_INSTANCE, videoId, lowData, ctrl.signal),
       registryInstances(ctrl.signal).then((list) => {
         const extra = list.filter((b) => b !== FALLBACK_INSTANCE).slice(0, 2);
