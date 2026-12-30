@@ -10,6 +10,7 @@
 import type { ExplicitState, Track } from '../types';
 import type { EnrichedTrack } from './filters';
 import { matchScore } from './saavn';
+import { coreTitle, primaryArtist } from './text';
 
 const APP = 'MJMusic';
 
@@ -70,14 +71,21 @@ export async function searchAudius(query: string, limit = 12): Promise<EnrichedT
 
 export async function audiusMatch(
   title: string, artist: string, excludeUrls: ReadonlySet<string> = new Set(),
+  duration = 0,
 ): Promise<Track | null> {
   try {
     const hits = await searchAudius(`${title} ${artist}`, 8);
     // Skip rows already tried: Audius lists streamable rows whose
     // stream endpoint 404s (verified live), and re-picking the same
     // dead row ended the playback ladder with "unavailable".
+    // Strict identity: Audius is user-uploaded; a same-title cover
+    // by a stranger is a wrong song, not a fallback. Exact core
+    // title + exact primary artist + duration within 8s.
     const best = hits
       .filter((t) => !t.streamUrl || !excludeUrls.has(t.streamUrl))
+      .filter((t) => coreTitle(t.title) === coreTitle(title)
+        && primaryArtist(t.artist) === primaryArtist(artist)
+        && (!duration || !t.duration || Math.abs(t.duration - duration) <= 8))
       .map((t) => ({ t, s: matchScore(t, title, artist) }))
       .sort((a, b) => b.s - a.s)[0];
     return best && best.s >= 7 ? best.t : null;
