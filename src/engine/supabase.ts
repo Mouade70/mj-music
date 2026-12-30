@@ -18,12 +18,16 @@ import { buildTaste } from './recommend';
 import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
 import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
 import { detectDevice, type DeviceType } from './device';
+import { detectCountryByIp } from './profile';
+import { isNativeApp } from '../native';
 import { fetchWithTimeout } from './timeout';
 
 export interface SupabaseConfig { url: string; anonKey: string }
 export interface AccountProfile {
   id: string; email: string; name: string; country: string;
   avatarUrl: string; role: 'user' | 'admin'; banned?: boolean; banReason?: string;
+  /** Country code from the visitor IP (never the IP itself). */
+  ipCountry?: string; lastSeenAt?: string; lastPlatform?: string;
 }
 export interface AppConfig { announcement: string; flags: Record<string, boolean> }
 interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string; name?: string; avatarUrl?: string }
@@ -110,7 +114,7 @@ export function signupOutcome(data: Record<string, unknown>): 'signed-in' | 'con
 }
 export async function signUp(email: string, password: string, name: string, country: string) {
   const data = await authFetch('/signup', {
-    email: email.trim(), password, data: { name, country },
+    email: email.trim(), password, data: { name: name.trim().slice(0, 80), full_name: name.trim().slice(0, 80), country },
   });
   const outcome = signupOutcome(data);
   if (outcome === 'signed-in') saveSession(sessionFrom(data));
@@ -369,10 +373,11 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /* ---------- profile ---------- */
-interface ProfileRow { id: string; email: string; name: string; country: string; avatar_url: string; role: string; banned?: boolean; ban_reason?: string }
+interface ProfileRow { id: string; email: string; name: string; country: string; avatar_url: string; role: string; banned?: boolean; ban_reason?: string; ip_country?: string; last_seen_at?: string | null; last_platform?: string }
 const toProfile = (r: ProfileRow): AccountProfile => ({
   id: r.id, email: r.email || '', name: r.name || '', country: r.country || 'global',
   avatarUrl: r.avatar_url || '', role: r.role === 'admin' ? 'admin' : 'user', banned: !!r.banned, banReason: r.ban_reason || '',
+  ipCountry: r.ip_country || '', lastSeenAt: r.last_seen_at || '', lastPlatform: r.last_platform || '',
 });
 
 export async function fetchMyProfile(): Promise<AccountProfile | null> {
@@ -443,7 +448,7 @@ export async function updateMyProfile(patch: { name?: string; country?: string; 
   const s = loadSession();
   if (!s) throw new Error('signed-out');
   const body: Record<string, string> = {};
-  if (patch.name !== undefined) body.name = patch.name.slice(0, 40);
+  if (patch.name !== undefined) body.name = patch.name.trim().slice(0, 80);
   if (patch.country !== undefined) body.country = patch.country;
   if (patch.avatarUrl !== undefined) body.avatar_url = patch.avatarUrl;
   const rows = await rest<ProfileRow[]>(`/profiles?id=eq.${s.userId}`, {
@@ -641,10 +646,13 @@ export async function fetchAppConfig(): Promise<AppConfig | null> {
 /* ---------- admin (RLS: role='admin' only) ---------- */
 export interface AdminDevice {
   deviceType: DeviceType; model: string; os: string; browser: string; lastSeenAt: string;
+  ipCountry: string; platform: string;
 }
 export interface AdminUser extends AccountProfile {
   createdAt: string; playlistCount: number; favoriteCount: number; historyCount: number; tasteStrength: number;
   devices: AdminDevice[];
+  /** Most recent platform use across profile + devices. */
+  lastUseAt: string;
 }
 export async function adminListUsers(): Promise<AdminUser[]> {
   const profiles = await rest<(ProfileRow & { created_at: string })[]>('/profiles?select=*&order=created_at.desc&limit=200');
@@ -652,24 +660,34 @@ export async function adminListUsers(): Promise<AdminUser[]> {
     '/libraries?select=user_id,playlists,favorites,history,taste&limit=200').catch(() => []);
   // Devices are Admin-only by RLS (user_devices_admin_read). If the
   // migration has not run yet this returns [] instead of breaking Admin.
-  const devices = await rest<{ user_id: string; device_type: DeviceType; model: string; os: string; browser: string; last_seen_at: string }[]>(
-    '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=500').catch(() => []);
+  type DeviceRow = { user_id: string; device_type: DeviceType; model: string; os: string; browser: string; last_seen_at: string; ip_country?: string; platform?: string };
+  const devices = await rest<DeviceRow[]>(
+    '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at,ip_country,platform&order=last_seen_at.desc&limit=500')
+    .catch(() => rest<DeviceRow[]>('/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=500').catch(() => []));
   const byId = new Map(libs.map((l) => [l.user_id, l]));
   const devicesById = new Map<string, AdminDevice[]>();
   for (const d of devices) {
     const list = devicesById.get(d.user_id) || [];
-    list.push({ deviceType: d.device_type, model: d.model || '', os: d.os || '', browser: d.browser || '', lastSeenAt: d.last_seen_at || '' });
+    list.push({ deviceType: d.device_type, model: d.model || '', os: d.os || '', browser: d.browser || '', lastSeenAt: d.last_seen_at || '', ipCountry: d.ip_country || '', platform: d.platform || '' });
     devicesById.set(d.user_id, list);
   }
   return profiles.map((p) => {
     const lib = byId.get(p.id);
+    const prof = toProfile(p);
+    const devs = devicesById.get(p.id) || [];
+    // IP country / last use: profile row first, newest device as fallback
+    // (older rows recorded before the profile columns existed).
+    const newest = devs[0];
     return {
-      ...toProfile(p), createdAt: p.created_at || '',
+      ...prof, createdAt: p.created_at || '',
+      ipCountry: prof.ipCountry || newest?.ipCountry || '',
+      lastPlatform: prof.lastPlatform || newest?.platform || '',
+      lastUseAt: [prof.lastSeenAt || '', ...devs.map((d) => d.lastSeenAt)].sort().pop() || '',
       playlistCount: lib?.playlists?.length || 0,
       favoriteCount: lib?.favorites?.length || 0,
       historyCount: lib?.history?.length || 0,
       tasteStrength: Math.round(lib?.taste?.strength || 0),
-      devices: devicesById.get(p.id) || [],
+      devices: devs,
     };
   });
 }
@@ -703,22 +721,44 @@ let deviceRecordInFlight = false;
  *  last-seen. RLS: own-row insert/update, Admin-only select — users
  *  cannot read device rows back. Throttled; failures are silent (the
  *  table may not exist until the migration runs) and never block use. */
+export function currentPlatform(): string {
+  try {
+    if (isNativeApp()) return 'Android app';
+    if (window.matchMedia?.('(display-mode: standalone)').matches
+      || (navigator as { standalone?: boolean }).standalone) return 'PWA';
+  } catch { /* web */ }
+  return 'Web';
+}
 export async function recordMyDevice(force = false): Promise<boolean> {
   const s = loadSession();
   if (!s?.userId || deviceRecordInFlight) return false;
   if (!force && Date.now() - lastDeviceRecordAt < 5 * 60_000) return false;
   deviceRecordInFlight = true;
   try {
-    const d = await detectDevice();
-    await rest('/user_devices?on_conflict=user_id,device_id', {
+    const [d, ipCountry] = await Promise.all([
+      detectDevice(),
+      detectCountryByIp().catch(() => ''),
+    ]);
+    const now = new Date().toISOString();
+    const platform = currentPlatform();
+    const base = {
+      user_id: s.userId, device_id: d.deviceId, device_type: d.deviceType,
+      model: d.model, os: d.os, browser: d.browser, last_seen_at: now,
+    };
+    const post = (body: Record<string, unknown>) => rest('/user_devices?on_conflict=user_id,device_id', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({
-        user_id: s.userId, device_id: d.deviceId, device_type: d.deviceType,
-        model: d.model, os: d.os, browser: d.browser,
-        last_seen_at: new Date().toISOString(),
-      }),
+      body: JSON.stringify(body),
     });
+    // New columns first; if the migration has not run yet, fall back to
+    // the old payload instead of losing the device record entirely.
+    await post({ ...base, ip_country: ipCountry || '', platform }).catch(() => post(base));
+    // Mirror onto the profile so Admin sees IP country + last platform
+    // use even before/without a device row. Silent if columns missing.
+    await rest(`/profiles?id=eq.${encodeURIComponent(s.userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ip_country: ipCountry || '', last_seen_at: now, last_platform: platform }),
+    }).catch(() => null);
     lastDeviceRecordAt = Date.now();
     return true;
   } catch {

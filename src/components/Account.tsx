@@ -176,7 +176,19 @@ export function AccountPanel({ lang, name, country, onProfile }: {
               : <span className="account-avatar small account-initials">{(u.name || u.email).slice(0, 2).toUpperCase()}</span>}
             <span className="account-id">
               <strong>{u.name || u.email}</strong>
-              <span className="dim">{u.email} · {countryName(u.country, lang)} · {u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
+              <span className="dim" dir="ltr">{u.email}</span>
+              <span className="dim admin-meta">
+                {flagUrl(u.country) && <img className="flag-img flag-chip" src={flagUrl(u.country)!} alt="" aria-hidden="true" loading="lazy" />}
+                {base.chosenCountry}: {countryName(u.country, lang)}
+                {' · '}
+                {u.ipCountry && flagUrl(u.ipCountry) && <img className="flag-img flag-chip" src={flagUrl(u.ipCountry)!} alt="" aria-hidden="true" loading="lazy" />}
+                {base.ipCountry}: {u.ipCountry ? countryName(u.ipCountry, lang) : '—'}
+              </span>
+              <span className="dim">
+                {base.lastUse}: {u.lastUseAt ? new Date(u.lastUseAt).toLocaleString(lang) : '—'}
+                {u.lastPlatform ? ` · ${base.platformLabel}: ${u.lastPlatform}` : ''}
+              </span>
+              <span className="dim">{u.playlistCount} {t.playlists} · {u.favoriteCount} {t.favorites} · {u.historyCount} {t.history} · {t.taste} {u.tasteStrength}</span>
             </span>
             {u.banned && <span className="account-role">{t.banned}</span>}
             <button type="button" className="btn btn-small" disabled={busy}
@@ -201,7 +213,9 @@ export function AccountPanel({ lang, name, country, onProfile }: {
                 <strong>{d.model || base[`device${d.deviceType[0].toUpperCase()}${d.deviceType.slice(1)}` as keyof typeof base]}</strong>
                 <span>{base[`device${d.deviceType[0].toUpperCase()}${d.deviceType.slice(1)}` as keyof typeof base]}
                   {d.os ? ` · ${d.os}` : ''}{d.browser ? ` · ${d.browser}` : ''}
-                  {d.lastSeenAt ? ` · ${base.lastSeen} ${new Date(d.lastSeenAt).toLocaleString(lang)}` : ''}</span>
+                  {d.platform ? ` · ${base.platformLabel}: ${d.platform}` : ''}
+                  {d.ipCountry ? ` · ${base.ipCountry}: ${countryName(d.ipCountry, lang)}` : ''}
+                  {d.lastSeenAt ? ` · ${base.lastUse} ${new Date(d.lastSeenAt).toLocaleString(lang)}` : ''}</span>
               </li>))}
           </ul>}
           </div>
