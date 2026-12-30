@@ -18,6 +18,7 @@ import {
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
 import { matchYtVideo, resolveYtStream, ytRadio } from './engine/ytmusic';
+import { invidiousAudioUrl } from './engine/invidious';
 import {
   setYtEmbedEvents, ytEmbedPlay, ytEmbedPause, ytEmbedResume,
   ytEmbedSeek, ytEmbedStop, ytEmbedTime,
@@ -349,6 +350,13 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     }
   }
   if (!url && ytUrl) url = ytUrl;
+  if (!url && ytVideoId) {
+    // Invidious audio rung: direct audio from the user's browser,
+    // before the visible official embed.
+    const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
+    if (stale()) return;
+    if (inv) url = inv;
+  }
   if (!url) {
     if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) return;
     if (stale()) return;
@@ -445,6 +453,11 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
         const stream = await resolveYtStream(videoId).catch(() => null);
         if (stale()) return;
         if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
+      }
+      if (ytVideoId) {
+        const inv = await invidiousAudioUrl(ytVideoId, isLowDataActive()).catch(() => null);
+        if (stale()) return;
+        if (inv && !tried.has(inv)) pushCand(inv);
       }
     }
   }
