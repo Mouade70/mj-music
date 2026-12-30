@@ -5,7 +5,23 @@ No WebView, no wrapped website. Same design (`../DESIGN.md`), same engine
 and same Supabase database as the web app — see `../docs/NATIVE_DATABASE.md`
 for database guidance.
 
-## Features (4.1.0 parity pass)
+## Features (4.2.0 admin & presence pass, on top of 4.1.0 parity)
+
+- Signup requires a full name (first + last) and an explicitly chosen
+  country; both are stored on the profile (`profiles.name` /
+  `profiles.country`) via auth metadata, including the email-code path
+- On sign-in and app open the app records this device
+  (`user_devices`: model, Android version, `MJ Music Android`,
+  platform `android-native`, IP country code only — never the IP) and
+  stamps the own profile (`ip_country`, `last_seen_at`,
+  `last_platform`); fire-and-forget, throttled, never blocks auth
+- Admin panel lists every user with full name, email, chosen country
+  and IP country (flag + name + code), last use + platform, join date,
+  and each device (model, OS, platform/browser, IP country, last seen),
+  plus ban/unban and the announcement editor
+- Pre-migration fallbacks: if the presence columns are not in the
+  database yet, selects/upserts retry with the old column set instead
+  of breaking sign-in or Admin
 
 - Design: iOS 26 Liquid Glass floating dock + search circle, glass mini
   player, large titles, dark (true black) / light, accent `#FA2D48`,

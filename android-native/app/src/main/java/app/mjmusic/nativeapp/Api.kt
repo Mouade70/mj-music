@@ -20,7 +20,7 @@ object Http {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
-        c.setRequestProperty("User-Agent", "MJMusic-Android/4.1")
+        c.setRequestProperty("User-Agent", "MJMusic-Android/4.2")
         if (body != null) {
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
@@ -699,7 +699,7 @@ object MusicApi {
         runCatching {
             val mb = JSONObject(Http.get(
                 "https://musicbrainz.org/ws/2/artist/?fmt=json&limit=1&query=${enc("artist:\"$name\"")}",
-                mapOf("User-Agent" to "MJMusic/4.1 (mj-music-zeta.vercel.app)"), 6000))
+                mapOf("User-Agent" to "MJMusic/4.2 (mj-music-zeta.vercel.app)"), 6000))
             val artists = mb.optJSONArray("artists") ?: return@runCatching emptyList()
             if (artists.length() == 0) return@runCatching emptyList()
             val mbid = artists.getJSONObject(0).optString("id")
@@ -817,7 +817,7 @@ object MusicApi {
                         .put("params", JSONObject().put("protocolVersion", "2025-03-26")
                             .put("capabilities", JSONObject())
                             .put("clientInfo", JSONObject().put("name", "MJ Music")
-                                .put("version", "4.1"))).toString(), headers, 10000)
+                                .put("version", "4.2"))).toString(), headers, 10000)
             }
             val body = Http.post("https://api.tunemymusic.com/v2/mcp",
                 payload.toString(), headers, 20000)
@@ -846,7 +846,7 @@ object MusicApi {
         val out = File(dir, "$safe.m4a")
         val c = URL(track.streamFor(quality)).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 30000
-        c.setRequestProperty("User-Agent", "MJMusic-Android/4.1")
+        c.setRequestProperty("User-Agent", "MJMusic-Android/4.2")
         val total = c.contentLengthLong
         c.inputStream.use { input ->
             out.outputStream().use { output ->
@@ -879,7 +879,7 @@ object Artwork {
             runCatching {
                 val c = URL(url).openConnection() as HttpURLConnection
                 c.connectTimeout = 8000; c.readTimeout = 8000
-                c.setRequestProperty("User-Agent", "MJMusic-Android/4.1")
+                c.setRequestProperty("User-Agent", "MJMusic-Android/4.2")
                 c.inputStream.use { BitmapFactory.decodeStream(it) }
             }.getOrNull()?.also {
                 synchronized(cache) { if (cache.size > 120) cache.clear(); cache[url] = it }

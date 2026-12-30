@@ -38,7 +38,7 @@ class PlaybackService : MediaSessionService() {
             )
         }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent("MJMusic-Android/4.1")
+            .setUserAgent("MJMusic-Android/4.2")
             .setConnectTimeoutMs(15000).setReadTimeoutMs(30000)
             .setAllowCrossProtocolRedirects(true)
         val cacheFactory = CacheDataSource.Factory()
