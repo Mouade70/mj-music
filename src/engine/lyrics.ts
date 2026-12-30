@@ -319,24 +319,48 @@ const WORD_TAG = /<(\d+):(\d+(?:\.\d+)?)>/g;
  * small lead-in so the first word does not start exactly on the line tag.
  * Honest estimation — `exact:false` marks every estimated word.
  */
+function syllableWeight(word: string): number {
+  const w = word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const clean = w.replace(/[^\p{L}\p{N}]/gu, '');
+  if (!clean) return 0.35;
+  // Arabic/French/English vowel groups approximate sung syllables far
+  // better than character count ("beautiful" != "strengths").
+  const groups = clean.match(/[aeiouyàâäéèêëîïôöùûüÿæœ]+|[\u0627\u0622\u0623\u0625\u0648\u064a\u0649]+/g)?.length ?? 0;
+  let syllables = Math.max(1, groups);
+  if (/e$/.test(clean) && syllables > 1 && !/(le|ee|ye)$/.test(clean)) syllables -= 0.45;
+  if (/[^aeiouy]le$/.test(clean)) syllables += 0.35;
+  const consonantLoad = Math.min(0.55, Math.max(0, clean.length - syllables * 3) * 0.055);
+  let pause = 0;
+  if (/[,;:]$/.test(word)) pause = 0.32;
+  if (/[.!?…]$/.test(word)) pause = 0.55;
+  if (/[—–-]$/.test(word)) pause = 0.22;
+  return Math.max(0.42, syllables + consonantLoad + pause);
+}
+
 export function estimateWords(text: string, start: number, end: number): LyricWord[] {
   const tokens = text.split(/\s+/).filter(Boolean).slice(0, LYRICS_MAX_WORDS_PER_LINE);
   if (!tokens.length || end <= start) return [];
-  // Balanced weights: sqrt keeps repeated words ("love love love") even —
-  // linear length made short words flash and long words crawl.
-  const weights = tokens.map((w) => 2 + Math.sqrt(Math.max(1, w.replace(/[^\p{L}\p{N}]/gu, '').length)));
+  const weights = tokens.map(syllableWeight);
   const total = weights.reduce((a, b) => a + b, 0);
-  // Cap the sung span (~0.62s/word max) so instrumental gaps hold the
-  // last word instead of stretching every word unnaturally slow.
-  const span = Math.min(end - start, Math.max(0.8, tokens.length * 0.62));
+  const available = end - start;
+  // Typical sung rate is roughly 2.4-3.2 syllables/sec. Use the full
+  // line when the next line is close; in a long gap, finish at a
+  // natural rate instead of stretching words (the old fixed
+  // 0.62s/word made slow lines finish early and fast lines trail).
+  const natural = total / 2.75;
+  const span = Math.min(available, Math.max(Math.min(available, 0.85), natural));
   let t = start;
   return tokens.map((w, i) => {
-    const dur = (weights[i] / total) * span;
+    const rawDur = (weights[i] / total) * span;
+    const remainingWords = tokens.length - i - 1;
+    const latestEnd = start + span - remainingWords * 0.09;
+    const dur = Math.min(Math.max(0.09, rawDur), Math.max(0.09, latestEnd - t));
     const word: LyricWord = {
-      text: w, start: t, end: i === tokens.length - 1 ? start + span : t + dur,
+      text: w, start: t,
+      end: i === tokens.length - 1 ? start + span : t + dur,
       exact: false, background: /^\(.*\)$/.test(w) || undefined,
     };
-    t += dur;
+    t = word.end;
     return word;
   });
 }
@@ -348,7 +372,7 @@ function finishLines(lines: LyricLine[]): LyricLine[] {
     const next = synced[i + 1]?.time;
     // A line rarely sings past ~6s; cap the span so a long instrumental
     // gap does not stretch the last words across it.
-    line.end = next != null ? Math.min(next, line.time + 6) : line.time + 4;
+    line.end = next != null ? Math.min(next, line.time + 8) : line.time + 5;
     if (line.end <= line.time) line.end = line.time + 0.5;
     if (!line.words?.length && line.text) {
       line.words = estimateWords(line.text, line.time, line.end);
@@ -435,9 +459,9 @@ export function parseLyrics(raw?: string | null): LyricLine[] | null {
 /** Perceptual lead: LRCLIB tags land on/after the vocal onset and audio
  *  output adds latency, so highlight 350ms early — words then start WITH
  *  the singing instead of trailing it. User offset adds on top. */
-export const LYRICS_LEAD = 0.55;
+export const LYRICS_LEAD = 0.68;
 /** Aligned lines already sit on the vocal onset: only output latency. */
-export const ALIGNED_LEAD = 0.45;
+export const ALIGNED_LEAD = 0.5;
 export const leadFor = (lines: LyricLine[]): number =>
   lines.some((l) => l.aligned) ? ALIGNED_LEAD : LYRICS_LEAD;
 /** Active line index at a playback position, with perceptual lead-in

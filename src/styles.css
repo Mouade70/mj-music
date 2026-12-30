@@ -3545,3 +3545,34 @@ html.mj-lite .card-art img,html.mj-lite .row{transition:none}
   .yt-embed-wrap{transition:none}
   .lyrics-sync-pill{animation:none}
 }
+
+/* Apple Music lyrics pass: artwork-tinted room, left-aligned
+   SF-style type, distance fade, word sweep, instrumental dots. */
+.np:has(.lyrics-wrap){background:#000}
+.np:has(.lyrics-wrap) .np-bg{filter:blur(64px) saturate(125%) brightness(.42) contrast(1.02);transform:scale(1.35);opacity:.92}
+.np:has(.lyrics-wrap) .np-inner{padding-inline:24px}
+.lyrics-wrap{width:min(100%,680px);margin-inline:auto}
+.lyrics{padding:30dvh 2px 34dvh;-webkit-mask-image:linear-gradient(180deg,transparent,#000 12%,#000 86%,transparent);mask-image:linear-gradient(180deg,transparent,#000 12%,#000 86%,transparent)}
+.lyric-row{position:relative}
+.lyric-line{display:block;width:100%;text-align:start;background:none;border:0;color:#fff;font-size:calc(32px * var(--lyric-scale,1));line-height:1.28;font-weight:760;letter-spacing:-.025em;padding:10px 0;opacity:.30;transform:scale(.982);transform-origin:left center;transition:opacity .55s cubic-bezier(.22,1,.36,1),transform .55s cubic-bezier(.22,1,.36,1)}
+[dir="rtl"] .lyric-line{text-align:start;transform-origin:right center;letter-spacing:0}
+.lyric-line.dist-0{opacity:.72}
+.lyric-line.dist-1{opacity:.50}
+.lyric-line.dist-2{opacity:.36}
+.lyric-line.dist-3{opacity:.24}
+.lyric-line.past{opacity:.42}
+.lyric-line.active{font-size:calc(32px * var(--lyric-scale,1));opacity:1;transform:scale(1);text-shadow:0 6px 36px rgba(255,255,255,.20)}
+.lyric-line.bg-vocal{font-size:calc(24px * var(--lyric-scale,1));font-style:italic;font-weight:650;text-align:end}
+.lyric-word{color:rgba(255,255,255,.38);transition:color .18s linear,text-shadow .18s linear}
+.lyric-word.sung{color:#fff}
+.lyric-word.singing{text-shadow:0 0 22px rgba(255,255,255,.45)}
+.lyric-word.bg{font-style:italic;font-size:.82em}
+.lyrics-dots{display:flex;gap:9px;padding:8px 2px 18px}
+.lyrics-dots i{width:11px;height:11px;border-radius:50%;background:#fff;opacity:.25;animation:lyrics-dot 1.35s ease-in-out infinite}
+.lyrics-dots i:nth-child(2){animation-delay:.18s}.lyrics-dots i:nth-child(3){animation-delay:.36s}
+@keyframes lyrics-dot{0%,100%{opacity:.22;transform:scale(.82)}45%{opacity:1;transform:scale(1.12)}}
+.np:has(.lyrics-wrap) .np-top-track{gap:12px}
+.np:has(.lyrics-wrap) .np-top-art{width:48px;height:48px;border-radius:9px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.np:has(.lyrics-wrap) .controls .play-btn{transform:scale(1.08)}
+@media (prefers-reduced-motion:reduce){.lyrics-dots i{animation:none;opacity:.7}.lyric-line{transition:none;transform:none}}
+html.mj-lite .np:has(.lyrics-wrap) .np-bg{filter:blur(36px) saturate(110%) brightness(.45)}

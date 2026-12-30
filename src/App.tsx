@@ -2569,9 +2569,14 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
   return <>
     <div className="lyrics" ref={boxRef} style={{ '--lyric-scale': scale } as React.CSSProperties}
       onWheel={userHold} onTouchMove={userHold}>
-      {lines.map((l, i) => (
-        <button type="button" key={i} dir="auto"
-          className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} ${active >= 0 ? `dist-${Math.min(3, Math.abs(i - active))}` : ''}`}
+      {lines.map((l, i) => {
+        const focus = active >= 0 ? active : 0;
+        const prevTime = i === 0 ? 0 : (lines[i - 1].end ?? lines[i - 1].time);
+        const gap = l.time >= 0 ? l.time - prevTime : 0;
+        return <div key={i} className="lyric-row">
+          {gap > 5 && i === focus && <div className="lyrics-dots" aria-hidden="true"><i /><i /><i /></div>}
+          <button type="button" dir="auto"
+          className={`lyric-line ${l.time < 0 ? 'plain' : ''} ${l.vocal === 'background' ? 'bg-vocal' : ''} ${i === active ? 'active' : ''} ${active >= 0 && i < active ? 'past' : ''} dist-${Math.min(3, Math.abs(i - focus))}`}
           aria-current={i === active ? 'true' : undefined}
           onClick={() => { if (l.time >= 0) { holdUntil.current = 0; setHeld(false); seek(l.time); } }}>
           {i === active && l.words?.length
@@ -2580,8 +2585,9 @@ const LyricsView = memo(function LyricsView({ lines, t, seek, scale }: {
                   className={`lyric-word ${w.background ? 'bg' : ''}`}>
                   {w.text}{j < l.words!.length - 1 ? ' ' : ''}</span>))
             : (l.text || '♪')}
-        </button>
-      ))}
+          </button>
+        </div>;
+      })}
     </div>
     {held && <button type="button" className="lyrics-sync-pill"
       onClick={() => { holdUntil.current = 0; setHeld(false); centreActive(); }}>
@@ -2680,16 +2686,27 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         // Low-data: alignment downloads + decodes the whole stream
         // (~3MB) — keep the LRCLIB timings instead.
         if (!isLowDataActive() && l?.some((x) => x.time >= 0 && x.text)) {
-          const tryAlign = (attempt: number) => {
+          const tryAlign = async (attempt: number): Promise<void> => {
             if (!alive) return;
-            const src = audio.src;
-            if (!src && attempt < 20) { setTimeout(() => tryAlign(attempt + 1), 500); return; }
-            if (!src) return;
-            void import('./engine/align').then((m) => m.alignLyricsForTrack(id, src, l)).then((aligned) => {
-              if (aligned && alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id) setLines(aligned);
-            }).catch(() => {});
+            const st = usePlayer.getState();
+            // Embed playback leaves audio.src empty/stale, which meant
+            // Adele/Jul never got alignment. Resolve the exact video's
+            // audio for analysis; direct playback uses its live stream.
+            let src = st.embedVideoId ? '' : audio.src;
+            const videoId = st.embedVideoId || current.ytVideoId;
+            if (!src && videoId) {
+              src = await import('./engine/invidious')
+                .then((m) => m.invidiousAudioUrl(videoId))
+                .then((u) => u || '').catch(() => '');
+            }
+            if (!src && attempt < 40) { setTimeout(() => void tryAlign(attempt + 1), 500); return; }
+            if (!src || !alive) return;
+            const aligned = await import('./engine/align')
+              .then((m) => m.alignLyricsForTrack(id, src, l)).catch(() => null);
+            if (aligned && alive && usePlayer.getState().queue[usePlayer.getState().index]?.id === id)
+              setLines(aligned);
           };
-          tryAlign(0);
+          void tryAlign(0);
         }
       })
       .catch(() => { if (alive) setLines(null); });

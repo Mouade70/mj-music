@@ -277,6 +277,10 @@ export function alignLines(input: LyricLine[], f: AudioFeatures): AlignResult {
       if (s > best.score) best = { offset, scale, score: s };
     }
   }
+  for (let offset = best.offset - 0.025; offset <= best.offset + 0.025; offset += 0.005) {
+    const s = globalScore(synced, f, offset, best.scale);
+    if (s > best.score) best = { offset, scale: best.scale, score: s };
+  }
   scores.sort((a, b) => a - b);
   const median = scores[Math.floor(scores.length / 2)];
   const zeroScore = globalScore(synced, f, 0, 1);
@@ -284,19 +288,19 @@ export function alignLines(input: LyricLine[], f: AudioFeatures): AlignResult {
     (best.score - median) / (Math.abs(median) + 0.35)));
   // Only trust a calibration that clearly beats doing nothing, or a
   // near-zero offset (already synced — local warp still helps words).
-  const applied = confidence > 0.18 && best.score >= zeroScore - 0.02;
+  const applied = confidence > 0.11 && best.score >= zeroScore - 0.01;
   if (!applied) {
     return { lines, offset: best.offset, scale: best.scale, confidence, applied: false, meanAbsShift: 0 };
   }
   // 2) Apply global, then DTW local warp per line.
   const base = synced.map((l) => l.time * best.scale + best.offset);
-  const warped = warpTimes(base, 0.8, 0.05,
-    (t) => 2.4 * peakNear(f.novelty, f.hop, t) + 0.8 * at(f.activity, f.hop, t + 0.15),
+  const warped = warpTimes(base, 0.9, 0.025,
+    (t) => 2.7 * peakNear(f.novelty, f.hop, t, 0.045) + 1.0 * at(f.activity, f.hop, t + 0.14) - 0.35 * at(f.activity, f.hop, t - 0.22),
     0.9);
   let shiftSum = 0;
   synced.forEach((l, i) => {
     // Flux peaks lag the true vocal attack by ~150ms on soft onsets.
-    warped[i] -= 0.15;
+    warped[i] -= 0.19;
     const delta = warped[i] - l.time;
     shiftSum += Math.abs(delta);
     l.time = Math.max(0, warped[i]);
@@ -309,9 +313,9 @@ export function alignLines(input: LyricLine[], f: AudioFeatures): AlignResult {
         l.words.forEach((w) => { w.start = Math.max(0, w.start + delta); w.end += delta; });
       } else {
         const starts = warpTimes(
-          l.words.map((w) => w.start + delta), 0.45, 0.05,
-          (t) => 2.0 * peakNear(f.novelty, f.hop, t, 0.04),
-          1.4);
+          l.words.map((w) => w.start + delta), 0.55, 0.025,
+          (t) => 2.5 * peakNear(f.novelty, f.hop, t, 0.035) + 0.65 * at(f.activity, f.hop, t + 0.1),
+          1.15);
         l.words.forEach((w, j) => {
           w.start = Math.max(l.time, starts[j]);
           const next = starts[j + 1];
@@ -327,7 +331,7 @@ export function alignLines(input: LyricLine[], f: AudioFeatures): AlignResult {
 }
 
 // ---------- Browser wrapper: fetch + decode + worker + cache ----------
-const CACHE_KEY = 'mj-lyrics-align-v1';
+const CACHE_KEY = 'mj-lyrics-align-v2';
 
 interface CachedAlign { offset: number; scale: number; times: number[]; wordStarts: number[][] }
 

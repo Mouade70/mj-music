@@ -35,7 +35,13 @@ test('embed does not flash or cover lyrics', () => {
 
 test('lyrics lines keep one font size (no per-line layout shift)', () => {
   const tail = css.slice(css.indexOf('Apple lyrics + player polish'));
-  assert.match(tail, /\.lyric-line\{[^}]*font-size:calc\(31px/);
-  assert.match(tail, /\.lyric-line\.active\{[^}]*font-size:calc\(31px/);
+  assert.match(tail, /\.lyric-line\{[^}]*font-size:calc\(32px/);
+  assert.match(tail, /\.lyric-line\.active\{[^}]*font-size:calc\(32px/);
   assert.doesNotMatch(tail, /padding:26px 74px/);
+});
+
+test('embed tracks still align and Apple dots exist', () => {
+  assert.match(app, /invidiousAudioUrl\(videoId\)/);
+  assert.match(app, /lyrics-dots/);
+  assert.match(css, /Apple Music lyrics pass/);
 });
