@@ -28,12 +28,12 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 }) {
   const [mode, setMode] = useState<Mode>('signin');
   const [name, setName] = useState('');
-  const [country, setCountry] = useState(() => guessCountry());
+  const [country, setCountry] = useState(() => { const g = guessCountry(); return g === 'global' ? '' : g; });
   const countryTouched = useRef(false);
   // Auto country by IP; a manual pick always wins and stays editable.
   useEffect(() => {
     void detectCountryByIp().then((code) => {
-      if (!countryTouched.current) setCountry(code);
+      if (!countryTouched.current && code !== 'global') setCountry(code);
     }).catch(() => {});
   }, []);
   const [email, setEmail] = useState('');
@@ -56,7 +56,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
     await pullLibrary().catch(() => false);
     // Library imported as guest uploads to the account now.
     await runLibrarySync().catch(() => false);
-    onDone({ name, country, countrySet: countryTouched.current });
+    onDone({ name: name.trim(), country: country || guessCountry(), countrySet: true });
   };
   // OAuth return (or an existing session): never show the login form again.
   const finished = useRef(false);
@@ -195,16 +195,17 @@ export function AuthGate({ t, lang, setLang, onDone }: {
         ) : (
           <form className="auth-form" onSubmit={(e) => e.preventDefault()}>
             {mode === 'signup' && <>
-              <label className="auth-field"><span>{t.yourName}</span>
-                <input className="auth-input" value={name} maxLength={40} autoComplete="name"
-                  onChange={(e) => setName(e.target.value)} placeholder={t.yourName} />
+              <label className="auth-field"><span>{t.fullName} *</span>
+                <input className="auth-input" value={name} maxLength={80} autoComplete="name" required
+                  onChange={(e) => setName(e.target.value)} placeholder={t.fullName} />
               </label>
-              <label className="auth-field auth-country"><span>{t.country}</span>
+              <label className="auth-field auth-country"><span>{t.country} *</span>
                 {flagUrl(country) && <img className="flag-img flag-auth" src={flagUrl(country)!}
                   srcSet={`${flagUrl(country)} 1x, ${flagUrl(country, 80)} 2x`} alt="" aria-hidden="true" />}
-                <select className="auth-input" value={country} aria-label={t.country}
+                <select className="auth-input" value={country} aria-label={t.country} required
                   onChange={(e) => { countryTouched.current = true; setCountry(e.target.value); }}>
-                  {COUNTRIES.map((c) => (
+                  <option value="" disabled>{t.country}</option>
+                  {COUNTRIES.filter((c) => c.code !== 'global').map((c) => (
                     <option key={c.code} value={c.code}>{countryName(c.code, lang)}</option>
                   ))}
                 </select>
@@ -227,7 +228,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
                 {t.signIn}</button>
             ) : (
               <button className="btn btn-primary auth-primary" type="submit"
-                disabled={busy || !isValidEmail(email) || password.length < 6}
+                disabled={busy || !isValidEmail(email) || password.length < 6 || name.trim().length < 2 || !country}
                 onClick={() => void run(async () => {
                   try {
                     const r = await signUp(email, password, name, country);
@@ -261,7 +262,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
 
         {msg && <p className="auth-msg" role="status">{msg}</p>}
         {(mode === 'signin' || mode === 'signup') && (
-          <button className="auth-guest" onClick={() => onDone({ name: '', country, countrySet: countryTouched.current })}>
+          <button className="auth-guest" onClick={() => onDone({ name: '', country: country || guessCountry(), countrySet: countryTouched.current })}>
             {t.continueGuest}</button>
         )}
       </div>

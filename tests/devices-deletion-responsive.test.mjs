@@ -49,7 +49,7 @@ test('devices table: own write, Admin-only read, cascade delete', () => {
   assert.match(supa, /last_seen_at/);
   const account = read('src/components/Account.tsx');
   assert.match(account, /admin-devices/);
-  assert.match(account, /base\.lastSeen/);
+  assert.match(account, /base.lastUse/);
 });
 
 test('account deletion: email link proof, single-use, no service_role', () => {

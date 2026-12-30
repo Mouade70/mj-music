@@ -5,6 +5,7 @@ import { audio, isIntendedPlaying } from './store';
 import { applyUpdate, initPwa, setUpdateReady } from './pwa';
 import './styles.css';
 import './white-edge.css';
+import './admin-info.css';
 import { initNative, isNativeApp } from './native';
 
 initPwa();

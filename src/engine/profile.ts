@@ -173,7 +173,7 @@ export function saveProfile(p: Profile): Profile {
     ?? (country !== 'global' ? true
       : prev && prev.country === country ? prev.countrySet : undefined);
   const clean: Profile = {
-    name: p.name.trim().slice(0, 40), country,
+    name: p.name.trim().slice(0, 80), country,
     ...(countrySet ? { countrySet: true } : {}),
     ...(p.avatarUrl && /^https:\/\//.test(p.avatarUrl) ? { avatarUrl: p.avatarUrl } : prev?.avatarUrl ? { avatarUrl: prev.avatarUrl } : {}),
   };
