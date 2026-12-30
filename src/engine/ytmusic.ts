@@ -53,33 +53,41 @@ export interface YtStream {
 /* ---------------- health / cooldown ---------------- */
 
 export const YT_COOLDOWN_MS = 10 * 60_000;
-let unavailableUntil = 0;
-let lastFailureCode: string | null = null;
+/** Health is per capability, measured live 2026-12-30: from Vercel,
+ *  search/next/browse ANSWER while every player client is
+ *  bot-blocked. A player bot-block must not disable catalogue
+ *  search/radio for the session, and vice versa. */
+export type YtScope = 'catalog' | 'player';
+const unavailableUntil: Record<YtScope, number> = { catalog: 0, player: 0 };
+const lastFailureCode: Record<YtScope, string | null> = { catalog: null, player: null };
 
-export function ytHealth(now = Date.now()): { available: boolean; retryInMs: number; code: string | null } {
+export function ytHealth(scope: YtScope = 'catalog', now = Date.now()):
+  { available: boolean; retryInMs: number; code: string | null } {
   return {
-    available: now >= unavailableUntil,
-    retryInMs: Math.max(0, unavailableUntil - now),
-    code: lastFailureCode,
+    available: now >= unavailableUntil[scope],
+    retryInMs: Math.max(0, unavailableUntil[scope] - now),
+    code: lastFailureCode[scope],
   };
 }
 
-export function noteYtFailure(code: string, now = Date.now()): void {
-  lastFailureCode = code;
+export function noteYtFailure(code: string, scope: YtScope = 'catalog', now = Date.now()): void {
+  lastFailureCode[scope] = code;
   // Only a bot block earns the long session cooldown; a transient
   // upstream failure retries soon instead of disabling the engine.
-  unavailableUntil = now + (code === 'bot_blocked' ? YT_COOLDOWN_MS : 30_000);
+  unavailableUntil[scope] = now + (code === 'bot_blocked' ? YT_COOLDOWN_MS : 30_000);
 }
 
-export function noteYtSuccess(): void {
-  unavailableUntil = 0;
-  lastFailureCode = null;
+export function noteYtSuccess(scope: YtScope = 'catalog'): void {
+  unavailableUntil[scope] = 0;
+  lastFailureCode[scope] = null;
 }
 
 /** Test hook: reset module health + stream cache between cases. */
 export function resetYtMusicState(): void {
-  unavailableUntil = 0;
-  lastFailureCode = null;
+  unavailableUntil.catalog = 0;
+  unavailableUntil.player = 0;
+  lastFailureCode.catalog = null;
+  lastFailureCode.player = null;
   streamCache.clear();
   matchCache.clear();
 }
@@ -89,8 +97,8 @@ export function resetYtMusicState(): void {
 const API_BASE = '/api/ytmusic';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function callApi(params: Record<string, string>, ms: number): Promise<any | null> {
-  if (!ytHealth().available) return null;
+async function callApi(params: Record<string, string>, ms: number, scope: YtScope = 'catalog'): Promise<any | null> {
+  if (!ytHealth(scope).available) return null;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -100,17 +108,17 @@ async function callApi(params: Record<string, string>, ms: number): Promise<any 
     });
     const json = await res.json().catch(() => null);
     if (!json || typeof json !== 'object') {
-      noteYtFailure('upstream');
+      noteYtFailure('upstream', scope);
       return null;
     }
     if (json.ok) {
-      noteYtSuccess();
+      noteYtSuccess(scope);
       return json;
     }
-    noteYtFailure(String(json.error?.code || 'upstream'));
+    noteYtFailure(String(json.error?.code || 'upstream'), scope);
     return null;
   } catch {
-    noteYtFailure('upstream');
+    noteYtFailure('upstream', scope);
     return null;
   } finally {
     clearTimeout(timer);
@@ -205,10 +213,13 @@ export function ytMatchScore(candidate: Track, title: string, artist: string, du
 }
 
 const matchCache = new Map<string, string | null>();
-export async function matchYtVideo(track: Track): Promise<string | null> {
+export async function matchYtVideo(track: Track, forPlayback = true): Promise<string | null> {
   if (track.ytVideoId) return track.ytVideoId;
   if (track.source === 'ytmusic') return track.sourceId;
   if (track.source === 'local' || isLowDataActive()) return null;
+  // Matching only to play is wasted work while the player scope is
+  // bot-blocked/cooled down; radio matching (catalog) still runs.
+  if (forPlayback && !ytHealth('player').available) return null;
   const key = `${norm(track.title)}|${norm(primaryArtist(track.artist))}`;
   if (matchCache.has(key)) return matchCache.get(key) || null;
   const { tracks } = await searchYtMusic(`${track.title} ${primaryArtist(track.artist)}`, 'songs');
@@ -238,7 +249,7 @@ export async function resolveYtStream(
   const cacheKey = `${videoId}|${q}`;
   const cached = streamCache.get(cacheKey);
   if (cached && (!cached.expiresAt || cached.expiresAt - Date.now() > 60_000)) return cached;
-  const json = await callApi({ action: 'player', videoId, quality: q }, 18_000);
+  const json = await callApi({ action: 'player', videoId, quality: q }, 18_000, 'player');
   if (!json?.url || typeof json.url !== 'string') return null;
   const stream: YtStream = {
     url: json.url,
@@ -256,7 +267,7 @@ export async function resolveYtStream(
 /* ---------------- radio / next ---------------- */
 
 export async function ytRadio(track: Track, limit = 24): Promise<Track[]> {
-  const videoId = await matchYtVideo(track).catch(() => null);
+  const videoId = await matchYtVideo(track, false).catch(() => null);
   if (!videoId) return [];
   const json = await callApi({ action: 'next', videoId }, 9000);
   if (!json) return [];

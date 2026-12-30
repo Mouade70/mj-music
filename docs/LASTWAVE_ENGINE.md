@@ -15,23 +15,27 @@ unchanged; no schema or user-data changes.
 
 Measured before and during this work (2026-12-30):
 
-- From a **datacenter IP** (Vercel's egress included), InnerTube
-  player requests for every client in the ladder return
-  `LOGIN_REQUIRED` / `UNPLAYABLE` — "Sign in to confirm you're not a
-  bot" — and search answers HTTP 403. InnerTube also sends no CORS
-  headers, so browser-direct calls are not an option either.
+- From a **datacenter IP**, InnerTube player requests for every
+  client in the ladder return `LOGIN_REQUIRED` / `UNPLAYABLE` —
+  "Sign in to confirm you're not a bot". Verified live on Vercel
+  production (2026-12-30): `player` is bot-blocked for all five
+  clients, while `search`, `next` and `browse` **do answer** with
+  real catalogue data. Health/cooldown is therefore tracked per
+  capability (catalogue vs player) so the player block never
+  disables search/radio. InnerTube sends no CORS headers, so
+  browser-direct calls are not an option either.
 - From a **residential IP**, the same code works: search returns the
   official catalogue (e.g. "Adele Hello" → Hello — Adele, album *25*),
   `next` returns a real radio queue, artist/album browse returns real
   discographies (Jul, Adele *25*), and the VISIONOS client returns a
   direct audio stream URL.
 
-So on Vercel production the YTM engine is **usually bot-blocked** and
-MJ Music behaves exactly as before: JioSaavn full songs with Audius
-fallback. The engine is built so that if the egress IP is ever not
-blocked (or YouTube relaxes the check), YTM search/radio/browse/
-playback light up with no further code change. Nothing in the UI
-claims YouTube playback works from Vercel.
+So on Vercel production today: YTM **search, radio and artist/album
+browse work live** and enrich the catalogue, while YTM **playback is
+bot-blocked** and full songs keep coming from JioSaavn with Audius
+fallback, exactly as before. If the player check ever relaxes for
+the egress IP, YTM playback lights up with no further code change.
+Nothing in the UI claims YouTube playback works from Vercel.
 
 ## Architecture
 

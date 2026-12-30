@@ -232,17 +232,23 @@ test('client health: bot_blocked earns session cooldown, success clears', () => 
   client.resetYtMusicState();
   assert.equal(client.ytHealth().available, true);
   const now = Date.now();
-  client.noteYtFailure('bot_blocked', now);
-  const h = client.ytHealth(now + 1000);
+  client.noteYtFailure('bot_blocked', 'catalog', now);
+  const h = client.ytHealth('catalog', now + 1000);
   assert.equal(h.available, false);
   assert.equal(h.code, 'bot_blocked');
   assert.ok(h.retryInMs > client.YT_COOLDOWN_MS - 2000);
-  assert.equal(client.ytHealth(now + client.YT_COOLDOWN_MS + 1).available, true);
-  client.noteYtFailure('upstream', now);
-  assert.equal(client.ytHealth(now + 31_000).available, true, 'transient failure: short cooldown');
-  client.noteYtFailure('bot_blocked', now);
-  client.noteYtSuccess();
-  assert.equal(client.ytHealth(now).available, true);
+  assert.equal(client.ytHealth('catalog', now + client.YT_COOLDOWN_MS + 1).available, true);
+  client.noteYtFailure('upstream', 'catalog', now);
+  assert.equal(client.ytHealth('catalog', now + 31_000).available, true, 'transient failure: short cooldown');
+  client.noteYtFailure('bot_blocked', 'catalog', now);
+  client.noteYtSuccess('catalog');
+  assert.equal(client.ytHealth('catalog', now).available, true);
+  // Scopes are independent (live 2026-12-30: player bot-blocked from
+  // Vercel while search/next/browse answer): a player block must not
+  // disable catalogue search/radio.
+  client.noteYtFailure('bot_blocked', 'player', now);
+  assert.equal(client.ytHealth('player', now).available, false);
+  assert.equal(client.ytHealth('catalog', now).available, true);
   client.resetYtMusicState();
 });
 
