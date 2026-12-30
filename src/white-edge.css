@@ -58,3 +58,9 @@ html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!i
   max-width:none!important;
   width:calc(100% + var(--page-pad) * 2)!important;
 }
+
+/* Native APK: GPU-composited chrome, cheaper blur, no overscroll glow */
+.native-app body{overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+.native-app .dock,.native-app .mini-player,.native-app .np-dock{transform:translateZ(0);will-change:transform}
+.native-app img{content-visibility:auto}
+@media (prefers-reduced-motion:no-preference){.native-app .card,.native-app .row{transition:transform .18s ease}}

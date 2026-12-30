@@ -10,6 +10,7 @@ const localObjectUrlFor = (trackId: string, fresh = false, forceTranscode = fals
   import('./engine/local').then((m) => m.localObjectUrlFor(trackId, fresh, forceTranscode));
 import { RequestGuard } from './engine/cache';
 import { enrichArtwork, stripYouTubeThumb } from './engine/artwork';
+import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
 
 export type Repeat = 'off' | 'all' | 'one';
 interface PlayerState {
@@ -59,6 +60,13 @@ const radioGuard = new RequestGuard();
 let committedToken = 0;
 let committedTrackId: string | null = null;
 let committedSrc = '';
+/** Native ExoPlayer service active (Android APK, http streams). */
+let nativeActive = false;
+let nativePoll: ReturnType<typeof setInterval> | null = null;
+const eqGains = () => {
+  const st = usePlayer.getState();
+  return st.eq === 'custom' ? st.eqCustom : (EQ_PRESETS[st.eq] || EQ_PRESETS.flat);
+};
 const isCommitted = () =>
   committedToken !== 0 && playbackGuard.isCurrent(committedToken);
 
@@ -100,6 +108,47 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
   }
 }
 
+let nativeListenerStarted = false;
+function startNativeSync(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
+  if (!nativeListenerStarted) {
+    nativeListenerStarted = true;
+    void nativePlayer.addListener('state', (st) => {
+      if (!nativeActive) return;
+      const cur = usePlayer.getState();
+      if (st.type === 'transition' && st.mediaId) {
+        const i = cur.queue.findIndex((t) => t.id === st.mediaId);
+        if (i >= 0 && i !== cur.index) {
+          committedTrackId = st.mediaId;
+          usePlayer.setState({ index: i, position: 0, duration: cur.queue[i].duration || 0 });
+          addHistory(cur.queue[i]); logEvent('play', cur.queue[i]);
+          if (cur.radio && cur.queue.length - i < 4)
+            void topUpRadio(() => usePlayer.getState(), (p) => usePlayer.setState(p));
+        }
+      } else if (st.type === 'ended') {
+        intendedPlaying = false;
+        usePlayer.setState({ playing: false, loading: false });
+        if (cur.radio) cur.next(true);
+      } else if (st.type === 'error') {
+        failures++;
+        if (failures <= 2 && cur.queue.length > 1) void nativePlayer.next().catch(() => cur.next(true));
+        else usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });
+      } else {
+        usePlayer.setState({ playing: !!st.playing, loading: !!st.loading,
+          ...(st.duration ? { duration: st.duration } : {}) });
+      }
+    }).catch(() => {});
+  }
+  if (nativePoll) clearInterval(nativePoll);
+  nativePoll = setInterval(() => {
+    if (!nativeActive) { if (nativePoll) clearInterval(nativePoll); nativePoll = null; return; }
+    void nativePlayer.getState().then((st) => {
+      if (!nativeActive) return;
+      set({ position: st.position || 0, playing: !!st.playing, loading: !!st.loading,
+        ...(st.duration ? { duration: st.duration } : {}) });
+    }).catch(() => {});
+  }, 500);
+  void get;
+}
 async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
   const req = playbackGuard.next();
   const s = get(); const track = current(s);
@@ -139,6 +188,29 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   // graph/crossOrigin are in place for this resource from the first byte.
   if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
   if (stale()) return;
+  if (nativePlayerAvailable() && /^https?:/.test(url)) {
+    const items = s.queue.map((t) => ({
+      t, url: t.id === track.id ? url : streamFor(t, get().quality),
+    })).filter((x): x is { t: Track; url: string } => !!x.url && /^https?:/.test(x.url));
+    const start = Math.max(0, items.findIndex((x) => x.t.id === track.id));
+    try {
+      audio.pause();
+      await nativePlayer.loadQueue({
+        items: items.map(({ t, url: u }) => ({ id: t.id, url: u, title: t.title,
+          artist: t.artist, album: t.album || 'MJ Music', artwork: t.cover || '' })),
+        start, repeat: get().repeat, shuffle: get().shuffle, eq: eqGains(),
+      });
+      if (stale()) return;
+      nativeActive = true;
+      committedToken = req; committedTrackId = track.id; committedSrc = url;
+      addHistory(track); logEvent('play', track);
+      set({ playing: true, loading: false }); failures = 0;
+      startNativeSync(get, set);
+      if (!stale() && get().radio && get().queue.length - get().index < 4) void topUpRadio(get, set);
+      return;
+    } catch { nativeActive = false; /* fall through to web audio */ }
+  }
+  if (nativeActive) { nativeActive = false; void nativePlayer.stop().catch(() => {}); }
   audio.src = url;
   committedToken = req;
   committedTrackId = track.id;
@@ -284,6 +356,10 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (get().loading) return; // a load for the current track is in flight
     // Nothing committed for this track yet (first play, or a load was
     // cancelled by pause): load it instead of resuming a stale src.
+    if (nativeActive && committedTrackId === track.id) {
+      void nativePlayer.play().then(() => set({ playing: true })).catch(() => {});
+      return;
+    }
     if (!audio.src || committedTrackId !== track.id) { void loadAndPlay(get, set); return; }
     if (!audio.paused) { set({ playing: true }); return; } // already playing: no-op
     // MM003: first resume with a persisted non-flat preset builds the graph.
@@ -308,17 +384,19 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     // Invalidate any in-flight load so it cannot start playing after the
     // user (or MediaSession) asked for silence.
     playbackGuard.invalidate();
+    if (nativeActive) void nativePlayer.pause().catch(() => {});
     audio.pause();
     set({ playing: false, loading: false });
     setMediaPlaybackState('paused');
   },
   toggle: () => {
     if (!current(get())) return;
-    if (get().loading || !audio.paused) get().pause();
+    if (get().loading || get().playing || !audio.paused) get().pause();
     else get().play();
   },
   next: (auto = false) => {
     const s = get(); if (!s.queue.length) return;
+    if (nativeActive && !auto) { void nativePlayer.next().catch(() => {}); return; }
     if (order.length !== s.queue.length || !order.includes(s.index)) rebuildOrder(get);
     if (!auto && audio.currentTime < 30 && audio.currentTime > 2) logEvent('skip', current(s));
     if (auto && s.repeat === 'one') { audio.currentTime = 0; void audio.play().catch(() => {}); return; }
@@ -334,6 +412,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const s = get();
     if (!s.queue.length) return;
     if (order.length !== s.queue.length || !order.includes(s.index)) rebuildOrder(get);
+    if (nativeActive) { void nativePlayer.prev().catch(() => {}); return; }
     if (!s.loading && committedTrackId === current(s)?.id && audio.currentTime > 4) {
       audio.currentTime = 0; return;
     }
@@ -343,18 +422,20 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   seek: (sec) => {
     if (!Number.isFinite(sec)) return;
+    if (nativeActive) { void nativePlayer.seek({ seconds: Math.max(0, sec) }).catch(() => {}); set({ position: Math.max(0, sec) }); return; }
     const max = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sec;
     const at = Math.min(Math.max(0, sec), max);
     audio.currentTime = at; set({ position: at }); updatePositionState();
   },
-  setShuffle: (v) => { set({ shuffle: v }); rebuildOrder(get); },
-  cycleRepeat: () => set({ repeat: get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off' }),
-  setRepeat: (r) => set({ repeat: r }),
+  setShuffle: (v) => { set({ shuffle: v }); rebuildOrder(get); if (nativeActive) void nativePlayer.setShuffle({ shuffle: v }).catch(() => {}); },
+  cycleRepeat: () => { const r = get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off'; set({ repeat: r }); if (nativeActive) void nativePlayer.setRepeat({ repeat: r }).catch(() => {}); },
+  setRepeat: (r) => { set({ repeat: r }); if (nativeActive) void nativePlayer.setRepeat({ repeat: r }).catch(() => {}); },
   setQuality: (q) => {
     localStorage.setItem('mj-quality', q); set({ quality: q });
     // A load in flight re-reads quality when it resolves (MM001); swapping
     // src here would race its commit. Downloaded (blob:) playback is
     // already offline — never swap it for a network stream.
+    if (nativeActive) { void loadAndPlay(get, set); return; }
     if (get().loading || audio.src.startsWith('blob:')) return;
     const track = current(get()); const at = audio.currentTime; const was = !audio.paused;
     if (track && committedTrackId === track.id) {
@@ -410,10 +491,10 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const eqCustom = get().eqCustom.map((g, j) => j === i ? Math.min(12, Math.max(-12, db)) : g);
     localStorage.setItem('mj-eq-custom', JSON.stringify(eqCustom));
     localStorage.setItem('mj-eq', 'custom');
-    set({ eqCustom, eq: 'custom' }); ensureGraph();
+    set({ eqCustom, eq: 'custom' }); if (nativeActive) void nativePlayer.setEq({ eq: eqCustom }).catch(() => {}); else ensureGraph();
   },
   eq: localStorage.getItem('mj-eq') || 'flat',
-  setEq: (v) => { localStorage.setItem('mj-eq', v); set({ eq: v }); applyEq(v); },
+  setEq: (v) => { localStorage.setItem('mj-eq', v); set({ eq: v }); if (nativeActive) void nativePlayer.setEq({ eq: eqGains() }).catch(() => {}); else applyEq(v); },
   clearError: () => set({ error: null }),
 }));
 

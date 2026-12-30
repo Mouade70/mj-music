@@ -18,6 +18,7 @@ let started = false;
 export function initNative(): void {
   if (started || !isNativeApp()) return;
   started = true;
+  document.documentElement.classList.add('native-app');
   // Route the hardware back button through the same history stack the
   // in-app navigation uses; exit only when there is nothing to pop.
   CapacitorApp.addListener('backButton', ({ canGoBack }) => {

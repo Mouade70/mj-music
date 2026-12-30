@@ -27,7 +27,7 @@ and design on both.
 
 | Platform | Get it |
 | --- | --- |
-| Android (APK) | [Latest release](https://github.com/Mouade70/mj-music/releases/latest) — download `mj-music-3.2.0.apk`, allow installs from your browser, open it |
+| Android (APK) | [Latest release](https://github.com/Mouade70/mj-music/releases/latest) — download `mj-music-3.3.0.apk`, allow installs from your browser, open it |
 | Web / PWA | [mj-music-zeta.vercel.app](https://mj-music-zeta.vercel.app) — install from the browser menu for an app icon and offline shell |
 | iPhone / iPad | Open the web app in Safari, then Share → Add to Home Screen |
 
@@ -129,7 +129,12 @@ npm run build    # typecheck + production build into dist/
 
 ## Build the Android APK
 
-The Android app is a [Capacitor](https://capacitorjs.com) shell around
+The Android app is a [Capacitor](https://capacitorjs.com) shell with a
+native playback engine: ExoPlayer (Media3) runs in a foreground
+MediaSession service, so music keeps playing with the screen off or the
+app swiped away, with lock-screen and notification controls, audio-focus
+handling, a 512 MB stream cache for offline replay, and hardware EQ.
+Local files and in-app downloads play through the same interface.
 the same web build — bundled locally, so the interface works offline
 and only music/API traffic needs the network.
 
