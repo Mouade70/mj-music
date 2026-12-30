@@ -7,13 +7,13 @@ const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
 test('YT stream + Invidious resolve in parallel with caps, not sequentially', () => {
-  assert.match(store, /Promise\.all\(\[\s*resolveYtStream\(videoId, undefined, 5000\)/);
+  assert.match(store, /Promise\.all\(\[\s*resolveYtStream\(videoId, undefined, 4000\)/);
   assert.match(inv, /INVIDIOUS_BUDGET_MS = 5000/);
   assert.match(inv, /Promise\.any\(racers\)/);
 });
 test('stuck-at-0:00 watchdog falls through to next rung', () => {
   assert.match(store, /stream-stall/);
-  assert.match(store, /isYt \? 8000 : 12000/);
+  assert.match(store, /stream-timeout'\)\); \}, 6000\)/); assert.match(store, /ytMatchEligible = track\.source !== 'local' && !url/);
   assert.match(store, /removeAttribute\('crossorigin'\)/);
 });
 test('invidious prefers AAC/mp4a and short cooldown', () => {

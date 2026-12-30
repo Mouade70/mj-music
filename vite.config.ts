@@ -62,7 +62,11 @@ export default defineConfig({
       } as never,
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}'],
-        globIgnores: ['**/splash/**', '**/screenshots/**'],
+        globIgnores: ['**/splash/**', '**/screenshots/**',
+          // Lazy chunks cache on first use (runtime cacheFirst), not precache:
+          '**/Legal-*.js', '**/lottie_light-*.js', '**/flac-*.js', '**/Collab-*.js',
+          '**/local-*.js', '**/Account-*.js', '**/importer-*.js', '**/align-*.js',
+          '**/align.worker-*.js', '**/Wizard-*.js', '**/tunemymusic-*.js', '**/mirror-*.js', '**/match-*.js'],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       },
       devOptions: {enabled: false},

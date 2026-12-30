@@ -46,28 +46,37 @@ async function api<T>(path: string, fresh = false): Promise<T> {
  *  through, so search/artist pages stacked 9s stalls per request. */
 const instanceDownUntil = new Map<string, number>();
 async function apiFetch<T>(path: string): Promise<T> {
-  let lastErr: unknown;
   const ordered = INSTANCES.map((_, i) => INSTANCES[(lastGood + i) % INSTANCES.length]);
   const usable = ordered.filter((b) => (instanceDownUntil.get(b) || 0) <= Date.now());
-  for (const base of usable.length ? usable : ordered) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 6000);
-    try {
-      const res = await fetch(base + path, { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (!json?.success || json.data == null) throw new Error('bad payload');
-      lastGood = INSTANCES.indexOf(base);
-      instanceDownUntil.delete(base);
-      cache.set(path, json.data);
-      return json.data as T;
-    } catch (e) { lastErr = e; instanceDownUntil.set(base, Date.now() + 45_000); } finally {
-      // Always release the timer — including fetch/JSON failures, where
-      // the old success-path clearTimeout was never reached.
-      clearTimeout(timer);
-    }
+  const pool = usable.length ? usable : ordered;
+  // Race instances (Nuclear/OpenSpot provider rotation): sequential
+  // 6s timeouts stacked to 18s when hosts were slow. First valid
+  // answer wins; losers abort. 4s cap per instance.
+  const ctrls = pool.map(() => new AbortController());
+  try {
+    const data = await Promise.any(pool.map(async (base, i) => {
+      const timer = setTimeout(() => ctrls[i].abort(), 4000);
+      try {
+        const res = await fetch(base + path, { signal: ctrls[i].signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json?.success || json.data == null) throw new Error('bad payload');
+        lastGood = INSTANCES.indexOf(base);
+        instanceDownUntil.delete(base);
+        return json.data as T;
+      } catch (e) {
+        if (!ctrls[i].signal.aborted || (e as Error)?.name !== 'AbortError')
+          instanceDownUntil.set(base, Date.now() + 45_000);
+        throw e;
+      } finally { clearTimeout(timer); }
+    }));
+    cache.set(path, data);
+    return data;
+  } catch {
+    throw new Error('All music sources are unreachable');
+  } finally {
+    ctrls.forEach((c) => { try { c.abort(); } catch { /* done */ } });
   }
-  throw lastErr instanceof Error ? lastErr : new Error('All music sources are unreachable');
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

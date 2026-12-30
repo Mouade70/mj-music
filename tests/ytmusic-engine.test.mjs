@@ -288,18 +288,18 @@ test('dedupeAcrossSources: YTM winner keeps Saavn streams, Saavn winner keeps vi
 
 /* ---------- integration: fallback order in store/search ---------- */
 
-test('playback: YTM candidate first, existing ladder behind it, unavailable last', () => {
+test('playback: direct stream first, YT fallback, unavailable last', () => {
   const store = read('src/store.ts');
   const ytFirst = store.indexOf('pushCand(ytUrl)');
-  const ladder = store.indexOf('cappedCandidates(track, get().quality).forEach(pushCand)');
+  const ladder = store.indexOf('cappedCandidates(track, get().quality).slice(0, 2).forEach(pushCand)');
   const unavailable = store.lastIndexOf("error: 'unavailable'");
-  assert.ok(ytFirst > 0 && ladder > ytFirst, 'YTM stream tried before Saavn qualities');
+  assert.ok(ytFirst > 0 && ladder > 0 && ladder < ytFirst, 'direct Saavn stream before YT fallback');
   assert.ok(unavailable > ladder, 'unavailable only after ladder');
   assert.match(store, /matchYtVideo\(track\)/);
   assert.match(store, /ytRadio\(t, 24\)/);
   assert.match(store, /ytRadio\(track, 20\)/);
   // Downloads/local keep priority: YTM only when no blob resolved.
-  assert.match(store, /!url\?\.startsWith\('blob:'\)/);
+  assert.match(store, /ytMatchEligible = track\.source !== 'local' && !url/);
 });
 
 test('search merges YTM and keeps registry/artwork pipeline; browse falls back', () => {

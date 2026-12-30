@@ -147,8 +147,7 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
     // that has not STARTED in 8s is dead for this phone — move the
     // ladder on (next copy / official embed) instead of sitting at
     // 0:00 with a pause icon (Adele, 2026-12-30).
-    const isYt = /googlevideo\.com/.test(url);
-    const timer = setTimeout(() => { cleanup(); reject(new Error('stream-timeout')); }, isYt ? 8000 : 12000);
+    const timer = setTimeout(() => { cleanup(); reject(new Error('stream-timeout')); }, 6000);
     const onError = () => { cleanup(); reject(new Error('stream-error')); };
     const cleanup = () => { clearTimeout(timer); audio.removeEventListener('error', onError); };
     audio.addEventListener('error', onError);
@@ -158,7 +157,7 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
       // progress within 3.5s, else treat as a stall and fall
       // through to the next rung instead of fake-playing silence.
       const startAt = audio.currentTime;
-      const deadline = Date.now() + 3500;
+      const deadline = Date.now() + 2500;
       const check = () => {
         if (!playbackGuard.isCurrent(req)) { cleanup(); resolve(); return; }
         if (audio.currentTime > startAt + 0.05 || audio.ended) { cleanup(); resolve(); return; }
@@ -355,13 +354,14 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   // player never enter this ladder.
   let ytUrl: string | null = null;
   let ytVideoId: string | null = null;
-  const ytMatchEligible = track.source !== 'local' && !url?.startsWith('blob:')
+  // SIMPLIFIED ENGINE (2026-12-30): a track with its own direct
+  // stream (Saavn/Audius/blob) plays THAT immediately — no YouTube
+  // match/resolve wait, no same-title video preempting the exact
+  // recording the user tapped. YouTube is only for tracks with no
+  // direct stream (catalogue fill) and as failure fallback (round 3).
+  const ytMatchEligible = track.source !== 'local' && !url
     && !nativePlayerAvailable();
   const ytDirectEligible = ytMatchEligible && get().eq === 'flat' && !eqCtx;
-  // Wrong-song fix (2026-12-30): a track that CARRIED its videoId
-  // (album/artist catalogue fill) has YouTube identity proof; a
-  // Saavn/Audius same-title copy must not preempt it.
-  const carriedYtId = !!track.ytVideoId;
   let invUrl: string | null = null;
   if (ytMatchEligible) {
     const videoId = await matchYtVideo(track).catch(() => null);
@@ -375,10 +375,8 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
         // them together; total pre-play wait is the slower of the
         // two, bounded at 5s, then the ladder/embed takes over.
         const [stream, inv] = await Promise.all([
-          resolveYtStream(videoId, undefined, 5000).catch(() => null),
-          (!url || carriedYtId)
-            ? invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null)
-            : Promise.resolve(null),
+          resolveYtStream(videoId, undefined, 4000).catch(() => null),
+          invidiousAudioUrl(videoId, isLowDataActive()).catch(() => null),
         ]);
         if (stale()) return;
         if (stream?.url) ytUrl = stream.url;
@@ -437,10 +435,8 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
   if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
   else {
-    pushCand(ytUrl); // YTM stream first
-    if (carriedYtId) pushCand(invUrl); // exact video before any copy
-    cappedCandidates(track, get().quality).forEach(pushCand);
-    if (!carriedYtId) pushCand(invUrl);
+    cappedCandidates(track, get().quality).slice(0, 2).forEach(pushCand); // chosen + one lighter
+    pushCand(ytUrl); pushCand(invUrl); // only set when no direct stream existed
   }
   pushCand(url);
   let played = false;

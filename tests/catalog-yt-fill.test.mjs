@@ -186,7 +186,7 @@ test('album/artist pages fill from YTM; playback uses videoId via Invidious/embe
   const store = read('src/store.ts');
   assert.match(store, /ytMatchEligible/);
   assert.match(store, /ytDirectEligible/);
-  assert.match(store, /\(!url \|\| carriedYtId\)\s*\n?\s*\? invidiousAudioUrl\(videoId/);
+  assert.match(store, /invidiousAudioUrl\(videoId, isLowDataActive\(\)\)/);
   assert.match(store, /invidiousAudioUrl\(videoId/);
   assert.match(store, /startEmbed\(get, set, track, ytVideoId, req\)/);
   const ytmusic = read('src/engine/ytmusic.ts');
@@ -211,6 +211,6 @@ test('strict match: near-title / fuzzy-artist / wrong-album strangers rejected',
   assert.ok(yt.ytMatchScore(exact, want.title, want.artist, want.duration, want.album)
     > yt.ytMatchScore(wrongAlbum, want.title, want.artist, want.duration, want.album));
   const store = read('src/store.ts');
-  assert.match(store, /carriedYtId/);
+  assert.match(store, /SIMPLIFIED ENGINE/);
   assert.ok(store.indexOf('invidiousAudioUrl(videoId') < store.indexOf('audiusMatch(track.title'));
 });

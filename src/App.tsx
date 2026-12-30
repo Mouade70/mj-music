@@ -940,8 +940,8 @@ function ListenNow(ctx: Ctx) {
   const retry = () => setRetryKey((k) => k + 1);
   const chart = useLive(() => loadChart(country), [country, retryKey],
     { key: `chart:${country}:20`, freshMs: retryKey ? 0 : 300_000 });
-  const made = useLive(() => madeForYou(), [], { key: 'home-made' });
-  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
+  const made = useLive(() => madeForYou(), [], { key: 'home-made', freshMs: 1_800_000 });
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(12).toArray()).map((r) => r.track)), [], { key: 'home-recent', freshMs: 300_000 });
   const albums = useLive(() => searchAlbums('new album 2026', 14).then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))).catch(async () =>
     ((await (await fetch('/data/fallback.json')).json()).albums || []).map(mapAlbum)),
     [retryKey], { key: 'new-albums', freshMs: retryKey ? 0 : 1_800_000 });
@@ -955,7 +955,7 @@ function ListenNow(ctx: Ctx) {
       ((await (await fetch('/data/fallback.json')).json()).artists || []).map(mapArtist));
     const seen = new Set<string>();
     return enrichArtistArtwork(found.filter((x: Artist) => { const k = x.name.toLowerCase(); if (junk.test(x.name) || seen.has(k)) return false; seen.add(k); return true; }));
-  }, [chart.data, retryKey], { key: `home-artists:${country}`, freshMs: retryKey ? 0 : undefined });
+  }, [chart.data, retryKey], { key: `home-artists:${country}`, freshMs: retryKey ? 0 : 1_800_000 });
   const hero = chart.data?.[0];
   const play = usePlayer((s) => s.playTrack);
   const hour = new Date().getHours();
@@ -1259,7 +1259,7 @@ function Library(ctx: Ctx) {
     return pls.map((x) => ({ ...x,
       tracks: x.tracks.map((tr, i) => (i < 4 && byId.get(tr.id)) || tr) }));
   }, [refresh], { key: 'library-playlists' });
-  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), [], { key: 'home-recent' });
+  const recent = useLive(async () => enrichArtwork((await db.history.orderBy('at').reverse().limit(10).toArray()).map((r) => r.track)), [], { key: 'home-recent', freshMs: 300_000 });
   const [creating, setCreating] = useState(false);
   const items = [
     { icon: 'heart', label: t.favorites, go: () => ctx.go({ name: 'favorites' }) },

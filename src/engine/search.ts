@@ -96,7 +96,7 @@ export interface SearchResult {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-async function fetchJson(url: string, ms = 9000): Promise<any> {
+async function fetchJson(url: string, ms = 4000): Promise<any> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -149,7 +149,7 @@ export async function searchItunesRefs(query: string, limit = 15): Promise<RefTr
 }
 
 /** Deezer JSONP read (browser) — api.deezer.com sends no CORS header. */
-function deezerJsonp(url: string, ms = 9000): Promise<any> {
+function deezerJsonp(url: string, ms = 4000): Promise<any> {
   return new Promise((resolve, reject) => {
     const cb = `__mjDeezerSearch${Date.now()}${Math.floor(Math.random() * 1e6)}`;
     const script = document.createElement('script');
@@ -342,7 +342,7 @@ export function verifyAgainstRefs(tracks: EnrichedTrack[], refs: RefTrack[]): En
 export function dedupeAcrossSources(tracks: EnrichedTrack[]): EnrichedTrack[] {
   const kept: EnrichedTrack[] = [];
   const quality = (t: EnrichedTrack) =>
-    (t.verified ? 4 : 0) + (t.source === 'ytmusic' ? 3 : t.source === 'saavn' ? 2 : 0)
+    (t.verified ? 4 : 0) + (t.source === 'saavn' ? 3 : t.source === 'ytmusic' ? 1 : 0) // direct-stream identity wins; YT id is fallback only
     + Math.min(1, (t.playCount || 0) / 1e7);
   // Whichever row wins, keep every playback route the duplicate had:
   // YTM videoId (tried first) AND Saavn streams / Audius URL (the
@@ -525,7 +525,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     // and search is exactly as before. Skipped in low-data mode.
     isLowDataActive()
       ? Promise.resolve({ tracks: [], artists: [], albums: [] } as YtSearchResult)
-      : withDeadline(searchYtMusic(q, 'all'), 6000,
+      : withDeadline(searchYtMusic(q, 'all'), 4000,
           { tracks: [], artists: [], albums: [] } as YtSearchResult),
   ]);
   const [saavnR, audiusR, itunesR, deezerR, mbR, albumsR, artistsR, playlistsR, ytmR] = settled;
@@ -545,7 +545,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // Artist intent: ListenBrainz most-listened recordings join the refs
   // (real-listener popularity) — bounded, fails soft.
   if (intent.kind === 'artist' && intent.artist) {
-    const lb = await withDeadline(listenbrainzTopRecordings(intent.artist, 15), 2500, []);
+    const lb = await withDeadline(listenbrainzTopRecordings(intent.artist, 15), 1200, []);
     if (lb.length) refs = [...refs, ...lb.map((r, i): RefTrack => ({
       title: r.title, artist: r.artist, cover: '', duration: 0,
       explicit: 'unknown', rank: 800_000 - i * 10_000, source: 'listenbrainz',
@@ -617,7 +617,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     if (missing.length) {
       const found: (EnrichedTrack | null)[] = new Array(missing.length).fill(null);
       let nextRef = 0;
-      await Promise.all(Array.from({ length: Math.min(4, missing.length) }, async () => {
+      await withDeadline(Promise.all(Array.from({ length: Math.min(4, missing.length) }, async () => {
         while (nextRef < missing.length) {
           const i = nextRef++;
           const ref = missing[i];
@@ -635,7 +635,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
           }
           found[i] = verified[0] || null;
         }
-      }));
+      })), 4000, []); // partial discovery ships; search never waits on every ref
       const extra = found.filter((t): t is EnrichedTrack => !!t);
       if (extra.length) {
         playable = verifyAgainstRefs(dedupeAcrossSources([...playable, ...extra]), refs);
@@ -647,10 +647,10 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       // (Bande organisée is a 13 Organisé row, not a Jul search row).
       // The artist's official most-listened list knows them; discover
       // playable credited originals from it, as the artist page does.
-      const official = await withDeadline(fetchOfficialArtist(intentArtist), 4000, null);
+      const official = await withDeadline(fetchOfficialArtist(intentArtist), 2500, null);
       if (official?.topTracks.length) {
         const discovered = await withDeadline(
-          discoverArtistSongs(intentArtist, official.topTracks), 8000, [] as Track[]);
+          discoverArtistSongs(intentArtist, official.topTracks), 4000, [] as Track[]);
         if (discovered.length) {
           starvedRescue = verifyAgainstRefs(discovered as EnrichedTrack[], refs);
           playable = verifyAgainstRefs(
@@ -664,7 +664,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     if (intent.kind === 'artist-song' && intent.artist && intent.title &&
         !playable.some((t) => t.verified && coreTitle(t.title) === coreTitle(intent.title!)
           && primaryArtist(t.artist) === primaryArtist(intent.artist!))) {
-      const own = await withDeadline(searchSongs(intent.artist, 15), 4000, [] as Track[]);
+      const own = await withDeadline(searchSongs(intent.artist, 15), 2500, [] as Track[]);
       const ownVerified = verifyAgainstRefs(keepOriginals(own, q), refs)
         .filter((t) => primaryArtist(t.artist) === primaryArtist(intent.artist!));
       if (ownVerified.length)
@@ -684,7 +684,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   ]), 2500, new Map());
   playable = await withDeadline(
     filterToRegistry(playable.slice(0, 60), { query: q, explicitArtistQuery: true }),
-    3000,
+    1800,
     playable.filter((t) => (t.verified && (t.verifiedBy || []).length) || refs.some((r) => artistKey(r.artist) === artistKey(t.artist))),
   );
   // Registry judges the primary artist and can drop a rescued collab
@@ -773,7 +773,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     // card opens the real artist page. Only when Saavn truly has no
     // row does a `ref:` id ship — and getArtist builds a real page
     // from the official discography for those, never a blank one.
-    const resolved = await withDeadline(resolveArtistByName(intent.artist), 3500, null);
+    const resolved = await withDeadline(resolveArtistByName(intent.artist), 2000, null);
     regArtists.unshift(resolved
       ? { ...resolved, name: intent.artist, cover: resolved.cover || refCover }
       : { id: `ref:${encodeURIComponent(intent.artist)}`, name: intent.artist, cover: refCover });
@@ -783,15 +783,15 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // slice, with a deadline — artwork must never delay results by 10s.
   const needArt = tracks.filter((t) => !t.cover || /ytimg|youtube\.com\/vi/.test(t.cover)).slice(0, 15);
   const enriched = needArt.length
-    ? await withDeadline(enrichArtwork(needArt), 1800, needArt)
+    ? await withDeadline(enrichArtwork(needArt), 900, needArt)
     : [];
   const byId = new Map(enriched.map((t) => [t.id, t]));
   const artTracks = tracks.map((t) => byId.get(t.id) || t);
   const artOfficial = official.map((t) => byId.get(t.id) || t);
   const artMore = more.map((t) => byId.get(t.id) || t);
   const [artAlbums, enrichedArtists] = await Promise.all([
-    withDeadline(enrichAlbumArtwork(regAlbums), 1500, regAlbums),
-    withDeadline(enrichArtistArtwork(regArtists), 1500, regArtists),
+    withDeadline(enrichAlbumArtwork(regAlbums), 700, regAlbums),
+    withDeadline(enrichArtistArtwork(regArtists), 700, regArtists),
   ]);
   // No official portrait (e.g. RFK): the artist's own song cover beats a
   // giant empty microphone placeholder.
