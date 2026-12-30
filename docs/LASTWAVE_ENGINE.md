@@ -133,3 +133,31 @@ browser ──GET /api/ytmusic?action=…──▶ Vercel route (api/ytmusic.js)
    full-length, radio queues YTM rows, Jul/Adele pages show the
    fuller discography — and background playback of a googlevideo
    stream survives screen-off in the installed PWA.
+
+## Update 2026-12-30 (later): GVS wall probe + official embed rung
+
+Inspired by Metrolist/OuterTune (GPL-3.0, read as reference only),
+yt-dlp's PO-token guide and bgutil: plain ANDROID/IOS InnerTube
+clients answer OK with direct formats where VISIONOS is bot-blocked,
+but their googlevideo URLs hit the **GVS 1 MiB wall** without a PO
+token (measured: 206 at byte 0, 403 at 1 MiB and at 75% seek;
+`&range=` param does not bypass). PO tokens are platform-bound
+(BotGuard web / DroidGuard Android / iOSGuard) and stream URLs are
+IP-bound in `sparams`, so a Vercel-minted URL is not a reliable
+browser stream. Embedded-player clients (WEB_EMBEDDED_PLAYER,
+TVHTML5_SIMPLY_EMBEDDED_PLAYER) returned no streams logged-out.
+
+Implemented instead:
+- ANDROID/IOS added at the end of the server ladder, and **every**
+  winning format is probe-validated past 1 MiB (`streamWalled`);
+  a walled URL is rejected as `bot_blocked` instead of dying
+  mid-song. A bot-blocked client is retried once without
+  visitorData (a flagged server-minted visitorData can poison it).
+- **Official YouTube IFrame embed** (`src/engine/ytEmbed.ts`) as the
+  final playback rung in the web player: when no direct stream can
+  play a track with a YouTube videoId, the embed plays it from the
+  user's own IP — full song, visible player (large in Now Playing,
+  small floating otherwise), play/pause/seek/next/repeat wired to
+  the store. Limits: ads as served, no background/lock-screen
+  guarantee, no EQ/downloads, embed-disabled videos (101/150)
+  still surface as unavailable.

@@ -10,10 +10,11 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 /* ---------- server: client ladder ---------- */
 
-test('player client ladder order is VISIONOS 0.1 -> 1.02 -> ANDROID_VR -> TVHTML5_SIMPLY -> IOS_PRODUCER', () => {
+test('player client ladder: LastWave order, ANDROID/IOS last (GVS 1MiB wall without PO token)', () => {
   assert.deepEqual(api.PLAYER_CLIENTS.map((c) => `${c.name} ${c.version}`), [
     'VISIONOS 0.1', 'VISIONOS 1.02', 'ANDROID_VR 1.65.10',
     'TVHTML5_SIMPLY 1.0', 'IOS_PRODUCER 0.10',
+    'ANDROID 20.10.38', 'IOS 20.10.4',
   ]);
 });
 

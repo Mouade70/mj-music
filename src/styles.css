@@ -3370,3 +3370,9 @@ html.mj-lite .card:hover,html.mj-lite .album-card:hover{transform:none}
 html.mj-lite .np-bg,html.mj-lite .now-bg{animation:none}
 html.mj-lite .card,html.mj-lite .album-card,html.mj-lite .artist-card,
 html.mj-lite .card-art img,html.mj-lite .row{transition:none}
+
+/* Official YouTube embed (last playback rung, user-IP playback) */
+.yt-embed-wrap{display:none;position:fixed;z-index:90;right:12px;bottom:calc(148px + env(safe-area-inset-bottom));width:176px;aspect-ratio:16/9;border-radius:14px;overflow:hidden;background:#000;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.yt-embed-wrap.active{display:block}
+.yt-embed-wrap.large{left:50%;right:auto;transform:translateX(-50%);bottom:auto;top:calc(72px + env(safe-area-inset-top));width:min(92vw,560px);z-index:120}
+.yt-embed-wrap iframe{width:100%;height:100%;border:0;display:block}

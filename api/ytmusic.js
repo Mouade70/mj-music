@@ -53,8 +53,13 @@ export function rateLimit(ip, now = Date.now()) {
 // be rotated without a code change.
 const envKey = (name, fallback) => process.env[name] || fallback;
 
-// Playback client ladder, in order. Token-free / no-cipher clients
-// first, progressive muxed last — the ordering LastWave documents.
+// Playback client ladder, in order (LastWave ordering, then plain
+// ANDROID/IOS last). Measured 2026-12-30: ANDROID/IOS answer OK with
+// direct formats even where VISIONOS is bot-blocked, BUT their
+// googlevideo URLs hit the GVS 1 MiB wall without a PO token
+// (403 past ~1 MiB) — so every winning format is probe-validated
+// past 1 MiB below before it is returned, and a walled URL is
+// treated as bot_blocked, never handed to the player to die mid-song.
 export const PLAYER_CLIENTS = [
   {
     id: 'VISIONOS_0_1', name: 'VISIONOS', version: '0.1', clientId: '101',
@@ -89,6 +94,20 @@ export const PLAYER_CLIENTS = [
     userAgent: 'com.google.ios.youtubeproducer/0.10 (iPhone16,2; U; CPU iOS 18_6_2 like Mac OS X;)',
     osName: 'iPhone', osVersion: '18.6.2.22G100', deviceMake: 'Apple', deviceModel: 'iPhone16,2',
     musicEndpoint: false, progressiveOnly: true,
+  },
+  {
+    id: 'ANDROID', name: 'ANDROID', version: '20.10.38', clientId: '3',
+    apiKey: envKey('YTM_ANDROID_KEY', 'AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w'),
+    userAgent: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+    osName: 'Android', osVersion: '14', androidSdkVersion: 34,
+    musicEndpoint: false,
+  },
+  {
+    id: 'IOS', name: 'IOS', version: '20.10.4', clientId: '5',
+    apiKey: envKey('YTM_IOS_KEY', 'AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc'),
+    userAgent: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X;)',
+    osName: 'iPhone', osVersion: '18.0', deviceMake: 'Apple', deviceModel: 'iPhone16,2',
+    musicEndpoint: false,
   },
 ];
 
@@ -301,6 +320,7 @@ export function pickAudioFormat(json, quality = 'high') {
     mimeType: String(f.mimeType || '').split(';')[0] || null,
     itag: f.itag ?? null,
     duration: Number(json?.videoDetails?.lengthSeconds) || null,
+    contentLength: Number(f.contentLength) || null,
     expiresAt,
     title: json?.videoDetails?.title || null,
     artist: (json?.videoDetails?.author || '').replace(/\s*-\s*Topic$/i, '') || null,
@@ -542,6 +562,25 @@ async function actionSearch(fetchImpl, query, filter) {
   return { ok: true, ...parseSearchResponse(json) };
 }
 
+/** True when the stream URL 403s past the GVS 1 MiB wall. Probes at
+ *  ~75% of the file (or 2 MiB when size unknown); only a 403 counts
+ *  as walled — transient probe failures never reject a good URL. */
+export async function streamWalled(fetchImpl, format) {
+  const at = format.contentLength > 2_097_152
+    ? Math.floor(format.contentLength * 0.75) : 2_097_152;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetchImpl(format.url, {
+        headers: { Range: `bytes=${at}-${at + 1023}` }, signal: ctrl.signal,
+      });
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      return res.status === 403;
+    } finally { clearTimeout(timer); }
+  } catch { return false; }
+}
+
 export async function resolvePlayer(fetchImpl, videoId, quality = 'high') {
   const boot = await bootstrap(fetchImpl);
   const attempts = [];
@@ -556,15 +595,31 @@ export async function resolvePlayer(fetchImpl, videoId, quality = 'high') {
     }
     if (Date.now() > deadline) break;
     try {
-      const json = await innertube(fetchImpl, client, 'player', {
+      const playerBody = {
         videoId,
         playbackContext: { contentPlaybackContext: { signatureTimestamp: 20000 } },
         racyCheckOk: true,
         contentCheckOk: true,
-      }, boot.visitorData, 5000);
-      const verdict = classifyPlayability(json);
+      };
+      let json = await innertube(fetchImpl, client, 'player', playerBody, boot.visitorData, 5000);
+      let verdict = classifyPlayability(json);
+      // A visitorData minted on the (possibly flagged) server page can
+      // poison an otherwise healthy client: one retry without it
+      // before giving up on this client.
+      if (verdict === 'bot_blocked' && boot.visitorData && Date.now() <= deadline) {
+        json = await innertube(fetchImpl, client, 'player', playerBody, null, 5000);
+        verdict = classifyPlayability(json);
+      }
       if (verdict === 'ok') {
         const format = pickAudioFormat(json, quality);
+        if (format && await streamWalled(fetchImpl, format)) {
+          // GVS 1 MiB wall: URL answers at byte 0 but 403s past
+          // ~1 MiB (no PO token). Reject it here instead of letting
+          // the song die a minute in.
+          attempts.push({ client: client.id, result: 'gvs_wall' });
+          sawBotBlock = true; coolDownClient(client.id);
+          continue;
+        }
         if (format) {
           attempts.push({ client: client.id, result: 'ok' });
           return { ok: true, client: client.id, ...format, attempts };

@@ -18,12 +18,20 @@ import {
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
 import { matchYtVideo, resolveYtStream, ytRadio } from './engine/ytmusic';
+import {
+  setYtEmbedEvents, ytEmbedPlay, ytEmbedPause, ytEmbedResume,
+  ytEmbedSeek, ytEmbedStop, ytEmbedTime,
+} from './engine/ytEmbed';
 
 export type Repeat = 'off' | 'all' | 'one';
 interface PlayerState {
   queue: Track[]; index: number; playing: boolean; loading: boolean;
   position: number; duration: number; shuffle: boolean; repeat: Repeat;
   quality: Quality; error: string | null; radio: boolean;
+  /** Official YouTube embed is the active playback surface (last
+   *  ladder rung; plays from the user's IP). App renders the visible
+   *  embed player while this is set. */
+  embedVideoId: string | null;
   /** Low-data: mode is the user's Auto/On/Off choice, active is the
    *  resolved state, effectiveQuality is quality capped at 96kbps
    *  while active (the saved preference itself is never rewritten). */
@@ -220,6 +228,64 @@ function startNativeSync(get: () => PlayerState, set: (p: Partial<PlayerState>) 
   }, 500);
   void get;
 }
+let embedPoll: ReturnType<typeof setInterval> | null = null;
+function stopEmbed(set: (p: Partial<PlayerState>) => void) {
+  if (embedPoll) { clearInterval(embedPoll); embedPoll = null; }
+  ytEmbedStop();
+  if (usePlayer.getState().embedVideoId) set({ embedVideoId: null });
+}
+/** Last ladder rung: official YouTube embed (user-IP playback).
+ *  Returns true when the embed took over; embed-disabled videos
+ *  surface through onError and mark the track unavailable. */
+async function startEmbed(
+  get: () => PlayerState, set: (p: Partial<PlayerState>) => void,
+  track: Track, videoId: string, req: number,
+): Promise<boolean> {
+  const stale = () => !playbackGuard.isCurrent(req);
+  setYtEmbedEvents({
+    onState: (st) => {
+      if (stale() || current(get())?.id !== track.id) return;
+      if (st === 'playing') {
+        intendedPlaying = true;
+        set({ playing: true, loading: false, error: null });
+        setMediaPlaybackState('playing');
+      } else if (st === 'paused') {
+        if (intendedPlaying) set({ playing: false });
+      } else if (st === 'buffering') set({ loading: true });
+      else if (st === 'ended') {
+        if (get().repeat === 'one') { ytEmbedSeek(0); ytEmbedResume(); }
+        else get().next(true);
+      }
+    },
+    onError: () => {
+      if (stale() || current(get())?.id !== track.id) return;
+      stopEmbed(set);
+      intendedPlaying = false;
+      set({ playing: false, loading: false, error: 'unavailable' });
+      setMediaPlaybackState('none');
+    },
+  });
+  try {
+    audio.pause();
+    set({ embedVideoId: videoId, loading: true, error: null });
+    await ytEmbedPlay(videoId);
+    if (stale()) { stopEmbed(set); return false; }
+    committedToken = req; committedTrackId = track.id; committedSrc = '';
+    addHistory(track); logEvent('play', track);
+    updateMediaSession(track);
+    failures = 0;
+    if (embedPoll) clearInterval(embedPoll);
+    embedPoll = setInterval(() => {
+      if (!get().embedVideoId) { if (embedPoll) clearInterval(embedPoll); embedPoll = null; return; }
+      const t = ytEmbedTime();
+      set({ position: t.position, ...(t.duration ? { duration: t.duration } : {}) });
+    }, 500);
+    return true;
+  } catch {
+    if (!stale()) stopEmbed(set);
+    return false;
+  }
+}
 async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
   loadInFlightCount++;
   try { await loadAndPlayInner(get, set); }
@@ -230,6 +296,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   const s = get(); const track = current(s);
   if (!track) return;
   intendedPlaying = true;
+  stopEmbed(set);
   const stale = () => !playbackGuard.isCurrent(req);
   set({ loading: true, error: null, position: 0, duration: track.duration || 0,
     ...(track.loop ? { repeat: 'one' as Repeat } : {}) });
@@ -268,19 +335,25 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
   // graph is active (googlevideo streams are not CORS-clean, so EQ
   // would silence them; Saavn/Audius keep EQ working).
   let ytUrl: string | null = null;
+  let ytVideoId: string | null = null;
   const ytEligible = track.source !== 'local' && !url?.startsWith('blob:')
     && !nativePlayerAvailable() && get().eq === 'flat' && !eqCtx;
   if (ytEligible) {
     const videoId = await matchYtVideo(track).catch(() => null);
     if (stale()) return;
     if (videoId) {
+      ytVideoId = videoId;
       const stream = await resolveYtStream(videoId).catch(() => null);
       if (stale()) return;
       if (stream?.url) ytUrl = stream.url;
     }
   }
   if (!url && ytUrl) url = ytUrl;
-  if (!url) { intendedPlaying = false; set({ loading: false, playing: false, error: 'unavailable' }); setMediaPlaybackState('none'); return; }
+  if (!url) {
+    if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) return;
+    if (stale()) return;
+    intendedPlaying = false; set({ loading: false, playing: false, error: 'unavailable' }); setMediaPlaybackState('none'); return;
+  }
   // MM003: restore the persisted EQ preset before assigning src, so the
   // graph/crossOrigin are in place for this resource from the first byte.
   if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
@@ -368,6 +441,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       const videoId = await matchYtVideo(track).catch(() => null);
       if (stale()) return;
       if (videoId) {
+        ytVideoId = videoId;
         const stream = await resolveYtStream(videoId).catch(() => null);
         if (stale()) return;
         if (stream?.url && !tried.has(stream.url)) pushCand(stream.url);
@@ -380,6 +454,8 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     set({ playing: true, loading: false }); failures = 0;
     setMediaPlaybackState('playing'); updatePositionState();
     preloadNext(get);
+  } else if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) {
+    // Official embed took over (user-IP YouTube playback).
   } else {
     intendedPlaying = false;
     set({ playing: false, loading: false, error: 'unavailable' });
@@ -488,7 +564,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   lowDataMode: getLowDataState().mode, lowDataActive: isLowDataActive(),
   effectiveQuality: cappedQuality((localStorage.getItem('mj-quality') as Quality) || '160kbps'),
   setLowDataMode: (m) => setLowDataModePref(m),
-  error: null, radio: false,
+  error: null, radio: false, embedVideoId: null,
   playTracks: (tracks, start = 0, shuffle = false) => {
     if (!tracks.length) return;
     radioGuard.invalidate(); // pending radio work belongs to the old queue
@@ -510,6 +586,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   play: () => {
     intendedPlaying = true;
+    if (get().embedVideoId) { ytEmbedResume(); set({ playing: true }); return; }
     const track = current(get());
     if (!track) return;
     if (get().loading) return; // a load for the current track is in flight
@@ -543,6 +620,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     // Invalidate any in-flight load so it cannot start playing after the
     // user (or MediaSession) asked for silence.
     playbackGuard.invalidate();
+    if (get().embedVideoId) ytEmbedPause();
     if (nativeActive) void nativePlayer.pause().catch(() => {});
     audio.pause();
     set({ playing: false, loading: false });
@@ -550,6 +628,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   toggle: () => {
     if (!current(get())) return;
+    if (get().embedVideoId) { if (get().playing) get().pause(); else get().play(); return; }
     if (get().loading || get().playing || !audio.paused) get().pause();
     else get().play();
   },
@@ -558,7 +637,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (nativeActive && !auto) { void nativePlayer.next().catch(() => {}); return; }
     if (order.length !== s.queue.length || !order.includes(s.index)) rebuildOrder(get);
     if (!auto && audio.currentTime < 30 && audio.currentTime > 2) logEvent('skip', current(s));
-    if (auto && s.repeat === 'one') { audio.currentTime = 0; void audio.play().catch(() => {}); return; }
+    if (auto && s.repeat === 'one') { if (s.embedVideoId) { ytEmbedSeek(0); ytEmbedResume(); } else { audio.currentTime = 0; void audio.play().catch(() => {}); } return; }
     const pos = order.indexOf(s.index);
     let nextIdx: number | undefined = order[pos + 1];
     if (nextIdx == null) {
@@ -581,6 +660,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   },
   seek: (sec) => {
     if (!Number.isFinite(sec)) return;
+    if (get().embedVideoId) { ytEmbedSeek(sec); set({ position: Math.max(0, sec) }); return; }
     if (nativeActive) { void nativePlayer.seek({ seconds: Math.max(0, sec) }).catch(() => {}); set({ position: Math.max(0, sec) }); return; }
     const max = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : sec;
     const at = Math.min(Math.max(0, sec), max);

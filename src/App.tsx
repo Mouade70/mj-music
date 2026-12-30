@@ -613,9 +613,24 @@ export default function App() {
         </div>
       </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={closeNow} openMenu={openMenu} />}
+      <YtEmbedPlayer nowOpen={nowOpen} />
       {!profile && <AuthGate t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
       <Suspense fallback={null}><DeleteAccountGate lang={lang} /></Suspense>
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={closeMenu} onOpenLyrics={openLyrics} />}
+    </div>
+  );
+}
+
+/* Official YouTube embed surface (last playback rung). Always in the
+   DOM so the IFrame API can attach; visible only while embed playback
+   is active — large over Now Playing, small floating otherwise.
+   Never hidden while playing: the embed terms require visibility. */
+function YtEmbedPlayer({ nowOpen }: { nowOpen: boolean }) {
+  const embedVideoId = usePlayer((s) => s.embedVideoId);
+  return (
+    <div className={`yt-embed-wrap${embedVideoId ? ' active' : ''}${nowOpen ? ' large' : ''}`}
+      aria-hidden={!embedVideoId}>
+      <div id="mj-yt-embed" />
     </div>
   );
 }
