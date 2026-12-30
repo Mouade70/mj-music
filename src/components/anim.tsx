@@ -11,9 +11,8 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getLowDataState, subscribeLowData } from '../engine/lowdata';
 import ringSvg from './spinners/180-ring-with-bg.svg?raw';
 import barsSvg from './spinners/bars-scale-middle.svg?raw';
-import emptyAnim from './anim/empty.json';
-import successAnim from './anim/success.json';
-import musicAnim from './anim/music.json';
+// Animation JSONs (~16KB) load with the player, per kind, only when
+// a LottieView actually mounts — Spinner (the common case) pays 0.
 
 export function Spinner({ size = 20, bars = false, label }: {
   size?: number; bars?: boolean; label?: string;
@@ -26,7 +25,11 @@ export function Spinner({ size = 20, bars = false, label }: {
   );
 }
 
-const ANIMS = { empty: emptyAnim, success: successAnim, music: musicAnim } as const;
+const ANIMS = {
+  empty: () => import('./anim/empty.json'),
+  success: () => import('./anim/success.json'),
+  music: () => import('./anim/music.json'),
+} as const;
 export type AnimKind = keyof typeof ANIMS;
 
 export function LottieView({ kind, size = 160, loop, label }: {
@@ -42,8 +45,8 @@ export function LottieView({ kind, size = 160, loop, label }: {
     let anim: { destroy: () => void } | undefined;
     let cancelled = false;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    import('lottie-web/build/player/lottie_light')
-      .then((mod) => {
+    Promise.all([import('lottie-web/build/player/lottie_light'), ANIMS[kind]()])
+      .then(([mod, animJson]) => {
         if (cancelled || !ref.current) return;
         const lottie = (mod as { default: typeof import('lottie-web').default }).default;
         const a = lottie.loadAnimation({
@@ -51,7 +54,7 @@ export function LottieView({ kind, size = 160, loop, label }: {
           renderer: 'svg',
           loop: loop ?? kind !== 'success',
           autoplay: !reduced,
-          animationData: structuredClone(ANIMS[kind]),
+          animationData: structuredClone(animJson.default),
         });
         if (reduced) a.goToAndStop(kind === 'success' ? 74 : 0, true);
         anim = a;

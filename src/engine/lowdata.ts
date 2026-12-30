@@ -14,7 +14,7 @@
 //    at light sizes, prefetch is skipped, and html.mj-low-data kills
 //    backdrop blur / decorative animation in styles.css.
 //  - html.mj-lite is the smoothness twin: low-data OR a low-end
-//    device (<=2 cores / <=2GB RAM) — Lottie and Liquid Glass are
+//    device (weak CPU/RAM, see isLowEndSpecs) — Lottie/Liquid Glass are
 //    skipped entirely there, not just CSS-hidden.
 export type LowDataMode = 'auto' | 'on' | 'off';
 export type LowDataReason =
@@ -119,12 +119,20 @@ function currentConnection(): ConnectionLike | null {
   } catch { return null; }
 }
 
+/** Pure low-end classification (exported for tests): very weak
+ *  devices, or weak CPU + weak RAM together. A mid phone (8 cores /
+ *  4GB bucket) stays full-fat; a 4-core/4GB budget phone goes lite
+ *  (no Liquid Glass, no Lottie, no backdrop blur) instead of janking. */
+export function isLowEndSpecs(cores: number, memGb: number): boolean {
+  return (cores > 0 && cores <= 2) || (memGb > 0 && memGb <= 2)
+    || (cores > 0 && cores <= 4 && memGb > 0 && memGb <= 4);
+}
 function isLowEndDevice(): boolean {
   try {
     if (typeof navigator === 'undefined') return false;
-    const cores = navigator.hardwareConcurrency || 0;
-    const mem = (navigator as { deviceMemory?: number }).deviceMemory || 0;
-    return (cores > 0 && cores <= 2) || (mem > 0 && mem <= 2);
+    return isLowEndSpecs(
+      navigator.hardwareConcurrency || 0,
+      (navigator as { deviceMemory?: number }).deviceMemory || 0);
   } catch { return false; }
 }
 

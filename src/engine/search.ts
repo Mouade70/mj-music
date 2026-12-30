@@ -25,7 +25,10 @@ import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCove
 import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
 import { fetchWithTimeout } from './timeout';
-import { searchYtMusic, type YtSearchResult } from './ytmusic';
+import type { YtSearchResult } from './ytmusic';
+// YTM search source loads on first search, not on app open.
+const searchYtMusic = (q: string, kind: 'all') =>
+  import('./ytmusic').then((m) => m.searchYtMusic(q, kind));
 import { isLowDataActive } from './lowdata';
 import {
   cleanArtistName,

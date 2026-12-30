@@ -45,7 +45,9 @@ test('JWT payload decodes without padding, unicode-safe', () => {
 
 test('Google sign-in uses PKCE and gate closes on session', () => {
   const supa = readFileSync(new URL('../src/engine/supabase.ts', import.meta.url), 'utf8');
-  assert.match(supa, /code_challenge_method.*s256/);
+  const oauth = readFileSync(new URL('../src/engine/oauth.ts', import.meta.url), 'utf8');
+  assert.match(oauth, /code_challenge_method.*s256/);
+  assert.match(supa, /buildGoogleAuthorizeUrl/);
   assert.match(supa, /grant_type=pkce/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /captureOAuthRedirect\(\)/);

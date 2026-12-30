@@ -1,7 +1,7 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
-import { T, LANGUAGES, detectLang, isRtlLang, localizedTerm, localizeError, type Lang, type Strings } from './i18n';
+import { T, LANGUAGES, detectLang, ensureLang, getLangVersion, isRtlLang, localizedTerm, localizeError, subscribeLang, type Lang, type Strings } from './i18n';
 import type { Track, Album, Artist, Quality } from './types';
 import { fmtTime, decode } from './types';
 import { searchSongs, searchAlbums, searchArtists, getArtist, getAlbum, getPlaylistTracks, mapSong, mapAlbum, mapArtist, dedupe } from './engine/saavn';
@@ -28,8 +28,12 @@ const AccountPanel = lazy(() => import('./components/Account').then((m) => ({ de
 const DeleteAccountGate = lazy(() => import('./components/Account').then((m) => ({ default: m.DeleteAccountGate })));
 const TuneMyMusicWizard = lazy(() => import('./components/Wizard').then((m) => ({ default: m.TuneMyMusicWizard })));
 import { AuthGate } from './components/AuthGate';
+import { OtaUpdateBanner } from './components/OtaUpdate';
+import { getOtaAutoDownload, otaAvailable, setOtaAutoDownload } from './engine/ota';
+import { startNativeIntents } from './engine/nativeIntents';
 const CollabSection = lazy(() => import('./components/Collab').then((m) => ({ default: m.CollabSection })));
-import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, libraryPending, pullLibrary, recordMyDevice, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
+import { captureOAuthRedirect, checkMyBan, currentSession, fetchAppConfig, fetchMyProfile, handleAuthCallbackUrl, libraryPending, pullLibrary, recordMyDevice, runLibrarySync, scheduleLibrarySync, signOut, syncStatus } from './engine/supabase';
+import { initNativeAuthCallback } from './native';
 import { keepOriginals, isVerifiedArtist, nonOriginalReason } from './engine/originals';
 import { filterToRegistry } from './engine/registry';
 import { db, logEvent, type Playlist } from './db';
@@ -250,15 +254,32 @@ export default function App() {
         }
       }).catch(() => {});
     });
+    // Android shortcuts (Search/Library/Downloads) + share target.
+    const stopNativeIntents = startNativeIntents((intent) => {
+      if (intent.sharedUrl) {
+        sessionStorage.setItem('mj-shared-url', intent.sharedUrl);
+        navigateRef.current({ route: { name: 'import' }, stack: [routeRef.current] });
+      } else if (intent.search)
+        navigateRef.current({ route: { name: 'search', q: intent.search }, searchQ: intent.search });
+      else if (intent.tab)
+        navigateRef.current({ route: { name: intent.tab } as Route, stack: [] });
+    });
     const onSync = () => { if (libraryPending()) scheduleLibrarySync(300); };
     window.addEventListener('mj-background-sync', onSync);
-    return () => window.removeEventListener('mj-background-sync', onSync);
+    return () => { stopNativeIntents(); window.removeEventListener('mj-background-sync', onSync); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // Merge duplicate playlists left by the old sync bug (union of
   // tracks, nothing lost), then push the cleaned library.
   useEffect(() => { void cleanupPlaylists().then(() => scheduleLibrarySync(1500)).catch(() => {}); }, []);
   const [profile, setProfileState] = useState<Profile | null>(() => loadProfile());
+  /* No guest mode: the app mounts only with a real session whose
+     profile AuthGate has finished syncing (authedUserId). A stored
+     profile alone (legacy guest / signed-out account) is not enough,
+     and signing out drops straight back to the gate. */
+  const [session, setSessionState] = useState(() => currentSession());
+  const [authedUserId, setAuthedUserId] = useState(() =>
+    currentSession() && loadProfile() ? currentSession()!.userId : '');
   const [announcement, setAnnouncement] = useState('');
   // App badge = unseen announcement.
   useEffect(() => {
@@ -267,9 +288,18 @@ export default function App() {
 
   const [banned, setBanned] = useState<{ reason: string } | null>(null);
   const setProfile = useCallback((p: Profile) => setProfileState(saveProfile(p)), []);
+  const gateDone = useCallback((p: Profile) => {
+    setProfile(p);
+    setSessionState(currentSession());
+    setAuthedUserId(currentSession()?.userId || '');
+  }, [setProfile]);
   useEffect(() => {
+    // APK Google return: Custom Tab -> app.mjmusic.android://auth-callback
+    // deep link (warm appUrlOpen, cold getLaunchUrl). No-op on web.
+    initNativeAuthCallback((url) => { void handleAuthCallbackUrl(url); });
     void (async () => {
       await captureOAuthRedirect().catch(() => 'error');
+      setSessionState(currentSession());
       // Signed in (e.g. just back from Google) but no local profile yet:
       // create it from the account so the login gate closes.
       if (currentSession()) {
@@ -288,8 +318,24 @@ export default function App() {
       }
     })();
     void fetchAppConfig().then((c) => setAnnouncement(c?.announcement || '')).catch(() => {});
-    const onAccount = () => scheduleLibrarySync(800);
+    const onAccount = () => {
+      const sess = currentSession();
+      setSessionState(sess);
+      if (!sess) {
+        // Signed out (here, or in another tab): back to the gate,
+        // playback stopped, no stale ban verdict over the login form.
+        setAuthedUserId('');
+        setBanned(null);
+        usePlayer.getState().pause();
+        return;
+      }
+      scheduleLibrarySync(800);
+    };
     window.addEventListener('mj-account', onAccount);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'mj-supabase-session') onAccount();
+    };
+    window.addEventListener('storage', onStorage);
     const onOnline = () => { if (libraryPending()) { scheduleLibrarySync(600); void registerBackgroundSync(); } };
     window.addEventListener('online', onOnline);
     // Country auto-detect by IP until the user picks one themselves.
@@ -350,6 +396,10 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
+  // Non-en/ar dictionaries are lazy chunks: load on selection and
+  // re-render when they land (English shows only until then).
+  useSyncExternalStore(subscribeLang, getLangVersion, getLangVersion);
+  useEffect(() => { void ensureLang(lang); }, [lang]);
   const t = T[lang];
   const current = useCurrent();
   const error = usePlayer((s) => s.error);
@@ -393,17 +443,21 @@ export default function App() {
   // Skipped entirely in low-data mode (Data Saver, slow effectiveType
   // / downlink, runtime-slow evidence, or the manual On setting).
   useEffect(() => {
-    if (!profile || lowDataActive) return;
+    if (!profile || !session || lowDataActive) return;
     const country = profile.country || 'global';
     const warm = () => {
-      if (isLowDataActive()) return; // flipped on while waiting for idle
+      if (isLowDataActive() || document.hidden) return; // flipped on while waiting for idle
+      // Prefetch budget: at most two idle jobs, staggered so they
+      // never compete with first paint / the playing stream. The old
+      // fan-out (chart + albums + 4 radio searches, each enriched)
+      // fired ~10 requests at once on every open. Radio stations
+      // load on tab open through the same SWR cache instead.
       swrWarm(`chart:${country}:20`, 300_000, () => loadChart(country));
-      swrWarm('new-albums', 1_800_000, () => searchAlbums('new album 2026', 14)
-        .then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))));
-      swrWarm(`radio-stations:${lang}`, 600_000, () => Promise.all(['Pop', 'Rock', 'Arabic', 'Chill'].map(async (g) => ({
-        name: `${localizedTerm(g, lang)} ${T[lang].radio}`,
-        tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
-      }))));
+      setTimeout(() => {
+        if (isLowDataActive() || document.hidden) return;
+        swrWarm('new-albums', 1_800_000, () => searchAlbums('new album 2026', 14)
+          .then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))));
+      }, 6_000);
     };
     const w = window as { requestIdleCallback?: (cb: () => void, o?: object) => number;
       cancelIdleCallback?: (id: number) => void };
@@ -411,7 +465,7 @@ export default function App() {
       : window.setTimeout(warm, 2500);
     return () => { if (w.cancelIdleCallback) w.cancelIdleCallback(id); else clearTimeout(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile?.country, lang, lowDataActive]);
+  }, [profile?.country, lowDataActive]);
   const searching = route.name === 'search';
   const tab = (r: Route) => {
     setMinimized(false);
@@ -456,7 +510,7 @@ export default function App() {
      Dialogs handle their own Escape/Tab via the focus trap. */
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
   shortcutRef.current = (e: KeyboardEvent) => {
-    if (!profile || banned) return;
+    if (!profile || !session || banned) return;
     const target = e.target as HTMLElement | null;
     const editable = !!target && (target.isContentEditable
       || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -497,8 +551,16 @@ export default function App() {
   const isTab = isTabRoute(route) || searching;
   const activeTab = Math.max(0, tabs.findIndex((x) => x.name ===
     (searching ? prevTab.current.name : route.name)));
-  // Banned: render ONLY the ban screen — the app behind an overlay was
-  // still reachable (keyboard, player, dock), so it must not mount.
+  // Signed out (or profile not yet synced for this session): render
+  // ONLY the auth gate — the app behind an overlay was still reachable
+  // (keyboard, player, dock), so it must not mount. No guest mode.
+  if (!session || !profile || authedUserId !== session.userId) return (
+    <div className="app notranslate" translate="no">
+      <AuthGate t={t} lang={lang} setLang={setLang} onDone={gateDone} />
+      <Suspense fallback={null}><DeleteAccountGate lang={lang} /></Suspense>
+    </div>
+  );
+  // Banned: render ONLY the ban screen, for the same reason.
   if (banned) return <BanScreen t={t} reason={banned.reason} />;
   return (
     <div className="app notranslate" translate="no">
@@ -546,6 +608,7 @@ export default function App() {
         {toast.cover && <Cover src={toast.cover} alt="" className="toast-art" />}
         <span className="toast-check" aria-hidden="true"><Icon name="check" size={16} /></span>
         <span className="toast-msg">{toast.msg}</span></div>}
+      <OtaUpdateBanner t={t} />
       {isUpdateReady() && <div className="pwa-banner" role="status">
         <span className="pwa-banner-text"><strong>{t.updateAvailable}</strong></span>
         <button type="button" className="btn btn-primary pwa-banner-btn" disabled={isUpdateApplying()} onClick={applyUpdate}>{isUpdateApplying() ? '…' : t.updateNow}</button>
@@ -599,7 +662,6 @@ export default function App() {
       </div>}
       {nowOpen && current && <NowPlaying t={t} go={go} close={closeNow} openMenu={openMenu} />}
       <YtEmbedPlayer nowOpen={nowOpen} />
-      {!profile && <AuthGate t={t} lang={lang} setLang={setLang} onDone={setProfile} />}
       <Suspense fallback={null}><DeleteAccountGate lang={lang} /></Suspense>
       {menuTrack && <TrackMenu t={t} track={menuTrack} go={go} close={closeMenu} onOpenLyrics={openLyrics} />}
     </div>
@@ -786,10 +848,11 @@ function NotificationsView(ctx: Ctx) {
 // Display-size artwork: stored covers are 1000px, but rows/cards only
 // show 44-160px. Decoding 1000px JPEGs per row was the scroll jank.
 const ART_PX: [string, number][] = [
-  ['row-art', 160], ['mini-art', 160], ['notif-art', 160], ['card-art', 400],
-  ['pick-art', 700], ['hero-art', 700], ['detail-art', 600], ['np-art', 800],
-  ['np-bg', 400], ['artist-bg', 500], ['artist-portrait', 400],
-  ['artist-latest-art', 200], ['top-art', 240], ['stat-art', 300], ['tile-art', 300],
+  ['row-art', 144], ['mini-art', 144], ['notif-art', 144], ['card-art', 320],
+  ['pick-art', 600], ['hero-art', 600], ['detail-art', 500], ['np-art', 800],
+  ['np-bg', 320], ['artist-bg', 500], ['artist-portrait', 320],
+  ['artist-latest-art', 200], ['top-art', 200], ['stat-art', 256], ['tile-art', 256],
+  ['collage-cell', 200], ['discography-art', 320],
 ];
 const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
   // Re-render on low-data flips so already-mounted covers swap to the
@@ -803,7 +866,10 @@ const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: s
   // once before giving up to the placeholder.
   const [failed, setFailed] = useState('');
   const src = failed === sized && original !== sized ? original : sized;
-  const hero = px >= 600 && !lowActive;
+  // Only the single Now Playing / detail hero is eager+high priority;
+  // a shelf of pick cards all claiming high priority starved the
+  // first real cover and the audio stream on slow connections.
+  const hero = (className.includes('np-art') || className.includes('detail-art')) && !lowActive;
   return src && failed !== src
     ? <img className={className} src={src} alt={alt} decoding="async"
         loading={hero ? 'eager' : 'lazy'} fetchPriority={hero ? 'high' : lowActive ? 'low' : 'auto'}
@@ -1458,7 +1524,7 @@ function TuneMyMusicPanel(ctx: Ctx & { url: string; name: string; tracks: Track[
     const existing = !created;
     scheduleLibrarySync();
     const uploaded = currentSession() ? await runLibrarySync() : false;
-    setSaved(`${existing ? t.tmmAlreadyMj : t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks} · ${uploaded ? t.librarySaved : currentSession() ? t.libraryUploadFailed : t.signInToUpload}`);
+    setSaved(`${existing ? t.tmmAlreadyMj : t.tmmAddedMj} “${plName}” · ${tracks.length} ${t.tracks} · ${uploaded ? t.librarySaved : t.libraryUploadFailed}`);
     localStorage.setItem('mj-tmm-last', JSON.stringify(
       { destination: dest, url, name, at: Date.now(), confirmed: true }));
     setBusy(false);
@@ -1975,8 +2041,7 @@ function UploadLibraryButton({ t }: { t: Strings }) {
     window.addEventListener('mj-sync', on);
     return () => window.removeEventListener('mj-sync', on);
   }, []);
-  if (!currentSession()) return libraryPending()
-    ? <p className="import-result" role="status">{t.signInToUpload}</p> : null;
+  if (!currentSession()) return null;
   return <div className="play-row upload-library-row">
     <button type="button" className="btn" disabled={busy || sync.state === 'syncing'}
       onClick={() => { setBusy(true); void runLibrarySync().finally(() => setBusy(false)); }}>
@@ -2003,10 +2068,10 @@ function ImportView(ctx: Ctx) {
     await upsertImportedPlaylist(name, tracks);
     scheduleLibrarySync();
     // Upload the transferred library to the account right now and say
-    // so; as guest it stays pending and uploads after sign-in.
+    // so; if the upload fails it stays pending and retries on sync.
     const uploaded = currentSession() ? await runLibrarySync() : false;
     setBusy(false); setSuccess(true);
-    setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched} · ${uploaded ? t.importSavedToAccount : currentSession() ? t.libraryUploadFailed : t.signInToUpload}`);
+    setResult(`${t.importDone} · ${tracks.length} ${t.matched} · ${missed} ${t.unmatched} · ${uploaded ? t.importSavedToAccount : t.libraryUploadFailed}`);
   };
   const fromUrl = async () => {
     setBusy(true); setResult(null);
@@ -2091,6 +2156,7 @@ function SettingsView(ctx: Ctx & {
     const v = Number(localStorage.getItem('mj-lyrics-offset')); return v >= -2 && v <= 2 ? v : 0;
   });
   const [backupMsg, setBackupMsg] = useState('');
+  const [autoUpdate, setAutoUpdate] = useState(() => getOtaAutoDownload());
   const [backupBusy, setBackupBusy] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -2184,6 +2250,8 @@ function SettingsView(ctx: Ctx & {
       keywords: [t.aboutSection, t.enableNotifications, 'notifications'] },
     { screen: 'about', label: t.installApp, icon: 'download', tone: 'gray',
       keywords: [t.aboutSection, 'install app'] },
+    ...(otaAvailable() ? [{ screen: 'about' as const, label: t.autoUpdate, icon: 'download',
+      tone: 'gray' as const, keywords: [t.aboutSection, t.updateAvailable, 'ota auto update'] }] : []),
     { screen: 'about', label: t.terms, icon: 'info', tone: 'gray', keywords: [t.aboutSection, t.legal] },
     { screen: 'about', label: t.privacy, icon: 'info', tone: 'gray', keywords: [t.aboutSection, t.legal] },
   ];
@@ -2197,7 +2265,7 @@ function SettingsView(ctx: Ctx & {
         <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
       </span>
       <span className="settings-identity-main">
-        <strong>{name || t.guest}</strong>
+        <strong>{name || (currentSession()?.email || '').split('@')[0]}</strong>
         <span className="country-chip"><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</span>
       </span>
       <Icon name="chevR" size={16} className="rtl-flip settings-nav-chev" />
@@ -2240,7 +2308,7 @@ function SettingsView(ctx: Ctx & {
     ) : <>
     {identity}
     <div className="settings-group settings-nav-group">
-      <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || t.guest} />
+      <SettingsNavRow onOpen={open} to="account" icon="user" tone="red" label={t.account} value={name || (currentSession()?.email || '').split('@')[0]} />
       {isAdmin && <SettingsNavRow onOpen={open} to="admin" icon="gear" tone="red" label={t.adminLabel} value={t.users} />}
       <SettingsNavRow onOpen={open} to="profile" icon="flag" tone="black" label={t.profileSection}
         value={<><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</>} />
@@ -2258,7 +2326,7 @@ function SettingsView(ctx: Ctx & {
       <SettingsNavRow onOpen={open} to="library" icon="backup" tone="black" label={t.librarySection} value={t.backup} />
     </div>
     <div className="settings-group settings-nav-group">
-      <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="3.1.0" />
+      <SettingsNavRow onOpen={open} to="about" icon="info" tone="gray" label={t.aboutSection} value="4.5.0" />
     </div>
     <div className="settings-group settings-shortcuts" aria-label={t.settings}>
       {([
@@ -2295,7 +2363,7 @@ function SettingsView(ctx: Ctx & {
           <Avatar profile={ctx.profile} />
           <span className="profile-flag"><CountryFlag code={country} className="flag-img flag-badge" /></span>
         </span>
-        <strong>{name || t.guest}</strong>
+        <strong>{name || (currentSession()?.email || '').split('@')[0]}</strong>
         <span className="country-chip"><CountryFlag code={country} className="flag-img flag-chip" />{countryName(country, ctx.lang)}</span>
       </div>
       <div className="settings-group">
@@ -2400,7 +2468,11 @@ function SettingsView(ctx: Ctx & {
     {screen === 'about' && <>
       <div className="settings-group">
         <div className="about-logo"><Logo size={56} /></div>
-        <Row label="MJ Music"><span className="dim">3.1.0</span></Row>
+        <Row label="MJ Music"><span className="dim">4.5.0</span></Row>
+        {otaAvailable() && <Row label={t.autoUpdate}>
+          <input type="checkbox" className="switch" checked={autoUpdate} aria-label={t.autoUpdate}
+            onChange={(e) => { setAutoUpdate(e.target.checked); setOtaAutoDownload(e.target.checked); }} />
+        </Row>}
         {canInstall()
           ? <button type="button" className="settings-row settings-link" onClick={() => void promptInstall()}>
               <span>{t.installApp}</span><span className="dim">{t.install}</span></button>

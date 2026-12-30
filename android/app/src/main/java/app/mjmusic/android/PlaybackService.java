@@ -70,12 +70,14 @@ public class PlaybackService extends MediaSessionService {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
         player.addListener(new Player.Listener() {
-            @Override public void onIsPlayingChanged(boolean playing) { emit("state"); }
+            @Override public void onIsPlayingChanged(boolean playing) {
+                emit("state"); publishWidgetState();
+            }
             @Override public void onPlaybackStateChanged(int state) {
                 emit(state == Player.STATE_ENDED ? "ended" : "state");
             }
             @Override public void onMediaItemTransition(@Nullable MediaItem item, int reason) {
-                emit("transition");
+                emit("transition"); publishWidgetState();
             }
             @Override public void onPlayerError(androidx.media3.common.PlaybackException e) {
                 JSONObject d = stateJson();
@@ -105,6 +107,23 @@ public class PlaybackService extends MediaSessionService {
         return d;
     }
     private void emit(String type) { if (listener != null) listener.onEvent(type, stateJson()); }
+
+    /** Mirror now-playing into the home-screen widget (title/artist/
+     *  playing). Cheap: one prefs write + RemoteViews refresh, only
+     *  on track/play-state changes, never on position ticks. */
+    public void publishWidgetState() {
+        try {
+            MediaItem item = player != null ? player.getCurrentMediaItem() : null;
+            CharSequence title = item != null ? item.mediaMetadata.title : null;
+            CharSequence artist = item != null ? item.mediaMetadata.artist : null;
+            getSharedPreferences(NowPlayingWidgetProvider.PREFS, MODE_PRIVATE).edit()
+                .putString("title", title == null ? "" : title.toString())
+                .putString("artist", artist == null ? "" : artist.toString())
+                .putBoolean("playing", player != null && player.isPlaying())
+                .apply();
+            NowPlayingWidgetProvider.updateAll(this);
+        } catch (Exception ignored) { /* widget is best-effort */ }
+    }
 
     public void loadQueue(JSONArray items, int start, String repeat, boolean shuffle) throws Exception {
         List<MediaItem> list = new ArrayList<>();

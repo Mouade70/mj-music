@@ -17,8 +17,24 @@ import {
   type LowDataMode,
 } from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
-import { matchYtVideo, ytRadio } from './engine/ytmusic';
-import { evictInvidiousAudio, invidiousAudioUrl } from './engine/invidious';
+// YTM/Invidious are playback fallbacks, not first paint: load their
+// chunks only when a track actually needs them (was ~35KB preloaded
+// on every open, including in the APK where YTM matching is skipped
+// for native playback).
+type YtModule = typeof import('./engine/ytmusic');
+type InvModule = typeof import('./engine/invidious');
+let ytMod: YtModule | null = null;
+let invMod: InvModule | null = null;
+const loadYt = (): Promise<YtModule> =>
+  ytMod ? Promise.resolve(ytMod) : import('./engine/ytmusic').then((m) => (ytMod = m));
+const loadInv = (): Promise<InvModule> =>
+  invMod ? Promise.resolve(invMod) : import('./engine/invidious').then((m) => (invMod = m));
+const matchYtVideo = (t: Track) => loadYt().then((m) => m.matchYtVideo(t));
+const ytRadio = (t: Track, n: number) => loadYt().then((m) => m.ytRadio(t, n));
+const invidiousAudioUrl = (id: string, low: boolean) =>
+  loadInv().then((m) => m.invidiousAudioUrl(id, low));
+// Evict only if the module (and its cache) was ever loaded.
+const evictInvidiousAudio = (id: string | null) => { invMod?.evictInvidiousAudio(id); };
 import {
   setYtEmbedEvents, ytEmbedPlay, ytEmbedPause, ytEmbedResume,
   ytEmbedSeek, ytEmbedStop, ytEmbedTime,
@@ -421,7 +437,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       audio.pause();
       await nativePlayer.loadQueue({
         items: items.map(({ t, url: u }) => ({ id: t.id, url: u, title: t.title,
-          artist: t.artist, album: t.album || 'MJ Music', artwork: t.cover ? sizedArt(t.cover, 800) : '' })),
+          artist: t.artist, album: t.album || 'MJ Music', artwork: t.cover ? sizedArt(t.cover, 512) : '' })),
         start, repeat: get().repeat, shuffle: get().shuffle, eq: eqGains(),
       });
       if (stale()) return;
@@ -524,7 +540,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
     addHistory(track); logEvent('play', track);
     set({ playing: true, loading: false }); failures = 0;
     setMediaPlaybackState('playing'); updatePositionState();
-    preloadNext(get);
+    schedulePreloadNext(get, track);
   } else if (ytVideoId && await startEmbed(get, set, track, ytVideoId, req)) {
     // Official embed took over (user-IP YouTube playback).
   } else if (exactVideoId && directUrl && !stale()) {
@@ -538,7 +554,7 @@ async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerS
       addHistory(track); logEvent('play', track);
       set({ playing: true, loading: false }); failures = 0;
       setMediaPlaybackState('playing'); updatePositionState();
-      preloadNext(get);
+      schedulePreloadNext(get, track);
     } catch {
       if (!stale()) {
         intendedPlaying = false;
@@ -587,7 +603,7 @@ function updateMediaSession(track: Track) {
   const art = (size: number) => track.cover ? sizedArt(track.cover, size) : '';
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title, artist: track.artist, album: track.album || 'MJ Music',
-    artwork: track.cover ? (isLowDataActive() ? [96, 192, 320] : [96, 192, 384, 512, 1000]).map((size) => ({
+    artwork: track.cover ? (isLowDataActive() ? [96, 192, 320] : [96, 192, 384, 512]).map((size) => ({
       src: art(size), sizes: `${size}x${size}`, type: 'image/jpeg',
     })) : [],
   });
@@ -625,6 +641,22 @@ function updatePositionState() {
 let preloadedFor = '';
 const preloadAudio = typeof Audio !== 'undefined' ? new Audio() : null;
 if (preloadAudio) preloadAudio.preload = 'auto';
+let preloadTimer: ReturnType<typeof setTimeout> | null = null;
+/** Defer the next-track download: starting it the instant a song
+ *  starts made two full streams fight for the same bandwidth (the
+ *  current song stalled to buffer the next one). Wait until the
+ *  current stream is well buffered; the last-45s timeupdate hook
+ *  still forces it in time for a gapless transition. */
+function schedulePreloadNext(get: () => PlayerState, track: Track) {
+  if (preloadTimer) clearTimeout(preloadTimer);
+  const delay = track.duration > 0
+    ? Math.max(2_000, Math.min(15_000, (track.duration * 1000) / 4))
+    : 12_000;
+  preloadTimer = setTimeout(() => {
+    preloadTimer = null;
+    if (current(get())?.id === track.id && get().playing) preloadNext(get);
+  }, delay);
+}
 function preloadNext(get: () => PlayerState) {
   const s = get();
   if (!preloadAudio || s.queue.length < 2) return;
@@ -859,8 +891,8 @@ audio.addEventListener('timeupdate', () => {
   usePlayer.setState({ position: audio.currentTime });
   const now = Date.now();
   if (now - lastPosSync > 4000) { lastPosSync = now; updatePositionState(); }
-  // Warm the next stream in the last 30s even if preload was skipped.
-  if (audio.duration && audio.duration - audio.currentTime < 30)
+  // Warm the next stream in the last 45s even if preload was skipped.
+  if (audio.duration && audio.duration - audio.currentTime < 45)
     preloadNext(() => usePlayer.getState());
 });
 audio.addEventListener('loadedmetadata', () => { if (isCommitted()) usePlayer.setState({ duration: audio.duration || usePlayer.getState().duration }); });

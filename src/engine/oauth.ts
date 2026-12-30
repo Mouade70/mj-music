@@ -7,6 +7,37 @@ export type OAuthCallback =
   | { kind: 'error'; error: string }
   | null;
 
+/** Deep link the Android APK registers for the Google sign-in return.
+ *  This exact URL must also be in Supabase Auth → URL Configuration →
+ *  Redirect URLs, or Supabase falls back to the Site URL and the code
+ *  never reaches the app. */
+export const NATIVE_AUTH_REDIRECT = 'app.mjmusic.android://auth-callback';
+
+/** True only for the APK's own auth deep link (exact scheme/host/path,
+ *  no userinfo/port) — other appUrlOpen URLs are not auth callbacks. */
+export function isNativeAuthCallback(href: string): boolean {
+  let url: URL;
+  try { url = new URL(href); } catch { return false; }
+  return url.protocol === 'app.mjmusic.android:'
+    && url.hostname === 'auth-callback'
+    && (url.pathname === '' || url.pathname === '/')
+    && !url.username && !url.password && !url.port;
+}
+
+/** Supabase authorize URL for Google. PKCE challenge included when the
+ *  caller could create one (always on native; web keeps its implicit
+ *  fallback for browsers without WebCrypto). */
+export function buildGoogleAuthorizeUrl(
+  supabaseUrl: string, redirectTo: string, codeChallenge?: string,
+): string {
+  const params = new URLSearchParams({ provider: 'google', redirect_to: redirectTo });
+  if (codeChallenge) {
+    params.set('code_challenge', codeChallenge);
+    params.set('code_challenge_method', 's256');
+  }
+  return `${supabaseUrl.replace(/\/$/, '')}/auth/v1/authorize?${params.toString()}`;
+}
+
 const AUTH_PARAMS = [
   'access_token', 'refresh_token', 'expires_in', 'expires_at', 'token_type',
   'provider_token', 'provider_refresh_token', 'code', 'state',

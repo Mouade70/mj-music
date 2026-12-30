@@ -1,4 +1,6 @@
-// Supabase account + cloud sync (optional, local-first fallback).
+// Supabase account + cloud sync. An account is required: the app gate
+// (App.tsx) renders only AuthGate until a session exists. Library data
+// itself stays local-first and syncs to the signed-in account.
 //
 // Security model:
 // - Only the public anon/publishable key is ever used in the client.
@@ -10,16 +12,19 @@
 //   taste profile, and library (playlists/favorites/history). Downloads and
 //   audio files never leave the device.
 // - Config: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY at build time, or the
-//   same public values pasted in Settings (localStorage). Unconfigured =
-//   fully local, exactly as before.
+//   same public values pasted in Settings (localStorage), else the
+//   built-in MJ Music project below.
 
 import { db } from '../db';
 import { buildTaste } from './recommend';
 import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
-import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
+import {
+  parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload,
+  buildGoogleAuthorizeUrl, isNativeAuthCallback, NATIVE_AUTH_REDIRECT,
+} from './oauth';
 import { detectDevice, type DeviceType } from './device';
 import { detectIpCountryCode } from './profile';
-import { isNativeApp } from '../native';
+import { isNativeApp, openAuthTab } from '../native';
 import { fetchWithTimeout, withTimeout, isTimeoutError } from './timeout';
 
 export interface SupabaseConfig { url: string; anonKey: string }
@@ -208,36 +213,83 @@ function base64Url(bytes: Uint8Array): string {
 }
 
 /** Google sign-in via PKCE: Supabase returns ?code=…, exchanged with the
- *  verifier kept on this device. Falls back to implicit hash flow only if
- *  WebCrypto is unavailable. */
-export async function signInWithGoogle(): Promise<void> {
+ *  verifier kept on this device.
+ *  - Web: full-page redirect back to this origin (implicit hash fallback
+ *    only if WebCrypto is unavailable).
+ *  - APK: Google blocks OAuth inside embedded WebViews, so the authorize
+ *    URL opens in a Chrome Custom Tab (system browser fallback) with
+ *    redirect_to=app.mjmusic.android://auth-callback; Android routes that
+ *    deep link back into the app (manifest intent filter + Capacitor
+ *    appUrlOpen/getLaunchUrl) and handleAuthCallbackUrl exchanges the
+ *    code. PKCE is mandatory here — tokens must never travel in a deep
+ *    link another app could claim. The redirect URL must be allow-listed
+ *    in Supabase Auth → URL Configuration → Redirect URLs. */
+export async function signInWithGoogle(): Promise<'native' | 'web'> {
   const cfg = loadSupabaseConfig();
   if (!cfg) throw new Error('not-configured');
   try { sessionStorage.removeItem(AUTH_ERROR_KEY); } catch { /* ignore */ }
-  const redirect = `${location.origin}${location.pathname}`;
-  const params = new URLSearchParams({ provider: 'google', redirect_to: redirect });
+  const native = isNativeApp();
+  const redirect = native ? NATIVE_AUTH_REDIRECT : `${location.origin}${location.pathname}`;
+  let verifier = '';
+  let challenge = '';
   try {
-    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
+    verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-    localStorage.setItem(VERIFIER_KEY, verifier);
-    params.set('code_challenge', base64Url(new Uint8Array(digest)));
-    params.set('code_challenge_method', 's256');
-  } catch { /* implicit fallback: tokens arrive in the hash */ }
-  location.href = `${cfg.url}/auth/v1/authorize?${params.toString()}`;
+    challenge = base64Url(new Uint8Array(digest));
+  } catch {
+    if (native) throw new Error('auth-browser-unavailable');
+    /* web implicit fallback: tokens arrive in the hash */
+  }
+  if (verifier) localStorage.setItem(VERIFIER_KEY, verifier);
+  const url = buildGoogleAuthorizeUrl(cfg.url, redirect, challenge || undefined);
+  if (native) {
+    try {
+      await openAuthTab(url);
+    } catch (e) {
+      // No Custom Tab could open: the stored verifier is useless now.
+      if (verifier && localStorage.getItem(VERIFIER_KEY) === verifier)
+        localStorage.removeItem(VERIFIER_KEY);
+      throw e;
+    }
+    return 'native';
+  }
+  location.href = url;
+  return 'web';
 }
 
 export type OAuthResult = 'signed-in' | 'error' | 'none';
 
-/** Handle the OAuth return: PKCE ?code= exchange, implicit #access_token,
- *  or an error. Saves the session and strips auth params from the URL. */
-export async function captureOAuthRedirect(): Promise<OAuthResult> {
-  const cb = parseOAuthCallback(location.href);
+/* A code can be delivered twice (getLaunchUrl + appUrlOpen on cold
+   start, or a re-tap of the same link). Auth codes are single-use, so
+   concurrent/duplicate deliveries share one exchange — a second
+   exchange would fail and must not overwrite the success with an
+   error. Failed exchanges are forgotten so a re-delivered link can
+   retry after a network blip. */
+const oauthExchanges = new Map<string, Promise<OAuthResult>>();
+
+function recordAuthError(message: string) {
+  try { sessionStorage.setItem(AUTH_ERROR_KEY, message); } catch { /* ignore */ }
+  window.dispatchEvent(new CustomEvent('mj-account'));
+}
+export const clearLastAuthError = () => {
+  try { sessionStorage.removeItem(AUTH_ERROR_KEY); } catch { /* ignore */ }
+};
+
+/** Shared OAuth return handling for the web redirect and the APK deep
+ *  link. `clean` strips auth params from the visible URL (web only —
+ *  a custom-scheme deep link is never the document URL). */
+async function completeOAuthCallback(href: string, native: boolean, clean: () => void): Promise<OAuthResult> {
+  const cb = parseOAuthCallback(href);
   if (!cb) return 'none';
-  const clean = () => history.replaceState(null, '', cleanCallbackUrl(location.href));
   if (cb.kind === 'error') {
-    try { sessionStorage.setItem(AUTH_ERROR_KEY, cb.error); } catch { /* ignore */ }
     clean();
-    window.dispatchEvent(new CustomEvent('mj-account'));
+    recordAuthError(cb.error);
+    return 'error';
+  }
+  if (native && cb.kind !== 'code') {
+    // Implicit tokens in a deep link are a session-fixation vector:
+    // any app can fire our scheme. Native sign-in is PKCE-code only.
+    recordAuthError('oauth-failed');
     return 'error';
   }
   try {
@@ -249,6 +301,10 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
       });
       if (!data.access_token) throw new Error('exchange-failed');
       saveSession(sessionFrom(data));
+      // Only clear the verifier this exchange used — a newer sign-in
+      // attempt may already have stored its own.
+      if (localStorage.getItem(VERIFIER_KEY) === verifier)
+        localStorage.removeItem(VERIFIER_KEY);
     } else {
       const payload = decodeJwtPayload(cb.accessToken);
       const meta = (payload.user_metadata || {}) as Record<string, unknown>;
@@ -262,14 +318,14 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
         avatarUrl: String(meta.avatar_url || meta.picture || ''),
         country: String(meta.country || ''),
       });
+      localStorage.removeItem(VERIFIER_KEY);
     }
     afterAuth();
-    localStorage.removeItem(VERIFIER_KEY);
     // Deletion link opened on another device/browser has no local
     // intent: rebuild it from the fresh session. The server RPC still
     // verifies the real request row + fresh-session proof.
     try {
-      if (new URL(location.href).searchParams.get('delete-account') === '1') {
+      if (new URL(href).searchParams.get('delete-account') === '1') {
         const sess = loadSession();
         const existing = deleteIntent();
         if (sess?.email && existing?.email.toLowerCase() !== sess.email.toLowerCase()) {
@@ -282,14 +338,53 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
     } catch { /* gate simply stays hidden; RPC remains the guard */ }
     clean();
     window.dispatchEvent(new CustomEvent('mj-account'));
+    /* Profile + library sync for the fresh session, whichever surface
+       received the callback (AuthGate also pulls before closing; the
+       merge is idempotent and runLibrarySync is single-flight). */
+    void (async () => {
+      await fetchMyProfile().catch(() => null);
+      await pullLibrary().catch(() => false);
+      await runLibrarySync().catch(() => false);
+    })();
     return 'signed-in';
   } catch (e) {
-    try { sessionStorage.setItem(AUTH_ERROR_KEY, e instanceof Error ? e.message : 'oauth-failed'); } catch { /* ignore */ }
     clean();
-    window.dispatchEvent(new CustomEvent('mj-account'));
+    recordAuthError(e instanceof Error ? e.message : 'oauth-failed');
     return 'error';
   }
 }
+
+function dedupedExchange(href: string, run: () => Promise<OAuthResult>): Promise<OAuthResult> {
+  const cb = parseOAuthCallback(href);
+  if (!cb || cb.kind !== 'code') return run();
+  const existing = oauthExchanges.get(cb.code);
+  if (existing) return existing;
+  const promise = run().then((r) => {
+    if (r !== 'signed-in') oauthExchanges.delete(cb.code);
+    return r;
+  });
+  oauthExchanges.set(cb.code, promise);
+  return promise;
+}
+
+/** Web OAuth return (full-page redirect): PKCE ?code= exchange,
+ *  implicit #access_token, or an error. Saves the session and strips
+ *  auth params from the URL. */
+export async function captureOAuthRedirect(): Promise<OAuthResult> {
+  if (!parseOAuthCallback(location.href)) return 'none';
+  return dedupedExchange(location.href, () =>
+    completeOAuthCallback(location.href, false,
+      () => history.replaceState(null, '', cleanCallbackUrl(location.href))));
+}
+
+/** APK deep-link return (app.mjmusic.android://auth-callback?code=…),
+ *  delivered by Capacitor appUrlOpen / getLaunchUrl. Anything that is
+ *  not exactly our auth callback is ignored. */
+export async function handleAuthCallbackUrl(href: string): Promise<OAuthResult> {
+  if (!isNativeAuthCallback(href)) return 'none';
+  return dedupedExchange(href, () => completeOAuthCallback(href, true, () => {}));
+}
+
 export async function signOut() {
   const cfg = loadSupabaseConfig(); const s = loadSession();
   if (cfg && s) {
@@ -660,9 +755,9 @@ function setSyncStatus(st: SyncStatus) {
   try { localStorage.setItem('mj-sync-status', JSON.stringify(st)); } catch { /* private mode */ }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mj-sync', { detail: st }));
 }
-/* Pending-upload flag: an import made as guest (or a failed upload)
-   must not be forgotten. It survives reloads and is flushed on
-   sign-in, startup and reconnect until a push actually lands. */
+/* Pending-upload flag: an import made while signed out (or a failed
+   upload) must not be forgotten. It survives reloads and is flushed
+   on sign-in, startup and reconnect until a push actually lands. */
 export const libraryPending = () => {
   try { return localStorage.getItem('mj-library-pending') === '1'; } catch { return false; }
 };
@@ -681,7 +776,7 @@ let syncInFlight = false; let syncAgain = false;
  *  sign-in/startup schedules it, status is visible, errors retry. */
 export function scheduleLibrarySync(delayMs = 1200) {
   markLibraryPending();
-  if (!loadSession()?.userId) return; // guest: flushed after sign-in
+  if (!loadSession()?.userId) return; // signed out: flushed after sign-in
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => { void runLibrarySync(); }, delayMs);
 }

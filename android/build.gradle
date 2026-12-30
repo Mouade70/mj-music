@@ -3,6 +3,8 @@
 buildscript {
     
     repositories {
+        def localMaven = new File(rootDir, '../../.local-maven')
+        if (localMaven.exists()) maven { url = localMaven.toURI() }
         google()
         mavenCentral()
     }
@@ -19,6 +21,8 @@ apply from: "variables.gradle"
 
 allprojects {
     repositories {
+        def localMaven = new File(rootDir, '../../.local-maven')
+        if (localMaven.exists()) maven { url = localMaven.toURI() }
         google()
         mavenCentral()
     }

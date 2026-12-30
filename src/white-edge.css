@@ -64,3 +64,17 @@ html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!i
 .native-app .dock,.native-app .mini-player,.native-app .np-dock{transform:translateZ(0);will-change:transform}
 .native-app img{content-visibility:auto}
 @media (prefers-reduced-motion:no-preference){.native-app .card,.native-app .row{transition:transform .18s ease}}
+
+/* Native smoothness: the APK WebView pays full price for every
+   backdrop blur + infinite animation over scrolling content.
+   Cap chrome blur, stop the ambient Now Playing drift and hover
+   transforms (touch has no hover), keep transitions short. */
+.native-app .tabbar,.native-app .mini,.native-app .sheet,
+.native-app .menu,.native-app .toast,.native-app .np-dock{
+  -webkit-backdrop-filter:blur(14px) saturate(160%);
+  backdrop-filter:blur(14px) saturate(160%)}
+.native-app .np-bg,.native-app .now-bg{animation:none}
+.native-app .card:hover,.native-app .album-card:hover,
+.native-app .artist-card:hover{transform:none}
+.native-app .card:hover .card-art img{transform:none}
+.native-app .shelf,.native-app .hscroll{scroll-behavior:auto}

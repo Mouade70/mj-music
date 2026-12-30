@@ -2452,8 +2452,6 @@ html{background:var(--bg)}
 .auth-links{display:flex;justify-content:space-between}
 .auth-link{background:none;border:0;color:var(--accent);font-size:15px;font-weight:600;cursor:pointer;padding:6px 2px}
 .auth-msg{margin:0;text-align:center;font-size:14px;line-height:1.45;color:var(--label-2)}
-.auth-guest{align-self:center;background:none;border:0;color:var(--label-2);font-size:15px;font-weight:500;
-  cursor:pointer;padding:8px 16px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
 /* ============================================================
@@ -2996,7 +2994,7 @@ html[data-theme="dark"]{
 [data-theme="dark"] .toast{background:rgba(44,44,44,.92);color:#FFFFFF;
   border:.5px solid var(--glass-border)}
 [data-theme="dark"] .auth-gate,[data-theme="dark"] .onboard{background:var(--bg);color:var(--label)}
-[data-theme="dark"] :is(.auth-title,.auth-sub,.auth-field,.auth-msg,.auth-guest,.onboard-sub){color:var(--label-2)}
+[data-theme="dark"] :is(.auth-title,.auth-sub,.auth-field,.auth-msg,.onboard-sub){color:var(--label-2)}
 [data-theme="dark"] .onboard-countries{background:var(--surface)}
 [data-theme="dark"] .ban-screen{background:var(--bg);color:var(--label)}
 [data-theme="dark"] .ban-screen p{color:var(--label-2)}
@@ -3100,6 +3098,8 @@ button:active{transform:scale(.97)}
 .pwa-banner-text small{color:var(--label-2);font-size:12.5px;line-height:1.35}
 .pwa-banner-btn{flex:none}
 .pwa-banner-x{flex:none}
+.ota-progress{display:block;height:4px;margin-top:6px;border-radius:2px;background:var(--glass-border);overflow:hidden}
+.ota-progress>span{display:block;height:100%;border-radius:2px;background:var(--accent);transition:width .25s var(--ease)}
 @media (min-width:900px){.pwa-banner{bottom:calc(118px + env(safe-area-inset-bottom));inset-inline-start:calc(248px + 24px)}}
 
 /* ---------- Installed app (standalone) ---------- */
@@ -3180,7 +3180,7 @@ html.is-standalone .dock{padding-bottom:env(safe-area-inset-bottom)}
   .bell-btn{width:44px;height:44px}
   .artist-chrome-pill{height:48px}
   .artist-chrome-pill button{width:44px;height:44px}
-  .auth-link,.account-text-btn,.auth-guest{display:inline-flex;align-items:center;
+  .auth-link,.account-text-btn{display:inline-flex;align-items:center;
     min-height:44px;padding-block:6px}
   .link-btn{display:inline-flex;align-items:center;min-height:44px;padding-inline:6px}
   .partial-retry{min-height:44px;padding-inline:10px}

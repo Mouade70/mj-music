@@ -1,5 +1,8 @@
-import { fr, de, es } from './locales/fr-de-es';
-import { ru, uk, zh, ja } from './locales/ru-uk-zh-ja';
+// fr/de/es/ru/uk/zh/ja dictionaries (~116KB source) load on demand via
+// ensureLang() below: en+ar are the only languages in the first-paint
+// bundle. A not-yet-loaded language renders English for the moments
+// its chunk takes to arrive (local file in the APK / SW runtime cache
+// on web), then subscribers re-render with the real strings.
 
 export type Lang = 'en' | 'ar' | 'fr' | 'de' | 'ru' | 'uk' | 'es' | 'zh' | 'ja';
 export const LANGUAGES: { code: Lang; native: string; english: string }[] = [
@@ -86,8 +89,7 @@ const base = {
     goodAfternoon: 'Good afternoon', goodEvening: 'Good evening', profile: 'Profile',
     wizStepOf: 'Step', latestRelease: 'Latest Release', lyricsSize: 'Lyrics size', lyricsSync: 'Lyrics sync', volume: 'Volume', artistInfo: 'Artist info',
     copied: 'Copied', mute: 'Mute', unmute: 'Unmute',
-    home: 'Home', new: 'New', signIn: 'Sign In', signUp: 'Create Account', guest: 'Guest',
-    continueGuest: 'Continue as Guest', email: 'Email', password: 'Password',
+    home: 'Home', new: 'New', signIn: 'Sign In', signUp: 'Create Account', email: 'Email', password: 'Password',
     verificationCode: 'Email Code', sendCode: 'Send Code', verifyCode: 'Verify & Sign In',
     resendCode: 'Resend Code', continueGoogle: 'Continue with Google', or: 'or',
     createAccount: 'Create Account', haveAccount: 'Already have an account?', noAccount: 'No account yet?',
@@ -117,7 +119,6 @@ const base = {
     librarySaved: "Library saved to your account",
     libraryUploadFailed: "Your library did not upload. Tap Upload to Account to retry.",
     uploadToAccount: "Upload to Account",
-    signInToUpload: "Sign in to save this library to your account. It will upload automatically after sign-in.",
     importSavedToAccount: "Imported and saved to your account",
     genericError: "Something went wrong. Try again.",
     invalidLogin: "Email or password is incorrect.",
@@ -130,8 +131,6 @@ const base = {
     alreadyRegistered: "This email already has an account. Sign in instead.",
     codeInvalid: "That code is incorrect or expired. Request a new code.",
     rateLimited: "Too many attempts. Wait a little and try again.",
-    guestSub: "Sign in to sync your library and taste across devices.",
-    confirmEmailSignIn: "Check your email for the verification code, then sign in with it.",
     pullLibraryLabel: "Download My Library",
     synced: "Synced",
     pulled: "Library downloaded",
@@ -206,6 +205,8 @@ const base = {
     installedApp: "Installed as an app",
     updateAvailable: "A new version is ready",
     updateNow: "Update",
+    autoUpdate: "Auto-download updates",
+    updateFailed: "Update failed. Tap to retry.",
     offlineReady: "Ready to work offline",
     enableNotifications: "Enable notifications",
     notificationsOn: "Notifications on",
@@ -280,8 +281,7 @@ const base = {
     goodAfternoon: 'نهارك سعيد', goodEvening: 'مساء الخير', profile: 'الملف',
     wizStepOf: 'خطوة', latestRelease: 'أحدث إصدار', lyricsSize: 'حجم الكلمات', lyricsSync: 'مزامنة الكلمات', volume: 'الصوت', artistInfo: 'معلومات الفنان',
     copied: 'تم النسخ', mute: 'كتم الصوت', unmute: 'إلغاء الكتم',
-    home: 'الرئيسية', new: 'جديد', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', guest: 'ضيف',
-    continueGuest: 'المتابعة كضيف', email: 'البريد الإلكتروني', password: 'كلمة السر',
+    home: 'الرئيسية', new: 'جديد', signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب', email: 'البريد الإلكتروني', password: 'كلمة السر',
     verificationCode: 'رمز البريد', sendCode: 'إرسال الرمز', verifyCode: 'تحقق وسجّل الدخول',
     resendCode: 'إعادة إرسال الرمز', continueGoogle: 'المتابعة بـGoogle', or: 'أو',
     createAccount: 'إنشاء حساب', haveAccount: 'عندك حساب؟', noAccount: 'ما عندكش حساب؟',
@@ -311,7 +311,6 @@ const base = {
     librarySaved: "مكتبتك محفوظة في حسابك",
     libraryUploadFailed: "مكتبتك ما ترفعتش للحساب. اضغط رفع للحساب للمحاولة مجدداً.",
     uploadToAccount: "رفع للحساب",
-    signInToUpload: "سجّل دخولك لحفظ هذه المكتبة في حسابك. ستترفع تلقائياً بعد تسجيل الدخول.",
     importSavedToAccount: "تم الاستيراد والحفظ في حسابك",
     genericError: "حدث خطأ. حاول مجدداً.",
     invalidLogin: "البريد أو كلمة السر غير صحيحة.",
@@ -324,8 +323,6 @@ const base = {
     alreadyRegistered: "هذا البريد عنده حساب أصلاً. سجّل دخولك بدلاً من ذلك.",
     codeInvalid: "هذا الرمز غير صحيح أو انتهى. اطلب رمزاً جديداً.",
     rateLimited: "محاولات كثيرة. انتظر قليلاً وحاول مجدداً.",
-    guestSub: "سجّل دخولك لمزامنة مكتبتك وذوقك بين أجهزتك.",
-    confirmEmailSignIn: "تحقق من بريدك، وصلك رمز التحقق، ثم سجّل الدخول به.",
     pullLibraryLabel: "تنزيل مكتبتي",
     synced: "تمت المزامنة",
     pulled: "نزلت المكتبة",
@@ -400,6 +397,8 @@ const base = {
     installedApp: "مثبّت كتطبيق",
     updateAvailable: "نسخة جديدة جاهزة",
     updateNow: "تحديث",
+    autoUpdate: "تنزيل التحديثات تلقائيًا",
+    updateFailed: "فشل التحديث. اضغط للمحاولة مجددًا.",
     offlineReady: "جاهز للعمل دون اتصال",
     enableNotifications: "تفعيل الإشعارات",
     notificationsOn: "الإشعارات مفعّلة",
@@ -417,9 +416,42 @@ const fill = (dict: Record<string, string>): Strings =>
   ({ ...base.en, ...dict }) as Strings;
 export const T: Record<Lang, Strings> = {
   en: base.en, ar: base.ar,
-  fr: fill(fr), de: fill(de), es: fill(es),
-  ru: fill(ru), uk: fill(uk), zh: fill(zh), ja: fill(ja),
+  fr: base.en, de: base.en, es: base.en,
+  ru: base.en, uk: base.en, zh: base.en, ja: base.en,
 };
+const loadedLangs = new Set<Lang>(['en', 'ar']);
+const langJobs = new Map<Lang, Promise<Strings>>();
+const langListeners = new Set<() => void>();
+let langVersion = 0;
+export const isLangLoaded = (lang: Lang): boolean => loadedLangs.has(lang);
+export const getLangVersion = (): number => langVersion;
+export function subscribeLang(cb: () => void): () => void {
+  langListeners.add(cb);
+  return () => { langListeners.delete(cb); };
+}
+/** Load a language dictionary chunk (deduped); resolves to its strings.
+ *  Failure keeps the English fallback and clears the job so a later
+ *  call retries instead of caching the failure forever. */
+export function ensureLang(lang: Lang): Promise<Strings> {
+  if (loadedLangs.has(lang)) return Promise.resolve(T[lang]);
+  const pending = langJobs.get(lang);
+  if (pending) return pending;
+  const job = (async (): Promise<Strings> => {
+    try {
+      const dict = ['fr', 'de', 'es'].includes(lang)
+        ? (await import('./locales/fr-de-es'))[lang as 'fr' | 'de' | 'es']
+        : (await import('./locales/ru-uk-zh-ja'))[lang as 'ru' | 'uk' | 'zh' | 'ja'];
+      T[lang] = fill(dict as Record<string, string>);
+      loadedLangs.add(lang);
+      langVersion++;
+      for (const cb of [...langListeners]) { try { cb(); } catch { /* listener */ } }
+    } catch { /* offline chunk miss: English fallback, retry next time */ }
+    langJobs.delete(lang);
+    return T[lang];
+  })();
+  langJobs.set(lang, job);
+  return job;
+}
 
 /* ---------- taxonomy / shelf titles / errors ----------
    Genre, mood, station and shelf names are UI text, not catalogue data:

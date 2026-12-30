@@ -178,12 +178,22 @@ export async function swrRevalidate<T>(
   return { data, fromCache: false, stale: false, changed };
 }
 
-/** Warm a key in the background (prefetch); no-op when already fresh. */
+let warmInflight = 0;
+export const PREFETCH_MAX_CONCURRENT = 2;
+/** Warm a key in the background (prefetch); no-op when already fresh.
+ *  Hard budget: at most 2 concurrent prefetches — hover/idle warmers
+ *  used to fan out unbounded and compete with the user's own tap /
+ *  the playing stream. Excess intent is dropped, not queued (by the
+ *  time a slot frees, the user has moved on). */
 export function swrWarm<T>(key: string, freshMs: number, fn: () => Promise<T>): void {
   // Low-data / slow connection: prefetch is exactly the traffic the
   // user cannot afford. Every warmer (tab idle, hover) funnels here.
   if (!shouldPrefetch()) return;
-  void swrRevalidate(key, fn, { freshMs }).catch(() => { /* prefetch is optional */ });
+  if (warmInflight >= PREFETCH_MAX_CONCURRENT) return;
+  warmInflight++;
+  void swrRevalidate(key, fn, { freshMs })
+    .catch(() => { /* prefetch is optional */ })
+    .finally(() => { warmInflight--; });
 }
 
 /** Test hook / settings "clear cache" support. */

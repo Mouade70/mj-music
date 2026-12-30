@@ -52,6 +52,11 @@ export function GlassSurface({
       </Tag>
     );
   }
+  // Native WebView: refraction/displacement over a scrolling list is
+  // the classic Android jank source. Keep the frost, drop the warp,
+  // halve the blur radius — same look at a fraction of the GPU cost.
+  const native = typeof document !== 'undefined'
+    && document.documentElement.classList.contains('native-app');
   const onDark = variant === 'dark';
   const tint = prefersReducedTransparency
     ? (dark || onDark ? 'rgba(28,28,30,.96)' : 'rgba(255,255,255,.96)')
@@ -65,10 +70,10 @@ export function GlassSurface({
       contentClassName={contentClassName}
       style={style}
       tintColor={tint}
-      backdropBlur={22}
-      displacementScale={54}
+      backdropBlur={native ? 12 : 22}
+      displacementScale={native ? 0 : 54}
       turbulenceBaseFrequency="0.01 0.01"
-      refraction={prefersReducedTransparency ? 0 : 0.6}
+      refraction={prefersReducedTransparency || native ? 0 : 0.6}
       {...rest}
     >
       {children}

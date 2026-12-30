@@ -4,4 +4,10 @@
     <string name="title_activity_main">MJ Music</string>
     <string name="package_name">app.mjmusic.android</string>
     <string name="custom_url_scheme">app.mjmusic.android</string>
+    <string name="shortcut_search">Search</string>
+    <string name="shortcut_library">Library</string>
+    <string name="shortcut_downloads">Downloads</string>
+    <string name="widget_description">Now playing with play/pause</string>
+    <string name="widget_play_pause">Play or pause</string>
+    <string name="widget_next">Next song</string>
 </resources>

@@ -66,7 +66,11 @@ export default defineConfig({
           // Lazy chunks cache on first use (runtime cacheFirst), not precache:
           '**/Legal-*.js', '**/lottie_light-*.js', '**/flac-*.js', '**/Collab-*.js',
           '**/local-*.js', '**/Account-*.js', '**/importer-*.js', '**/align-*.js',
-          '**/align.worker-*.js', '**/Wizard-*.js', '**/tunemymusic-*.js', '**/mirror-*.js', '**/match-*.js'],
+          '**/align.worker-*.js', '**/Wizard-*.js', '**/tunemymusic-*.js', '**/mirror-*.js', '**/match-*.js',
+          // Language dictionaries + YTM/Invidious fallbacks + lottie
+          // animation JSONs: first use only, never install-time.
+          '**/fr-de-es-*.js', '**/ru-uk-zh-ja-*.js', '**/ytmusic-*.js',
+          '**/invidious-*.js', '**/empty-*.js', '**/success-*.js', '**/music-*.js'],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       },
       devOptions: {enabled: false},

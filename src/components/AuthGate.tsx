@@ -4,7 +4,7 @@ import { useFocusTrap } from './ui';
 import { LANGUAGES, localizeError, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, countryName, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
-  currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
+  clearLastAuthError, currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
   pullLibrary, recordMyDevice, requestPasswordReset, runLibrarySync, resendSignupCode, resetPasswordWithCode,
   signIn, signInWithGoogle, signUp, updateMyProfile, verifyEmailOtp,
 } from '../engine/supabase';
@@ -22,7 +22,9 @@ function GoogleG() {
   );
 }
 
-/** First screen: Sign In / Create Account. Email code only confirms signup. */
+/** First screen: Sign In / Create Account — there is no guest mode;
+ *  the app behind this gate mounts only with a real session. Email
+ *  code only confirms signup. */
 export function AuthGate({ t, lang, setLang, onDone }: {
   t: Strings; lang: Lang; setLang: (l: Lang) => void; onDone: (p: Profile) => void;
 }) {
@@ -40,7 +42,14 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
+  // A Google return that failed before this gate mounted (deep link on
+  // cold start, web redirect) left its error behind: show it once.
+  const [msg, setMsg] = useState(() => {
+    const err = lastAuthError();
+    return err ? localizeError(err, t) : '';
+  });
+  useEffect(() => { clearLastAuthError(); }, []);
+  const [googlePending, setGooglePending] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [cooldown, setCooldown] = useState(0);
   useEffect(() => {
@@ -52,7 +61,10 @@ export function AuthGate({ t, lang, setLang, onDone }: {
     await resendSignupCode(email); setCooldown(30); setMsg(t.codeSent);
   });
 
+  const finished = useRef(false);
   const finish = async () => {
+    if (finished.current || !currentSession()) return;
+    finished.current = true;
     /* Ensure the profile row exists NOW with the name/country from
        the form (the DB trigger normally creates it from signup
        metadata, but a missed trigger left new accounts invisible in
@@ -66,12 +78,11 @@ export function AuthGate({ t, lang, setLang, onDone }: {
       }).catch(() => null);
     void recordMyDevice(true).catch(() => false);
     await pullLibrary().catch(() => false);
-    // Library imported as guest uploads to the account now.
+    // Library already on this device uploads to the account now.
     await runLibrarySync().catch(() => false);
     onDone({ name: name.trim() || me?.name || '', country: country || (me?.country && me.country !== 'global' ? me.country : guessCountry()), countrySet: true });
   };
   // OAuth return (or an existing session): never show the login form again.
-  const finished = useRef(false);
   useEffect(() => {
     const complete = async () => {
       if (finished.current || !currentSession()) return;
@@ -84,11 +95,55 @@ export function AuthGate({ t, lang, setLang, onDone }: {
       onDone({ name: me?.name || emailName, country: me?.country && me.country !== 'global' ? me.country : guessCountry() });
     };
     void complete();
-    const on = () => { void complete(); const err = lastAuthError(); if (err) setMsg(localizeError(err, t)); };
+    const on = () => {
+      void complete();
+      const err = lastAuthError();
+      if (err) { setMsg(localizeError(err, t)); clearLastAuthError(); setGooglePending(false); }
+    };
     window.addEventListener('mj-account', on);
     return () => window.removeEventListener('mj-account', on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /* Native Google leaves for a Custom Tab and returns by deep link.
+     If the user backs out of the tab, no callback ever arrives: when
+     the app becomes visible again and no session/error shows up within
+     a grace period (the code exchange may still be in flight), unlock
+     the button instead of leaving it pending forever. */
+  useEffect(() => {
+    if (!googlePending) return;
+    let left = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onHidden = () => { left = true; };
+    const onVisible = () => {
+      if (!left || document.visibilityState !== 'visible') return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!currentSession() && !lastAuthError()) setGooglePending(false);
+      }, 3000);
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('blur', onHidden);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onHidden);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('blur', onHidden);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [googlePending]);
+  const google = () => {
+    if (busy || googlePending) return;
+    setMsg(''); setGooglePending(true);
+    void signInWithGoogle().catch((e) => {
+      setGooglePending(false);
+      setMsg(localizeError(e, t));
+    });
+    /* On success the button stays pending: web is navigating away,
+       native is in the Custom Tab until the deep link (or the
+       cancel detection above) resolves it. */
+  };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setMsg('');
     try { await fn(); } catch (e) { setMsg(localizeError(e, t)); }
@@ -96,7 +151,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   };
   const switchMode = (m: Mode) => { setMode(m); setMsg(''); };
   /* Modal gate: Tab stays inside, focus returns to the opener on exit.
-     No Escape handler — sign-in/guest is the way out, by design. */
+     No Escape handler — signing in is the only way out, by design. */
   const trapRef = useFocusTrap<HTMLDivElement>();
   const modeSeen = useRef(mode);
   useEffect(() => {
@@ -266,18 +321,14 @@ export function AuthGate({ t, lang, setLang, onDone }: {
               </div>
             )}
             <p className="auth-or" aria-hidden="true"><span>{t.or}</span></p>
-            <button className="auth-google" type="button" disabled={busy}
-              onClick={() => { void signInWithGoogle().catch((e) => setMsg(localizeError(e, t))); }}>
+            <button className="auth-google" type="button" disabled={busy || googlePending}
+              aria-busy={googlePending} onClick={google}>
               <GoogleG /><span>{t.continueGoogle}</span>
             </button>
           </form>
         )}
 
         {msg && <p className="auth-msg" role="status">{msg}</p>}
-        {(mode === 'signin' || mode === 'signup') && (
-          <button className="auth-guest" onClick={() => onDone({ name: '', country: country || guessCountry(), countrySet: countryTouched.current })}>
-            {t.continueGuest}</button>
-        )}
       </div>
     </div>
   );

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { T, localizeError, type Lang } from '../i18n';
 import {
-  currentSession, signUp, signIn,
-  signInWithGoogle, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
-  pushLibrary, pullLibrary, runLibrarySync, syncStatus, fetchAppConfig, adminListUsersDetailed,
+  currentSession, signOut, fetchMyProfile, updateMyProfile, uploadAvatar,
+  pushLibrary, pullLibrary, syncStatus, fetchAppConfig, adminListUsersDetailed,
   cachedAdminUsers, cachedMyProfile, adminSetRole,
   adminSaveConfig, adminSetBanned, requestAccountDeletion, deleteMyAccount,
   deletionReadyToConfirm, deleteIntent, clearDeleteIntent,
@@ -18,9 +17,9 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
   onProfile: (name: string, country: string, avatarUrl?: string) => void;
 }) {
   const base = T[lang];
-  const t = { ...base, guestSub: base.guestSub, confirm: base.confirmEmailSignIn, pull: base.pullLibraryLabel, avatar: base.changePhoto, admin: base.adminLabel, localOnly: base.localOnly };
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  // The app gate requires a session, so this panel only ever renders
+  // signed in; signing out returns straight to AuthGate.
+  const t = { ...base, pull: base.pullLibraryLabel, avatar: base.changePhoto, admin: base.adminLabel, localOnly: base.localOnly };
   // Paint from the in-memory cache first (revisiting Admin used to
   // show a bare "Loading…" until every query landed); the live
   // refresh below reconciles behind it.
@@ -138,8 +137,8 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
           ? <img className="account-avatar" src={me.avatarUrl} alt="" />
           : <span className="account-avatar account-initials" aria-hidden="true">{initials}</span>}
         <span className="account-id">
-          <strong>{me?.name || name || (session ? session.email : t.guest)}</strong>
-          <span className="dim">{session ? (me?.email || session.email) : t.guestSub}</span>
+          <strong>{me?.name || name || session?.email || ''}</strong>
+          <span className="dim">{me?.email || session?.email || ''}</span>
           <span className="country-chip">
             {flagUrl(country)
               ? <img className="flag-img flag-chip" src={flagUrl(country)!} srcSet={`${flagUrl(country)} 1x, ${flagUrl(country, 80)} 2x`} alt="" aria-hidden="true" loading="lazy" />
@@ -149,23 +148,6 @@ export function AccountPanel({ lang, name, country, onProfile, adminOnly = false
         </span>
         {me?.role === 'admin' && <span className="account-role">{t.admin}</span>}
       </div>
-
-      {!session && <div className="account-form">
-        <input className="account-input" value={email} onChange={(e) => setEmail(e.target.value)}
-          placeholder={t.email} aria-label={t.email} type="email" autoComplete="email" dir="ltr" />
-        <input className="account-input" value={password} onChange={(e) => setPassword(e.target.value)}
-          placeholder={t.password} aria-label={t.password} type="password" autoComplete="current-password" dir="ltr" />
-        <button type="button" className="btn btn-primary account-primary" disabled={busy || !email || !password}
-          onClick={() => void run(async () => { await signIn(email, password); await pullLibrary().catch(() => false); await runLibrarySync().catch(() => false); return t.synced; })}>
-          {t.signIn}</button>
-        <button type="button" className="btn account-secondary" disabled={busy}
-          onClick={() => { void signInWithGoogle().catch((e) => setMsg({ text: localizeError(e, base), kind: 'error' })); }}>
-          {t.continueGoogle}</button>
-        <button type="button" className="account-text-btn" disabled={busy || !email || password.length < 6}
-          onClick={() => void run(async () =>
-            (await signUp(email, password, name, country)) === 'confirm-email' ? t.confirm : t.synced)}>
-          {t.signUp}</button>
-      </div>}
 
       {session && <div className="account-rows">
         {me && <label className="settings-row settings-link account-row">

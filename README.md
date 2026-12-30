@@ -27,7 +27,7 @@ and design on both.
 
 | Platform | Get it |
 | --- | --- |
-| Android (APK) | [Latest release](https://github.com/Mouade70/mj-music/releases/latest) — download `mj-music-3.3.0.apk`, allow installs from your browser, open it |
+| Android (APK) | [Latest release](https://github.com/Mouade70/mj-music/releases/latest) — download `mj-music-4.5.0.apk`, allow installs from your browser, open it |
 | Web / PWA | [mj-music-zeta.vercel.app](https://mj-music-zeta.vercel.app) — install from the browser menu for an app icon and offline shell |
 | iPhone / iPad | Open the web app in Safari, then Share → Add to Home Screen |
 

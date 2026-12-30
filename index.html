@@ -57,6 +57,7 @@
       background:rgba(127,127,127,.16)}
     @keyframes sh-shimmer{to{background-position:-200% 0}}
     @media (prefers-reduced-motion:reduce){#mj-shell .sh-card{animation:none}}
+    html.mj-lite #mj-shell .sh-card{animation:none}
   </style>
   <script>
     try {
@@ -66,6 +67,23 @@
       document.documentElement.lang = l
       document.documentElement.dir = l === 'ar' ? 'rtl' : 'ltr'
       document.querySelectorAll('meta[name=theme-color]').forEach(function(m){m.setAttribute('content', t === 'dark' ? '#000000' : '#ffffff')})
+    } catch (e) {}
+    // Low-data / lite before first paint (mirrors engine/lowdata.ts):
+    // no blur/animation flash on Data Saver, 2g, or a manual On.
+    try {
+      var m = localStorage.getItem('mj-low-data') || 'auto'
+      var c = navigator.connection || {}
+      var slow = c.saveData || /^(slow-)?2g$/.test(c.effectiveType || '')
+        || (c.downlink > 0 && c.downlink < 0.8)
+        || (c.effectiveType === '3g' && c.downlink > 0 && c.downlink < 1.2)
+      var low = m === 'on' || (m === 'auto' && slow)
+      var cores = navigator.hardwareConcurrency || 0
+      var mem = navigator.deviceMemory || 0
+      var lite = low || (cores > 0 && cores <= 2) || (mem > 0 && mem <= 2)
+        || (cores > 0 && cores <= 4 && mem > 0 && mem <= 4)
+      if (low) document.documentElement.classList.add('mj-low-data')
+      if (lite) document.documentElement.classList.add('mj-lite')
+      document.documentElement.dataset.lowData = m
     } catch (e) {}
     // The white shell must never linger as an edge/band if the JS
     // bundle is slow or fails: hard-remove it after 4s regardless.

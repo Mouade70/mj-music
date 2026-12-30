@@ -7,7 +7,22 @@ import { canonicalTrackKey, cleanArtistName, coreTitle, fuzzyCoverage, norm, pri
 import { rankTracks } from './rank';
 import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum, type OfficialArtist, type OfficialTopTrack } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
-import { fillYtCatalogTracks, ytAlbumTracks, ytArtistTopTracks, ytArtistCreditScore } from './ytmusic';
+// YTM catalogue fill is a secondary source (artist/album pages), not
+// Home/search first paint: load its chunk on first use only.
+type YtModule = typeof import('./ytmusic');
+let ytMod: YtModule | null = null;
+const loadYt = (): Promise<YtModule> =>
+  ytMod ? Promise.resolve(ytMod) : import('./ytmusic').then((m) => (ytMod = m));
+const fillYtCatalogTracks = (...a: Parameters<YtModule['fillYtCatalogTracks']>) =>
+  loadYt().then((m) => m.fillYtCatalogTracks(...a));
+const ytAlbumTracks = (...a: Parameters<YtModule['ytAlbumTracks']>) =>
+  loadYt().then((m) => m.ytAlbumTracks(...a));
+const ytArtistTopTracks = (...a: Parameters<YtModule['ytArtistTopTracks']>) =>
+  loadYt().then((m) => m.ytArtistTopTracks(...a));
+// Sync credit check: by the time ytTracks exist the module is loaded
+// (they came from it); if it somehow is not, skip attaching ids.
+const ytArtistCreditScore = (...a: Parameters<YtModule['ytArtistCreditScore']>): number =>
+  ytMod ? ytMod.ytArtistCreditScore(...a) : 0;
 
 // Self-host first: set VITE_SAAVN_INSTANCES (comma-separated) to your own
 // jiosaavn-api deployment(s) — see docs/ENGINE_PROVIDERS.md (bom1 guide).
