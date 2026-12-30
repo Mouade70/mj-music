@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { T, localizeError, type Lang } from '../i18n';
 import {
   currentSession, signUp, signIn,
@@ -37,19 +37,30 @@ export function AccountPanel({ lang, name, country, onProfile }: {
   }, []);
   const session = currentSession();
 
+  /* Refresh race guard: overlapping refreshes (mount + mj-account +
+     poll + post-action) used to resolve out of order, so a slow
+     older admin list overwrote a newer one — new accounts flickered
+     in and out. Only the latest refresh may write state, and a
+     failed list fetch keeps the users already on screen. */
+  const refreshSeq = useRef(0);
   const refresh = useCallback(async () => {
-    if (!currentSession()) { setMe(null); return; }
+    const seq = ++refreshSeq.current;
+    if (!currentSession()) { setMe(null); setUsers([]); return; }
     try {
       const p = await fetchMyProfile();
+      if (seq !== refreshSeq.current) return;
       setMe(p);
       if (p) onProfile(p.name || name, p.country && p.country !== 'global' ? p.country : country, p.avatarUrl || undefined);
       if (p?.role === 'admin') {
-        try { setUsers(await adminListUsers()); setAdminErr(''); }
-        catch (e) { setAdminErr(localizeError(e, base)); }
+        try {
+          const list = await adminListUsers();
+          if (seq !== refreshSeq.current) return;
+          setUsers(list); setAdminErr('');
+        } catch (e) { if (seq === refreshSeq.current) setAdminErr(localizeError(e, base)); }
         const c = await fetchAppConfig().catch(() => null);
-        setAnnouncement(c?.announcement || '');
-      }
-    } catch (e) { setAdminErr(localizeError(e, base)); }
+        if (seq === refreshSeq.current) setAnnouncement(c?.announcement || '');
+      } else setUsers([]);
+    } catch (e) { if (seq === refreshSeq.current) setAdminErr(localizeError(e, base)); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -58,6 +69,23 @@ export function AccountPanel({ lang, name, country, onProfile }: {
     window.addEventListener('mj-account', on);
     return () => window.removeEventListener('mj-account', on);
   }, [refresh]);
+  /* Admin list stays live while the panel is open: new signups and
+     fresh device/last-use records appear without leaving Settings.
+     The list query is light now (counts RPC), 30s + focus is cheap. */
+  const isAdmin = me?.role === 'admin';
+  useEffect(() => {
+    if (!isAdmin) return;
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      const seq = ++refreshSeq.current;
+      void adminListUsers()
+        .then((list) => { if (seq === refreshSeq.current) { setUsers(list); setAdminErr(''); } })
+        .catch(() => { /* keep the list on screen */ });
+    };
+    const id = setInterval(poll, 30_000);
+    window.addEventListener('focus', poll);
+    return () => { clearInterval(id); window.removeEventListener('focus', poll); };
+  }, [isAdmin]);
 
   const run = async (fn: () => Promise<string>) => {
     if (busy) return;
@@ -198,14 +226,19 @@ export function AccountPanel({ lang, name, country, onProfile }: {
             <div className="admin-user-controls">
               <button type="button" className="btn btn-small" disabled={busy}
                 onClick={() => void run(async () => {
-                  await adminSetBanned(u.id, !u.banned);
-                  setUsers(await adminListUsers());
+                  const row = await adminSetBanned(u.id, !u.banned);
+                  // Patch the row in place; run()'s refresh reconciles.
+                  // (Refetching the whole list here AND in refresh was
+                  // the double-fetch flicker after every admin action.)
+                  setUsers((prev) => prev.map((x) => x.id === u.id
+                    ? { ...x, banned: !!row.banned, banReason: row.ban_reason || '' } : x));
                   return t.synced;
                 })}>{u.banned ? t.unban : t.ban}</button>
               <select className="settings-select" value={u.role} aria-label={t.role}
                 onChange={(e) => void run(async () => {
-                  await adminSetRole(u.id, e.target.value as 'user' | 'admin');
-                  setUsers(await adminListUsers());
+                  const role = e.target.value as 'user' | 'admin';
+                  await adminSetRole(u.id, role);
+                  setUsers((prev) => prev.map((x) => x.id === u.id ? { ...x, role } : x));
                   return t.synced;
                 })}>
                 <option value="user">{base.userLabel}</option>

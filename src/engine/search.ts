@@ -16,11 +16,11 @@
 // allSettled semantics: one source down degrades, never breaks, search.
 
 import { normalizeExplicitState, type Album, type Artist, type ExplicitState, type Track } from '../types';
-import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, mapSong, type PlaylistHit } from './saavn';
+import { searchAlbums, searchArtists, searchSongs, searchPlaylists, dedupe, mapSong, creditIncludes, creditNames, resolveArtistByName, discoverArtistSongs, type PlaylistHit } from './saavn';
 import { searchAudius } from './audius';
 import { rankTracks, splitOfficial, queryCoverage, type RankedTrack } from './rank';
 import { keepOriginals, nonOriginalReason } from './originals';
-import { filterToRegistry, verifyArtists, artistKey } from './registry';
+import { filterToRegistry, verifyArtists, artistKey, fetchOfficialArtist } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, officialRefCover, stripYouTubeThumb } from './artwork';
 import { listenbrainzTopRecordings } from './listenbrainz';
 import type { EnrichedTrack } from './filters';
@@ -272,7 +272,23 @@ export function parseIntent(query: string, refs: RefTrack[]): SearchIntent {
 /** How well a playable track matches a reference row, 0..1-ish. */
 export function refMatchScore(t: Track, ref: RefTrack): number {
   const titleSim = stringSimilarity(coreTitle(t.title), coreTitle(ref.title));
-  const artistSim = stringSimilarity(primaryArtist(t.artist), primaryArtist(ref.artist));
+  // Credit-aware: "Bande organisée" is credited Kofs, Soso Maness, …,
+  // JUL, … on Saavn but Jul/13 Organisé in reference catalogues.
+  // Primary-only comparison scored the real recording 0 and left only
+  // covers to verify. Best credit-vs-credit similarity wins.
+  const creditSim = (a: string, b: string) => {
+    // Short names prefix-match strangers ("Jul" vs "JULIINE SUMAN"
+    // scored 0.92 and verified a wrong song): exact or nothing.
+    if (Math.min(norm(a).length, norm(b).length) <= 3)
+      return norm(a) === norm(b) ? 1 : 0;
+    return stringSimilarity(a, b);
+  };
+  const artistSim = Math.max(
+    creditSim(primaryArtist(t.artist), primaryArtist(ref.artist)),
+    ...creditNames(t.artist).flatMap((a) =>
+      creditNames(ref.artist).map((b) => creditSim(a, b))),
+    0,
+  );
   if (titleSim < 0.75 || artistSim < 0.6) return 0;
   let score = titleSim * 0.55 + artistSim * 0.45;
   if (t.duration && ref.duration) {
@@ -484,7 +500,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     searchDeezerRefs(latin || q, 20),
     searchMusicBrainzRefs(latin || q, 10),
     opts.shelves === false ? Promise.resolve([] as Album[]) : searchAlbums(latin || q, 12),
-    opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 10),
+    opts.shelves === false ? Promise.resolve([] as Artist[]) : searchArtists(latin || q, 30),
     opts.shelves === false ? Promise.resolve([] as PlaylistHit[]) : searchPlaylists(latin || q, 12),
   ]);
   const [saavnR, audiusR, itunesR, deezerR, mbR, albumsR, artistsR, playlistsR] = settled;
@@ -509,12 +525,26 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
       explicit: 'unknown', rank: 800_000 - i * 10_000, source: 'listenbrainz',
     }))];
   }
-  const albums = value(albumsR, [] as Album[]).filter((a) =>
-    !nonOriginalReason({ title: a.name, artist: a.artist }, q) &&
-    Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.4);
+  const albums = value(albumsR, [] as Album[]).filter((a) => {
+    if (nonOriginalReason({ title: a.name, artist: a.artist }, q)) return false;
+    // Exact-token coverage, not prefix similarity: "Julie — Rajesh
+    // Roshan" prefix-matched the query "Tchikita Jul" and shelved.
+    const albumTokens = new Set(tokens(`${a.name} ${a.artist}`));
+    const covered = Math.max(...variants.map((v) => {
+      const qt = tokens(v);
+      return qt.length ? qt.filter((w) => albumTokens.has(w)).length / qt.length : 0;
+    }), 0);
+    return covered >= 0.5
+      || Math.max(...variants.map((v) => stringSimilarity(`${a.name} ${a.artist}`, v)), 0) >= 0.85;
+  });
   const artists = sortArtistsByFame(
     value(artistsR, [] as Artist[]).filter((a) => !nonOriginalReason({ title: '', artist: a.name }, q)).filter((a) =>
-      Math.max(...variants.map((v) => stringSimilarity(a.name, v)), 0) >= 0.8 ||
+      // Short queries prefix-match half the catalogue ("JUL" ->
+      // Julian/Julia/Julius at similarity 0.92): only exact names or
+      // reference-catalogue artists may shelf for them.
+      (norm(q).length > 3 &&
+        Math.max(...variants.map((v) => stringSimilarity(a.name, v)), 0) >= 0.8) ||
+      norm(a.name) === norm(q) ||
       refs.some((r) => norm(primaryArtist(r.artist)) === norm(primaryArtist(a.name)))),
     q, refs);
   const playlists = value(playlistsR, [] as PlaylistHit[])
@@ -528,29 +558,71 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // Saavn by exact "title artist" and accept only a verified-grade match.
   // This is what surfaces e.g. Amr Diab's Qusad Einy; cover-only titles
   // (Tamally Maak on Saavn) are honestly dropped, never faked.
+  let starvedRescue: EnrichedTrack[] = [];
   if (opts.discover !== false && refs.length) {
     const seenRef = new Set<string>();
-    const missing = refs
-      .filter((ref) => {
-        const k = canonicalTrackKey(ref.title, ref.artist);
-        if (seenRef.has(k)) return false;
-        seenRef.add(k);
-        return !playable.some((t) => refMatchScore(t, ref) >= 0.82);
-      })
-      .slice(0, 3);
+    // Artist intent with nothing playable by that artist yet (JUL:
+    // Saavn search for his name is prefix junk and his solo catalogue
+    // is mostly absent, but collabs exist): scan deeper into the
+    // reference list instead of giving up after 3 titles.
+    const intentArtist = intent.artist;
+    const starved = !!intentArtist
+      && !playable.some((t) => creditIncludes(t.artist, intentArtist));
+    const missingPool = refs.filter((ref) => {
+      const k = canonicalTrackKey(ref.title, ref.artist);
+      if (seenRef.has(k)) return false;
+      seenRef.add(k);
+      return !playable.some((t) => refMatchScore(t, ref) >= 0.82);
+    });
+    // Starved artist intent: only that artist's own reference rows are
+    // worth discovery requests — not same-name songs by strangers
+    // ("JUL" by Martin Kohlstedt) that happen to share the query.
+    const missing = (starved && intentArtist
+      ? missingPool.filter((ref) => creditIncludes(ref.artist, intentArtist))
+      : missingPool
+    ).slice(0, starved ? 12 : 3);
     if (missing.length) {
-      const found = await Promise.all(
-        missing.map(async (ref) => {
-          const hits = await searchSongs(`${ref.title} ${ref.artist}`, 8).catch(
+      const found: (EnrichedTrack | null)[] = new Array(missing.length).fill(null);
+      let nextRef = 0;
+      await Promise.all(Array.from({ length: Math.min(4, missing.length) }, async () => {
+        while (nextRef < missing.length) {
+          const i = nextRef++;
+          const ref = missing[i];
+          let hits = await searchSongs(`${ref.title} ${ref.artist}`, 8).catch(
             () => [] as Track[],
           );
-          const verified = verifyAgainstRefs(hits, [ref]).filter((t) => t.verified);
-          return verified[0] || null;
-        }),
-      );
+          let verified = verifyAgainstRefs(hits, [ref]).filter((t) => t.verified);
+          if (!verified.length) {
+            // Title alone: a short artist name poisons Saavn's prefix
+            // search ("Tchikita Jul" -> 115k Julie/July rows). The
+            // bare title + reference verification finds the original
+            // collab and still rejects same-title covers.
+            hits = await searchSongs(ref.title, 10).catch(() => [] as Track[]);
+            verified = verifyAgainstRefs(hits, [ref]).filter((t) => t.verified);
+          }
+          found[i] = verified[0] || null;
+        }
+      }));
       const extra = found.filter((t): t is EnrichedTrack => !!t);
       if (extra.length) {
         playable = verifyAgainstRefs(dedupeAcrossSources([...playable, ...extra]), refs);
+      }
+    }
+    if (starved && intentArtist
+        && !playable.some((t) => creditIncludes(t.artist, intentArtist))) {
+      // Reference search rows still miss collabs credited to others
+      // (Bande organisée is a 13 Organisé row, not a Jul search row).
+      // The artist's official most-listened list knows them; discover
+      // playable credited originals from it, as the artist page does.
+      const official = await withDeadline(fetchOfficialArtist(intentArtist), 4000, null);
+      if (official?.topTracks.length) {
+        const discovered = await withDeadline(
+          discoverArtistSongs(intentArtist, official.topTracks), 8000, [] as Track[]);
+        if (discovered.length) {
+          starvedRescue = verifyAgainstRefs(discovered as EnrichedTrack[], refs);
+          playable = verifyAgainstRefs(
+            dedupeAcrossSources([...playable, ...starvedRescue]), refs);
+        }
       }
     }
     // Intent song has no playable original (Adele "Hello" on Saavn is
@@ -582,10 +654,18 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     3000,
     playable.filter((t) => (t.verified && (t.verifiedBy || []).length) || refs.some((r) => artistKey(r.artist) === artistKey(t.artist))),
   );
+  // Registry judges the primary artist and can drop a rescued collab
+  // (Kofs first, JUL credited): official top title + exact credit
+  // already proved it, so it stays.
+  if (starvedRescue.length) {
+    const kept = new Set(playable.map((t) => t.id));
+    playable = [...playable, ...starvedRescue.filter((t) => !kept.has(t.id))];
+  }
   if (refs.length) {
     const refArtists = new Set(refs.map((r) => artistKey(r.artist)));
     const qKey = artistKey(q);
-    playable = playable.filter((t) =>
+    const rescueIds = new Set(starvedRescue.map((t) => t.id));
+    playable = playable.filter((t) => rescueIds.has(t.id) ||
       (t.verified && (t.verifiedBy || []).length) || refArtists.has(artistKey(t.artist)) || artistKey(t.artist) === qKey ||
       !refs.some((r) => artistKey(r.artist) === qKey));
   }
@@ -608,13 +688,14 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   const rankQueries = [...variants, ...(pre.correctedQuery ? [pre.correctedQuery] : [])];
   const intentBoost = (t: RankedTrack): RankedTrack => {
     let s = t.score;
-    const aMatch = intent.artist && primaryArtist(t.artist) === primaryArtist(intent.artist);
+    const aMatch = intent.artist && creditIncludes(t.artist, intent.artist);
     const tCore = coreTitle(t.title);
     const tMatch = intent.title && (tCore === coreTitle(intent.title)
       || norm(transliterateArabic(t.title)) === norm(intent.title)
       || tCore === norm(transliterateArabic(intent.title)));
     if (aMatch && tMatch) s += 90;
     else if (aMatch) s += 75;
+    else if (intent.kind === 'artist') s -= 60; // artist search: others' songs sink
     else if (tMatch && intent.artist) s -= 70; // same title, wrong artist = cover junk
     else if (tMatch) s += 30;
     return { ...t, score: s };
@@ -631,7 +712,7 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     // Relevance threshold: drop catalogue junk that matches no query token
     // (verified reference matches always stay — they are the real song).
     .filter((t) => queryCoverage(t, rankQueries) >= 0.5 || (t.verified && queryCoverage(t, rankQueries) >= 0.34)
-      || (intent.artist !== undefined && primaryArtist(t.artist) === primaryArtist(intent.artist)))
+      || (intent.artist !== undefined && creditIncludes(t.artist, intent.artist)))
     .slice(0, limit + 10);
   const { official, more } = splitOfficial(tracks);
   // Artist/album shelves: registry artists only (refs count as proof).
@@ -655,7 +736,14 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
   // artist search returns junk ("Hello I'm Adele" for "adele hello").
   if (intent.artist && !regArtists.some((a) => artistKey(a.name) === artistKey(intent.artist!))) {
     const refCover = refs.find((r) => artistKey(r.artist) === artistKey(intent.artist!) && r.cover)?.cover || '';
-    regArtists.unshift({ id: `ref:${artistKey(intent.artist)}`, name: intent.artist, cover: refCover });
+    // Resolve the real catalogue row (deep exact-name search) so the
+    // card opens the real artist page. Only when Saavn truly has no
+    // row does a `ref:` id ship — and getArtist builds a real page
+    // from the official discography for those, never a blank one.
+    const resolved = await withDeadline(resolveArtistByName(intent.artist), 3500, null);
+    regArtists.unshift(resolved
+      ? { ...resolved, name: intent.artist, cover: resolved.cover || refCover }
+      : { id: `ref:${encodeURIComponent(intent.artist)}`, name: intent.artist, cover: refCover });
   }
   const { suggestions, correctedQuery } = buildSuggestions(q, refs, regArtists, tracks);
   // Official artwork: enrich only rows lacking an official cover, top
@@ -689,7 +777,12 @@ export async function searchAll(query: string, opts: SearchOptions = {}): Promis
     albums: artAlbums,
     artists: artArtists,
     playlists: playlists.map((pl) => ({ ...pl, cover: stripYouTubeThumb(pl.cover) })),
-    topResult: pickTopResult(q, artTracks, artArtists),
+    // Artist intent with an exact artist row: the artist is the top
+    // result even if a same-name song by someone else scored higher.
+    topResult: intent.kind === 'artist' && intent.artist
+      && artArtists.some((a) => norm(a.name) === norm(intent.artist!))
+      ? { kind: 'artist' as const, artist: artArtists.find((a) => norm(a.name) === norm(intent.artist!))! }
+      : pickTopResult(q, artTracks, artArtists),
     suggestions,
     correctedQuery,
     refs,

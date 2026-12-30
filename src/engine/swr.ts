@@ -12,6 +12,8 @@
 // first. Writes are debounced to idle time so serialising never
 // blocks a scroll or a tap. A corrupt/full store degrades to a miss.
 
+import { shouldPrefetch } from './lowdata';
+
 interface Entry<T> { at: number; data: T }
 
 const LS_KEY = 'mj-swr-v1';
@@ -178,6 +180,9 @@ export async function swrRevalidate<T>(
 
 /** Warm a key in the background (prefetch); no-op when already fresh. */
 export function swrWarm<T>(key: string, freshMs: number, fn: () => Promise<T>): void {
+  // Low-data / slow connection: prefetch is exactly the traffic the
+  // user cannot afford. Every warmer (tab idle, hover) funnels here.
+  if (!shouldPrefetch()) return;
   void swrRevalidate(key, fn, { freshMs }).catch(() => { /* prefetch is optional */ });
 }
 

@@ -18,7 +18,7 @@ import { buildTaste } from './recommend';
 import { cleanupPlaylists, mergeRemotePlaylists } from './playlists';
 import { parseOAuthCallback, cleanCallbackUrl, decodeJwtPayload } from './oauth';
 import { detectDevice, type DeviceType } from './device';
-import { detectCountryByIp } from './profile';
+import { detectIpCountryCode } from './profile';
 import { isNativeApp } from '../native';
 import { fetchWithTimeout } from './timeout';
 
@@ -30,7 +30,7 @@ export interface AccountProfile {
   ipCountry?: string; lastSeenAt?: string; lastPlatform?: string;
 }
 export interface AppConfig { announcement: string; flags: Record<string, boolean> }
-interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string; name?: string; avatarUrl?: string }
+interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string; name?: string; avatarUrl?: string; country?: string }
 
 const CFG_KEY = 'mj-supabase-config';
 const SESSION_KEY = 'mj-supabase-session';
@@ -103,7 +103,21 @@ function sessionFrom(data: Record<string, unknown>): Session {
     email: String(user.email || ''),
     name: String(meta.full_name || meta.name || ''),
     avatarUrl: String(meta.avatar_url || meta.picture || ''),
+    country: String(meta.country || ''),
   };
+}
+
+/** Every successful auth entry (signup, code verify, sign-in, reset,
+ *  Google return) ensures the profile row exists and records this
+ *  device/IP-country/platform for Admin — in the background, never
+ *  blocking the sign-in UI. Previously recording depended only on
+ *  App's mount/focus listener racing profile creation, so new
+ *  accounts routinely showed blank IP/device/last-use in Admin. */
+function afterAuth() {
+  void (async () => {
+    await fetchMyProfile().catch(() => null);
+    await recordMyDevice(true).catch(() => false);
+  })();
 }
 
 /** Classify a Supabase /signup response. Existing unconfirmed accounts
@@ -117,7 +131,7 @@ export async function signUp(email: string, password: string, name: string, coun
     email: email.trim(), password, data: { name: name.trim().slice(0, 80), full_name: name.trim().slice(0, 80), country },
   });
   const outcome = signupOutcome(data);
-  if (outcome === 'signed-in') saveSession(sessionFrom(data));
+  if (outcome === 'signed-in') { saveSession(sessionFrom(data)); afterAuth(); }
   return outcome;
 }
 /** Resend the SIGNUP confirmation code (correct endpoint; /otp creates a
@@ -144,7 +158,7 @@ export async function verifyEmailOtp(email: string, code: string) {
   for (const type of ['signup', 'email'] as const) {
     try {
       const data = await authFetch('/verify', { type, email: email.trim(), token });
-      if (data.access_token) { saveSession(sessionFrom(data)); return 'signed-in' as const; }
+      if (data.access_token) { saveSession(sessionFrom(data)); afterAuth(); return 'signed-in' as const; }
     } catch (e) { lastErr = e; }
   }
   throw lastErr instanceof Error ? lastErr : new Error('invalid-code');
@@ -164,11 +178,13 @@ export async function resetPasswordWithCode(email: string, code: string, newPass
   const session = sessionFrom(data);
   await authFetch('/user', { password: newPassword }, 'PUT', session.accessToken);
   saveSession(session);
+  afterAuth();
   return 'signed-in' as const;
 }
 export async function signIn(email: string, password: string) {
   const data = await authFetch('/token?grant_type=password', { email, password });
   saveSession(sessionFrom(data));
+  afterAuth();
   return 'signed-in' as const;
 }
 const VERIFIER_KEY = 'mj-oauth-verifier';
@@ -225,14 +241,19 @@ export async function captureOAuthRedirect(): Promise<OAuthResult> {
       saveSession(sessionFrom(data));
     } else {
       const payload = decodeJwtPayload(cb.accessToken);
+      const meta = (payload.user_metadata || {}) as Record<string, unknown>;
       saveSession({
         accessToken: cb.accessToken,
         refreshToken: cb.refreshToken,
         expiresAt: cb.expiresAt ?? Date.now() + cb.expiresIn * 1000,
         userId: String(payload.sub || ''),
         email: String(payload.email || ''),
+        name: String(meta.full_name || meta.name || ''),
+        avatarUrl: String(meta.avatar_url || meta.picture || ''),
+        country: String(meta.country || ''),
       });
     }
+    afterAuth();
     localStorage.removeItem(VERIFIER_KEY);
     // Deletion link opened on another device/browser has no local
     // intent: rebuild it from the fresh session. The server RPC still
@@ -340,6 +361,24 @@ async function freshToken(): Promise<Session> {
   return refreshSession();
 }
 
+/** PostgREST error with code/status attached (message unchanged for
+ *  localizeError). Callers need the code to tell a unique-conflict
+ *  (23505/409) or a not-yet-migrated column (42703/PGRST204) apart
+ *  from a real failure instead of swallowing all three alike. */
+function restError(data: unknown, status: number): Error & { code?: string; status?: number } {
+  const d = (data || {}) as { message?: string; code?: string };
+  const err = new Error(String(d.message || status)) as Error & { code?: string; status?: number };
+  err.code = String(d.code || status);
+  err.status = status;
+  return err;
+}
+export const restErrorCode = (e: unknown) => String((e as { code?: string })?.code || '');
+const isConflict = (e: unknown) =>
+  restErrorCode(e) === '23505' || (e as { status?: number })?.status === 409;
+const isMissingColumn = (e: unknown) =>
+  ['42703', 'PGRST204', 'PGRST200'].includes(restErrorCode(e))
+  || /column .* does not exist|Could not find the .* column/i.test(e instanceof Error ? e.message : '');
+
 /** PostgREST call. RLS decides what this token may touch. */
 async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const cfg = loadSupabaseConfig();
@@ -365,10 +404,10 @@ async function rest<T>(path: string, init: RequestInit = {}): Promise<T> {
         'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) },
     }, 20_000);
     const retryData = await retry.json().catch(() => null);
-    if (!retry.ok) throw new Error(String((retryData as { message?: string })?.message || retry.status));
+    if (!retry.ok) throw restError(retryData, retry.status);
     return retryData as T;
   }
-  if (!res.ok) throw new Error(String((data as { message?: string })?.message || res.status));
+  if (!res.ok) throw restError(data, res.status);
   return data as T;
 }
 
@@ -402,7 +441,8 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
       const meta = (u.user_metadata || {}) as Record<string, unknown>;
       s = { ...s, userId: String(u.id || s.userId), email: String(u.email || s.email),
         name: String(meta.full_name || meta.name || s.name || ''),
-        avatarUrl: String(meta.avatar_url || meta.picture || s.avatarUrl || '') };
+        avatarUrl: String(meta.avatar_url || meta.picture || s.avatarUrl || ''),
+        country: String(meta.country || s.country || '') };
       if (loadSession()?.userId === initial.userId) saveSession(s);
     }
   }
@@ -412,22 +452,32 @@ export async function fetchMyProfile(): Promise<AccountProfile | null> {
   if (!rows[0]) {
     // Trigger may have missed (older account): create own row (role=user
     // by RLS; admin role is only ever granted in the dashboard/SQL).
+    // Chosen country/name come from the signup metadata in the session,
+    // not a hardcoded 'global' the admin then sees forever.
     rows = await rest<ProfileRow[]>('/profiles?on_conflict=id', {
       method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-      body: JSON.stringify({ id: session.userId, email: session.email, name: session.name || '', country: 'global', avatar_url: session.avatarUrl || '' }),
+      body: JSON.stringify({ id: session.userId, email: session.email, name: session.name || '', country: session.country || 'global', avatar_url: session.avatarUrl || '' }),
     }).catch(() => []);
+    // ignore-duplicates returns [] when the trigger (or a parallel
+    // fetchMyProfile) created the row first — that is success, not a
+    // missing profile. Re-read instead of returning null (which left
+    // new accounts invisible/glitchy until the next reload).
+    if (!rows[0])
+      rows = await rest<ProfileRow[]>(`/profiles?id=eq.${session.userId}&select=*`).catch(() => []);
   }
   if (!rows[0]) return null;
   const profile = toProfile(rows[0]);
-  // Backfill Google photo/name into the profile row when empty, without
-  // overwriting a photo the user uploaded themselves.
-  const patch: { name?: string; avatarUrl?: string } = {};
+  // Backfill Google photo/name + chosen country into the profile row
+  // when empty, without overwriting values the user set themselves.
+  const patch: { name?: string; avatarUrl?: string; country?: string } = {};
   if (!profile.name && session.name) patch.name = session.name;
   if (!profile.avatarUrl && session.avatarUrl) patch.avatarUrl = session.avatarUrl;
+  if ((!profile.country || profile.country === 'global') && session.country && session.country !== 'global')
+    patch.country = session.country;
   if (Object.keys(patch).length) {
     const updated = await updateMyProfile(patch).catch(() => null);
     if (updated) return { ...updated, role: profile.role, banned: profile.banned, banReason: profile.banReason };
-    return { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl };
+    return { ...profile, name: patch.name || profile.name, avatarUrl: patch.avatarUrl || profile.avatarUrl, country: patch.country || profile.country };
   }
   return profile;
 }
@@ -654,39 +704,76 @@ export interface AdminUser extends AccountProfile {
   /** Most recent platform use across profile + devices. */
   lastUseAt: string;
 }
-export async function adminListUsers(): Promise<AdminUser[]> {
-  const profiles = await rest<(ProfileRow & { created_at: string })[]>('/profiles?select=*&order=created_at.desc&limit=200');
+interface LibraryCounts { playlistCount: number; favoriteCount: number; historyCount: number; tasteStrength: number }
+/** Library sizes for Admin WITHOUT downloading every user's full
+ *  playlists/favorites/history JSON (the old select pulled megabytes
+ *  per user just to read .length — the slow/glitchy admin list).
+ *  Preferred: admin_library_counts() RPC (supabase/admin-data-flow.sql)
+ *  returns one tiny row per user. Until that migration runs, fall
+ *  back to the old heavy select, scoped to the listed profile ids. */
+async function adminLibraryCounts(ids: string[]): Promise<Map<string, LibraryCounts>> {
+  type CountRow = { user_id: string; playlist_count: number; favorite_count: number; history_count: number; taste_strength: number };
+  const rows = await rest<CountRow[]>('/rpc/admin_library_counts', {
+    method: 'POST', body: JSON.stringify({}),
+  }).catch(() => null);
+  if (rows) return new Map(rows.map((r) => [r.user_id, {
+    playlistCount: Number(r.playlist_count) || 0,
+    favoriteCount: Number(r.favorite_count) || 0,
+    historyCount: Number(r.history_count) || 0,
+    tasteStrength: Math.round(Number(r.taste_strength) || 0),
+  }]));
+  if (!ids.length) return new Map();
   const libs = await rest<{ user_id: string; playlists: unknown[]; favorites: unknown[]; history: unknown[]; taste: { strength?: number } }[]>(
-    '/libraries?select=user_id,playlists,favorites,history,taste&limit=200').catch(() => []);
-  // Devices are Admin-only by RLS (user_devices_admin_read). If the
-  // migration has not run yet this returns [] instead of breaking Admin.
+    `/libraries?select=user_id,playlists,favorites,history,taste&user_id=in.(${ids.join(',')})`).catch(() => []);
+  return new Map(libs.map((l) => [l.user_id, {
+    playlistCount: l.playlists?.length || 0,
+    favoriteCount: l.favorites?.length || 0,
+    historyCount: l.history?.length || 0,
+    tasteStrength: Math.round(l.taste?.strength || 0),
+  }]));
+}
+export async function adminListUsers(): Promise<AdminUser[]> {
   type DeviceRow = { user_id: string; device_type: DeviceType; model: string; os: string; browser: string; last_seen_at: string; ip_country?: string; platform?: string };
-  const devices = await rest<DeviceRow[]>(
-    '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at,ip_country,platform&order=last_seen_at.desc&limit=500')
-    .catch(() => rest<DeviceRow[]>('/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=500').catch(() => []));
-  const byId = new Map(libs.map((l) => [l.user_id, l]));
+  // All three reads in parallel (was three sequential round-trips,
+  // the middle one downloading every library). Explicit columns;
+  // each falls back to the pre-migration column set so Admin keeps
+  // working before supabase/admin-data-flow.sql has run.
+  const [profiles, devices] = await Promise.all([
+    rest<(ProfileRow & { created_at: string })[]>(
+      '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,ip_country,last_seen_at,last_platform,created_at&order=created_at.desc&limit=200')
+      .catch(() => rest<(ProfileRow & { created_at: string })[]>(
+        '/profiles?select=id,email,name,country,avatar_url,role,banned,ban_reason,created_at&order=created_at.desc&limit=200')),
+    // Devices are Admin-only by RLS (user_devices_admin_read).
+    rest<DeviceRow[]>(
+      '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at,ip_country,platform&order=last_seen_at.desc&limit=1000')
+      .catch(() => rest<DeviceRow[]>(
+        '/user_devices?select=user_id,device_type,model,os,browser,last_seen_at&order=last_seen_at.desc&limit=1000').catch(() => [])),
+  ]);
+  const counts = await adminLibraryCounts(profiles.map((p) => p.id));
   const devicesById = new Map<string, AdminDevice[]>();
   for (const d of devices) {
     const list = devicesById.get(d.user_id) || [];
+    if (list.length >= 5) continue; // newest 5 per user is plenty for Admin
     list.push({ deviceType: d.device_type, model: d.model || '', os: d.os || '', browser: d.browser || '', lastSeenAt: d.last_seen_at || '', ipCountry: d.ip_country || '', platform: d.platform || '' });
     devicesById.set(d.user_id, list);
   }
-  return profiles.map((p) => {
-    const lib = byId.get(p.id);
+  const seen = new Set<string>();
+  return profiles.filter((p) => !seen.has(p.id) && seen.add(p.id)).map((p) => {
+    const lib = counts.get(p.id);
     const prof = toProfile(p);
     const devs = devicesById.get(p.id) || [];
     // IP country / last use: profile row first, newest device as fallback
     // (older rows recorded before the profile columns existed).
-    const newest = devs[0];
+    const newest = devs.find((d) => d.ipCountry) || devs[0];
     return {
       ...prof, createdAt: p.created_at || '',
       ipCountry: prof.ipCountry || newest?.ipCountry || '',
-      lastPlatform: prof.lastPlatform || newest?.platform || '',
+      lastPlatform: prof.lastPlatform || devs[0]?.platform || '',
       lastUseAt: [prof.lastSeenAt || '', ...devs.map((d) => d.lastSeenAt)].sort().pop() || '',
-      playlistCount: lib?.playlists?.length || 0,
-      favoriteCount: lib?.favorites?.length || 0,
-      historyCount: lib?.history?.length || 0,
-      tasteStrength: Math.round(lib?.taste?.strength || 0),
+      playlistCount: lib?.playlistCount || 0,
+      favoriteCount: lib?.favoriteCount || 0,
+      historyCount: lib?.historyCount || 0,
+      tasteStrength: lib?.tasteStrength || 0,
       devices: devs,
     };
   });
@@ -715,12 +802,26 @@ export async function adminSaveConfig(cfg: AppConfig) {
 }
 
 /* ---------- signed-in device (Admin-visible only) ---------- */
-let lastDeviceRecordAt = 0;
-let deviceRecordInFlight = false;
+/* Throttle is PER ACCOUNT: the old single global timestamp meant a
+   new account signed in on the same browser within 5 minutes of the
+   previous one was never recorded at all. */
+const deviceRecordedAt = new Map<string, number>();
+let deviceRecordInFlight: Promise<boolean> | null = null;
+let deviceRecordUser = '';
 /** Record this browser as a signed-in device: type/model/OS/browser/
- *  last-seen. RLS: own-row insert/update, Admin-only select — users
- *  cannot read device rows back. Throttled; failures are silent (the
- *  table may not exist until the migration runs) and never block use. */
+ *  IP country/platform/last-seen. RLS: own-row insert/update,
+ *  Admin-only select — users cannot read device rows back.
+ *
+ *  Why this used to silently record nothing for normal users:
+ *  it wrote with an upsert (INSERT ... ON CONFLICT DO UPDATE), which
+ *  under RLS also needs a SELECT policy on the table — and
+ *  user_devices deliberately has none for non-admins, so every
+ *  ordinary user's write was rejected and swallowed. It now does
+ *  INSERT first and, on the unique conflict, a plain UPDATE of the
+ *  own row: both are allowed by the existing own-row policies, no
+ *  migration needed. Failures retry with backoff, an unknown IP
+ *  country is omitted (never overwrites a stored code with '' or
+ *  'global'), and the throttle timestamp is only set on success. */
 export function currentPlatform(): string {
   try {
     if (isNativeApp()) return 'Android app';
@@ -731,41 +832,113 @@ export function currentPlatform(): string {
 }
 export async function recordMyDevice(force = false): Promise<boolean> {
   const s = loadSession();
-  if (!s?.userId || deviceRecordInFlight) return false;
-  if (!force && Date.now() - lastDeviceRecordAt < 5 * 60_000) return false;
-  deviceRecordInFlight = true;
-  try {
-    const [d, ipCountry] = await Promise.all([
-      detectDevice(),
-      detectCountryByIp().catch(() => ''),
-    ]);
-    const now = new Date().toISOString();
-    const platform = currentPlatform();
-    const base = {
-      user_id: s.userId, device_id: d.deviceId, device_type: d.deviceType,
-      model: d.model, os: d.os, browser: d.browser, last_seen_at: now,
-    };
-    const post = (body: Record<string, unknown>) => rest('/user_devices?on_conflict=user_id,device_id', {
-      method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify(body),
-    });
-    // New columns first; if the migration has not run yet, fall back to
-    // the old payload instead of losing the device record entirely.
-    await post({ ...base, ip_country: ipCountry || '', platform }).catch(() => post(base));
-    // Mirror onto the profile so Admin sees IP country + last platform
-    // use even before/without a device row. Silent if columns missing.
-    await rest(`/profiles?id=eq.${encodeURIComponent(s.userId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ ip_country: ipCountry || '', last_seen_at: now, last_platform: platform }),
-    }).catch(() => null);
-    lastDeviceRecordAt = Date.now();
-    return true;
-  } catch {
-    return false;
-  } finally {
-    deviceRecordInFlight = false;
+  if (!s?.userId) return false;
+  if (deviceRecordInFlight) {
+    // Same account: share the running record (its profile mirror
+    // creates the profile row if needed, so a forced caller loses
+    // nothing). Another account must not be dropped: wait, then run.
+    if (deviceRecordUser === s.userId) return deviceRecordInFlight;
+    await deviceRecordInFlight.catch(() => false);
+    return recordMyDevice(force);
   }
+  if (!force && Date.now() - (deviceRecordedAt.get(s.userId) || 0) < 5 * 60_000) return true;
+  deviceRecordUser = s.userId;
+  deviceRecordInFlight = doRecordMyDevice(s.userId)
+    .finally(() => { deviceRecordInFlight = null; deviceRecordUser = ''; });
+  return deviceRecordInFlight;
+}
+async function doRecordMyDevice(userId: string): Promise<boolean> {
+  const stillMe = () => loadSession()?.userId === userId;
+  let detected: { d: Awaited<ReturnType<typeof detectDevice>>; ipCountry: string } | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, attempt === 1 ? 1500 : 4000));
+      if (!stillMe()) return false;
+    }
+    try {
+      if (!detected) {
+        const [d, raw] = await Promise.all([
+          detectDevice(),
+          detectIpCountryCode().catch(() => ''),
+        ]);
+        // ''/'global'/junk = unknown: omit the field entirely so a
+        // stored real code is never overwritten with emptiness.
+        const ipCountry = /^[a-z]{2}$/.test(raw) && raw !== 'global' ? raw : '';
+        detected = { d, ipCountry };
+      }
+      if (!stillMe()) return false;
+      const { d, ipCountry } = detected;
+      const now = new Date().toISOString();
+      const platform = currentPlatform();
+      const extra = { ...(ipCountry ? { ip_country: ipCountry } : {}), platform };
+      const insert = (body: Record<string, unknown>) => rest('/user_devices', {
+        method: 'POST', headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify(body),
+      });
+      const update = (body: Record<string, unknown>) => rest(
+        `/user_devices?user_id=eq.${encodeURIComponent(userId)}&device_id=eq.${encodeURIComponent(d.deviceId)}`,
+        { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(body) });
+      const base = {
+        user_id: userId, device_id: d.deviceId, device_type: d.deviceType,
+        model: d.model, os: d.os, browser: d.browser, last_seen_at: now,
+      };
+      const fields = {
+        device_type: d.deviceType, model: d.model, os: d.os,
+        browser: d.browser, last_seen_at: now,
+      };
+      let deviceOk = false;
+      try {
+        await insert({ ...base, ...extra });
+        deviceOk = true;
+      } catch (e) {
+        if (isConflict(e)) {
+          // Row exists: plain own-row UPDATE (allowed without SELECT).
+          await update({ ...fields, ...extra })
+            .catch(async (e2) => { if (isMissingColumn(e2)) await update(fields); else throw e2; });
+          deviceOk = true;
+        } else if (isMissingColumn(e)) {
+          // ip_country/platform migration not run yet: record the rest.
+          await insert(base).catch(async (e2) => {
+            if (isConflict(e2)) await update(fields); else throw e2;
+          });
+          deviceOk = true;
+        } else throw e;
+      }
+      // Mirror onto the profile so Admin sees IP country + last
+      // platform use even without a device row. Verify a row actually
+      // changed: PATCH on a not-yet-created profile returns [] with
+      // 200, which used to count as success and throttle the retry.
+      let profileOk = false;
+      const mirror = () => rest<{ id: string }[]>(
+        `/profiles?id=eq.${encodeURIComponent(userId)}&select=id`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(ipCountry ? { ip_country: ipCountry } : {}),
+            last_seen_at: now, last_platform: platform,
+          }),
+        });
+      try {
+        let rows = await mirror();
+        if (!rows[0] && stillMe()) {
+          await fetchMyProfile().catch(() => null); // creates the row
+          rows = await mirror();
+        }
+        profileOk = !!rows[0];
+      } catch (e) {
+        // Columns not migrated yet: the device row above already
+        // carries ip_country/platform and Admin falls back to it.
+        if (!isMissingColumn(e) && !deviceOk) throw e;
+      }
+      if (deviceOk || profileOk) {
+        deviceRecordedAt.set(userId, Date.now());
+        return true;
+      }
+    } catch {
+      if (!stillMe()) return false;
+      // fall through to the next retry; throttle stays unset
+    }
+  }
+  return false;
 }
 
 /* ---------- secure account deletion ----------

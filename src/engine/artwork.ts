@@ -5,6 +5,7 @@
 import type { Album, Artist, Track } from '../types';
 import { LruCache } from './cache';
 import { cleanArtistName, coreTitle, norm, primaryArtist, stringSimilarity } from './text';
+import { isLowDataActive, lightArtPx } from './lowdata';
 
 export const isYouTubeThumb = (url = '') =>
   /(^|\.)ytimg\.com|youtube\.com\/(vi|vi_webp)\/|i\.ytimg|img\.youtube/i.test(url);
@@ -22,13 +23,15 @@ export const upscaleAppleArt = (url = '') =>
  */
 export function sizedArt(url = '', px = 400): string {
   if (!url) return url;
-  const n = Math.max(60, Math.min(1000, Math.round(px)));
+  // Low-data: serve the light tier of the same official artwork
+  // (rows 160->96, cards 400->200, heroes 700/800->320).
+  const n = Math.max(60, Math.min(1000, Math.round(lightArtPx(px, isLowDataActive()))));
   if (isAppleArt(url)) return url.replace(/\/\d+x\d+bb\.(jpg|png)/i, `/${n}x${n}bb.$1`);
   if (isDeezerArt(url)) return url.replace(/\/\d+x\d+-/, `/${n}x${n}-`);
   if (/saavncdn\.com/i.test(url)) {
     // Saavn CDN only serves 50/150/500 — rewriting to 160/400/700 404s
     // and the row shows a placeholder (the "some songs have no cover" bug).
-    const snap = n <= 100 ? 50 : n <= 300 ? 150 : 500;
+    const snap = isLowDataActive() ? (n <= 100 ? 50 : 150) : n <= 100 ? 50 : n <= 300 ? 150 : 500;
     return url.replace(/-\d+x\d+\.(jpg|png)/i, `-${snap}x${snap}.$1`);
   }
   return url;
@@ -285,7 +288,7 @@ function lookup(want: Want, needCover = false): Promise<string | null> {
 async function pool<T>(items: T[], fn: (item: T, i: number) => Promise<void>): Promise<void> {
   let next = 0;
   const worker = async () => { while (next < items.length) { const i = next++; await fn(items[i], i); } };
-  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(isLowDataActive() ? 2 : 4, items.length) }, worker));
 }
 
 /**
@@ -302,22 +305,30 @@ export async function enrichArtwork<T extends Track>(tracks: T[]): Promise<T[]> 
     if (!t.title || !t.artist || t.source === 'local') return;
     if (isAppleArt(t.cover) && /1000x1000/.test(t.cover)) return;
     if (isAppleArt(t.cover)) { out[i] = { ...t, cover: upscaleAppleArt(t.cover) }; return; }
+    // Low-data: an existing (non-YouTube) cover stays, served light by
+    // sizedArt — no iTunes/Deezer lookup chain per row. Lookups still
+    // run when there is NO cover at all, so nothing goes blank.
+    if (isLowDataActive() && t.cover) return;
     const art = await lookup(t, !t.cover);
     if (art && art !== t.cover) out[i] = { ...t, cover: art };
-  }), new Promise((r) => setTimeout(r, 2500))]);
+  }), new Promise((r) => setTimeout(r, isLowDataActive() ? 1200 : 2500))]);
   return out;
 }
 
 /** Albums: iTunes album art first, Deezer album fallback. */
 export async function enrichAlbumArtwork<T extends Album>(albums: T[]): Promise<T[]> {
   const out = albums.map((a) => isYouTubeThumb(a.cover) ? { ...a, cover: '' } : a);
-  await pool(out, async (a, i) => {
+  const job = pool(out, async (a, i) => {
     if (!a.name || !a.artist) return;
     if (isAppleArt(a.cover)) { out[i] = { ...a, cover: upscaleAppleArt(a.cover) }; return; }
+    if (isLowDataActive() && a.cover) return; // keep existing, serve light
     const want = { title: a.name, artist: a.artist, album: a.name };
     const art = await lookup(want, !a.cover);
     if (art) out[i] = { ...a, cover: art };
   });
+  // Low-data never blocks a shelf on artwork lookups.
+  if (isLowDataActive()) await Promise.race([job, new Promise((r) => setTimeout(r, 1200))]);
+  else await job;
   return out;
 }
 
@@ -329,6 +340,7 @@ export async function enrichArtistArtwork<T extends Artist>(artists: T[]): Promi
   const gen = generation;
   await pool(out, async (a, i) => {
     if (!a.name || isDeezerArt(a.cover)) return;
+    if (isLowDataActive() && a.cover) return; // existing picture, served light
     const akey = `artist:${primaryArtist(a.name)}`;
     if (cache.has(akey)) { const hit = cache.get(akey); if (hit) out[i] = { ...a, cover: hit }; return; }
     try {

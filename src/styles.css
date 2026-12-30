@@ -3243,3 +3243,57 @@ html.is-standalone .dock{padding-bottom:env(safe-area-inset-bottom)}
 }
 /* Pick shelf snaps fully: no half-clipped card at either edge. */
 .pick-shelf{scroll-snap-type:x mandatory}
+
+
+/* ============================================================
+   Low-data / lite mode (html.mj-low-data, html.mj-lite)
+   Set by engine/lowdata.ts: Data Saver, slow connection,
+   runtime-slow evidence, manual On, or a low-end device.
+   Blur and decorative motion are the expensive paints on a
+   weak phone; both go away, surfaces turn flat opaque so
+   nothing becomes unreadable, and layout never shifts.
+   ============================================================ */
+.low-data-chip{
+  display:inline-flex;align-items:center;margin-inline-start:6px;
+  padding:1px 7px;border-radius:999px;vertical-align:1px;
+  background:var(--accent-soft);color:var(--accent);
+  font-size:11px;font-weight:700;line-height:16px;white-space:nowrap;
+}
+.low-data-dot{
+  display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:var(--accent);margin-inline-end:7px;vertical-align:1px;
+}
+.settings-note{
+  display:flex;align-items:center;padding:4px 2px 12px;
+  color:var(--label-2);font-size:13.5px;line-height:1.4;
+}
+.mj-lottie-static{color:var(--label-3);display:grid;place-items:center}
+
+html.mj-lite{scroll-behavior:auto}
+html.mj-lite *,html.mj-lite *::before,html.mj-lite *::after{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  will-change:auto!important;
+  animation-duration:.01ms!important;animation-iteration-count:1!important;
+  transition-duration:.01ms!important;scroll-behavior:auto!important;
+}
+/* Flat opaque chrome instead of glass (readable without blur) */
+html.mj-lite .glass,html.mj-lite .tabbar,html.mj-lite .mini,
+html.mj-lite .sheet,html.mj-lite .menu,html.mj-lite .pwa-banner,
+html.mj-lite .toast,html.mj-lite .np-dock,html.mj-lite .search-morph{
+  background:var(--elevated);
+  box-shadow:0 4px 18px rgba(0,0,0,.16);
+  border:.5px solid var(--glass-border);
+}
+html.mj-lite[data-theme="dark"] .np-dock{background:var(--surface)}
+/* Now Playing backdrop: dim, never blurred or drifting */
+html.mj-lite .np-bg{filter:brightness(.45) saturate(90%);animation:none}
+html.mj-lite .lyric-line{filter:none;transform:none}
+/* Frozen placeholders + eq bars read as static, not broken */
+html.mj-lite .skeleton{animation:none;background-image:none;background-color:var(--fill-2)}
+html.mj-lite .eq i{animation:none;height:10px}
+/* Cheaper shadows while scrolling shelves/grids */
+html.mj-lite .card,html.mj-lite .pick-card,html.mj-lite .album-card,
+html.mj-lite .artist-card{box-shadow:0 2px 8px rgba(0,0,0,.12)}
+html.mj-lite .card:hover,html.mj-lite .album-card:hover{transform:none}
+/* Off-screen grid cells skip layout/paint until scrolled near */
+.grid>*{content-visibility:auto;contain-intrinsic-size:auto 220px}

@@ -1,5 +1,6 @@
 import { LiquidGlass, useBrowserDetection } from '@creativoma/liquid-glass';
-import { useEffect, useState, type CSSProperties, type ElementType, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ElementType, type ReactNode } from 'react';
+import { getLowDataState, subscribeLowData } from './engine/lowdata';
 
 /**
  * MJ Music glass material — real Liquid Glass via @creativoma/liquid-glass
@@ -38,6 +39,19 @@ export function GlassSurface({
 }: GlassSurfaceProps) {
   const dark = useDarkTheme();
   const { prefersReducedTransparency } = useBrowserDetection();
+  // Lite / low-data: skip Liquid Glass entirely (backdrop blur +
+  // refraction is the most expensive paint in the app). Same DOM
+  // shape and classes, flat opaque surface from styles.css.
+  const lite = useSyncExternalStore(subscribeLowData,
+    () => getLowDataState().lite, () => false);
+  if (lite) {
+    const Tag = as;
+    return (
+      <Tag className={className} style={style} {...rest}>
+        <div className={contentClassName}>{children}</div>
+      </Tag>
+    );
+  }
   const onDark = variant === 'dark';
   const tint = prefersReducedTransparency
     ? (dark || onDark ? 'rgba(28,28,30,.96)' : 'rgba(255,255,255,.96)')

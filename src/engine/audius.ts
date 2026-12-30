@@ -68,10 +68,16 @@ export async function searchAudius(query: string, limit = 12): Promise<EnrichedT
     );
 }
 
-export async function audiusMatch(title: string, artist: string): Promise<Track | null> {
+export async function audiusMatch(
+  title: string, artist: string, excludeUrls: ReadonlySet<string> = new Set(),
+): Promise<Track | null> {
   try {
     const hits = await searchAudius(`${title} ${artist}`, 8);
+    // Skip rows already tried: Audius lists streamable rows whose
+    // stream endpoint 404s (verified live), and re-picking the same
+    // dead row ended the playback ladder with "unavailable".
     const best = hits
+      .filter((t) => !t.streamUrl || !excludeUrls.has(t.streamUrl))
       .map((t) => ({ t, s: matchScore(t, title, artist) }))
       .sort((a, b) => b.s - a.s)[0];
     return best && best.s >= 7 ? best.t : null;

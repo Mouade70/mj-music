@@ -7,7 +7,9 @@ import './styles.css';
 import './white-edge.css';
 import './admin-info.css';
 import { initNative, isNativeApp } from './native';
+import { initLowData } from './engine/lowdata';
 
+initLowData(); // html.mj-low-data / mj-lite before first React paint
 initPwa();
 initNative();
 

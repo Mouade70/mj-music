@@ -211,6 +211,11 @@ const base = {
     notificationsOn: "Notifications on",
     notificationsBlocked: "Notifications are blocked in your browser settings.",
     later: "Later",
+    lowData: "Low Data",
+    lowDataAuto: "Auto",
+    lowDataOn: "On",
+    lowDataStatusOn: "On · 96kbps · smaller artwork · no prefetch",
+    lowDataStatusOff: "Off · full quality and artwork",
   },
   ar: {
     listenNow: 'استمع الآن', browse: 'تصفح', radio: 'راديو', library: 'المكتبة', search: 'بحث',
@@ -400,6 +405,11 @@ const base = {
     notificationsOn: "الإشعارات مفعّلة",
     notificationsBlocked: "الإشعارات محظورة في إعدادات المتصفح.",
     later: "لاحقًا",
+    lowData: "توفير البيانات",
+    lowDataAuto: "تلقائي",
+    lowDataOn: "تشغيل",
+    lowDataStatusOn: "مفعّل · 96kbps · صور أصغر · بلا تحميل مسبق",
+    lowDataStatusOff: "مطفأ · جودة وصور كاملة",
   },
 } as const;
 export type Strings = { [K in keyof typeof base.en]: string };

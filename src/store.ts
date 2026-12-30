@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Track, Quality } from './types';
-import { streamFor, streamCandidates, suggestions, resolveSong, searchSongs, matchScore } from './engine/saavn';
+import { streamFor, streamCandidates, suggestions, resolveSong, searchSongsRaw, matchScore } from './engine/saavn';
+import { primaryArtist } from './engine/text';
 import { audiusMatch } from './engine/audius';
 import { addHistory, logEvent } from './db';
 import { objectUrlFor } from './engine/downloads';
@@ -9,7 +10,12 @@ import { objectUrlFor } from './engine/downloads';
 const localObjectUrlFor = (trackId: string, fresh = false, forceTranscode = false) =>
   import('./engine/local').then((m) => m.localObjectUrlFor(trackId, fresh, forceTranscode));
 import { RequestGuard } from './engine/cache';
-import { enrichArtwork, stripYouTubeThumb } from './engine/artwork';
+import { enrichArtwork, sizedArt, stripYouTubeThumb } from './engine/artwork';
+import {
+  effectiveQuality as cappedQuality, getLowDataState, isLowDataActive,
+  notePlaybackStall, setLowDataMode as setLowDataModePref, subscribeLowData,
+  type LowDataMode,
+} from './engine/lowdata';
 import { nativePlayer, nativePlayerAvailable } from './engine/nativePlayer';
 
 export type Repeat = 'off' | 'all' | 'one';
@@ -17,6 +23,11 @@ interface PlayerState {
   queue: Track[]; index: number; playing: boolean; loading: boolean;
   position: number; duration: number; shuffle: boolean; repeat: Repeat;
   quality: Quality; error: string | null; radio: boolean;
+  /** Low-data: mode is the user's Auto/On/Off choice, active is the
+   *  resolved state, effectiveQuality is quality capped at 96kbps
+   *  while active (the saved preference itself is never rewritten). */
+  lowDataMode: LowDataMode; lowDataActive: boolean; effectiveQuality: Quality;
+  setLowDataMode: (m: LowDataMode) => void;
   playTracks: (tracks: Track[], start?: number, shuffle?: boolean) => void;
   playTrack: (t: Track, context?: Track[]) => void;
   play: () => void; pause: () => void;
@@ -60,8 +71,17 @@ const radioGuard = new RequestGuard();
 let committedToken = 0;
 let committedTrackId: string | null = null;
 let committedSrc = '';
+/** True only while loadAndPlay's candidate ladder is running. The
+ *  media error handler ignores errors then (ladder owns recovery)
+ *  but must act on errors after playback started — `loading` alone
+ *  cannot tell them apart because `waiting` also sets it, so a
+ *  stream dying mid-song was ignored forever. */
+let loadInFlightCount = 0;
+const loadInFlight = () => loadInFlightCount > 0;
 /** Native ExoPlayer service active (Android APK, http streams). */
 let nativeActive = false;
+/** Tracks whose native stream already failed once: web ladder only. */
+const nativeFailedIds = new Set<string>();
 let nativePoll: ReturnType<typeof setInterval> | null = null;
 const eqGains = () => {
   const st = usePlayer.getState();
@@ -71,6 +91,29 @@ const isCommitted = () =>
   committedToken !== 0 && playbackGuard.isCurrent(committedToken);
 
 const current = (s: PlayerState) => s.queue[s.index];
+
+/* Low-data stream selection. streamCandidates(track, '96kbps') alone
+   does NOT cap anything: its ladder falls back to 160/320, and
+   streamFor returns 160 when a track has no 96 variant. While
+   low-data is active, pick only <=96kbps variants (96 -> 48 -> 12);
+   the single exception is a track with no <=96 variant at all, where
+   the lowest available stream beats an unplayable song. Audius has
+   one stream of unknown bitrate and stays a last-resort fallback. */
+function cappedStreamFor(track: Track, quality: Quality): string | undefined {
+  if (!isLowDataActive() || track.source === 'audius' || track.source === 'local')
+    return streamFor(track, cappedQuality(quality));
+  const s = track.streams || {};
+  return s['96kbps'] || s['48kbps'] || s['12kbps'] || streamFor(track, '96kbps');
+}
+function cappedCandidates(track: Track, quality: Quality): string[] {
+  if (!isLowDataActive() || track.source === 'audius' || track.source === 'local')
+    return streamCandidates(track, cappedQuality(quality));
+  const s = track.streams || {};
+  const light = ['96kbps', '48kbps', '12kbps'].map((q) => s[q]).filter(Boolean) as string[];
+  if (light.length) return [...new Set(light)];
+  const lowest = streamFor(track, '96kbps');
+  return lowest ? [lowest] : [];
+}
 
 /** audio.play() with one recovery attempt. First failure modes on
     phones: EQ AudioContext still suspended (silent playback),
@@ -87,15 +130,27 @@ async function playWithRetry(track: Track, url: string, req: number): Promise<vo
       ]);
   };
   await resumeEq();
-  const playOrTimeout = () => Promise.race([
-    audio.play(),
-    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('stream-timeout')), 12000)),
-  ]);
+  const playOrTimeout = () => new Promise<void>((resolve, reject) => {
+    // Fast-fail on the element's error event instead of waiting out
+    // the timeout on a dead stream; the timeout only bounds stalls.
+    // (Live CDN first-byte can take ~9s, so the stall bound stays
+    // generous — but a hard error must move the ladder on at once.)
+    const timer = setTimeout(() => { cleanup(); reject(new Error('stream-timeout')); }, 12000);
+    const onError = () => { cleanup(); reject(new Error('stream-error')); };
+    const cleanup = () => { clearTimeout(timer); audio.removeEventListener('error', onError); };
+    audio.addEventListener('error', onError);
+    audio.play().then(() => { cleanup(); resolve(); }, (e) => { cleanup(); reject(e); });
+  });
   try {
     await playOrTimeout();
     return;
   } catch (first) {
     if (!playbackGuard.isCurrent(req)) throw first;
+    // Network stream failed/timed out: retrying the SAME url for
+    // another 12s is how "some songs don't work" felt — hand over to
+    // the candidate ladder (lighter quality / alternate copy) now.
+    // Only blob/local sources get an in-place recovery attempt.
+    if (!url.startsWith('blob:')) throw first;
     await resumeEq();
     if (url.startsWith('blob:')) {
       audio.removeAttribute('crossorigin');
@@ -133,9 +188,20 @@ function startNativeSync(get: () => PlayerState, set: (p: Partial<PlayerState>) 
         usePlayer.setState({ playing: false, loading: false });
         if (cur.radio) cur.next(true);
       } else if (st.type === 'error') {
-        failures++;
-        if (failures <= 2 && cur.queue.length > 1) void nativePlayer.next().catch(() => cur.next(true));
-        else usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });
+        // Native queue carries ONE url per track (no candidate
+        // ladder): a dead stream there must fall back to the web
+        // ladder for the same song, not skip it as "unavailable".
+        const failed = cur.queue[cur.index];
+        if (failed && !nativeFailedIds.has(failed.id)) {
+          nativeFailedIds.add(failed.id);
+          nativeActive = false;
+          void nativePlayer.stop().catch(() => {});
+          void loadAndPlay(() => usePlayer.getState(), (p) => usePlayer.setState(p));
+        } else {
+          failures++;
+          if (failures <= 2 && cur.queue.length > 1) void nativePlayer.next().catch(() => cur.next(true));
+          else usePlayer.setState({ playing: false, loading: false, error: 'unavailable' });
+        }
       } else {
         usePlayer.setState({ playing: !!st.playing, loading: !!st.loading,
           ...(st.duration ? { duration: st.duration } : {}) });
@@ -154,6 +220,11 @@ function startNativeSync(get: () => PlayerState, set: (p: Partial<PlayerState>) 
   void get;
 }
 async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
+  loadInFlightCount++;
+  try { await loadAndPlayInner(get, set); }
+  finally { loadInFlightCount--; }
+}
+async function loadAndPlayInner(get: () => PlayerState, set: (p: Partial<PlayerState>) => void) {
   const req = playbackGuard.next();
   const s = get(); const track = current(s);
   if (!track) return;
@@ -175,12 +246,12 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   if (stale()) return;
   // Quality is read at resolve time, not captured at request time, so a
   // quality switch during loading is honoured by this load (MM001).
-  if (!url) url = streamFor(track, get().quality);
+  if (!url) url = cappedStreamFor(track, get().quality);
   // Re-resolve stale saavn rows (e.g. from library) if streams missing
   if (!url && track.source === 'saavn') {
     const fresh = await resolveSong(track.sourceId).catch(() => null);
     if (stale()) return;
-    if (fresh) { url = streamFor(fresh, get().quality); }
+    if (fresh) { url = cappedStreamFor(fresh, get().quality); }
   }
   if (!url && track.source !== 'local') { // Audius confident-match fallback — never a preview
     const alt = await audiusMatch(track.title, track.artist).catch(() => null);
@@ -192,16 +263,16 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   // graph/crossOrigin are in place for this resource from the first byte.
   if (get().eq !== 'flat' || eqCtx) ensureGraph({ srcAboutToChange: true });
   if (stale()) return;
-  if (nativePlayerAvailable() && /^https?:/.test(url)) {
+  if (nativePlayerAvailable() && !nativeFailedIds.has(track.id) && /^https?:/.test(url)) {
     const items = s.queue.map((t) => ({
-      t, url: t.id === track.id ? url : streamFor(t, get().quality),
+      t, url: t.id === track.id ? url : cappedStreamFor(t, get().quality),
     })).filter((x): x is { t: Track; url: string } => !!x.url && /^https?:/.test(x.url));
     const start = Math.max(0, items.findIndex((x) => x.t.id === track.id));
     try {
       audio.pause();
       await nativePlayer.loadQueue({
         items: items.map(({ t, url: u }) => ({ id: t.id, url: u, title: t.title,
-          artist: t.artist, album: t.album || 'MJ Music', artwork: t.cover || '' })),
+          artist: t.artist, album: t.album || 'MJ Music', artwork: t.cover ? sizedArt(t.cover, 800) : '' })),
         start, repeat: get().repeat, shuffle: get().shuffle, eq: eqGains(),
       });
       if (stale()) return;
@@ -224,7 +295,7 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
   const candidates: string[] = [];
   const pushCand = (u?: string | null) => { if (u && !candidates.includes(u)) candidates.push(u); };
   if (url.startsWith('blob:') || track.source === 'local') pushCand(url);
-  else streamCandidates(track, get().quality).forEach(pushCand);
+  else cappedCandidates(track, get().quality).forEach(pushCand);
   pushCand(url);
   let played = false;
   for (let round = 0; round < 4 && !played; round++) {
@@ -245,15 +316,26 @@ async function loadAndPlay(get: () => PlayerState, set: (p: Partial<PlayerState>
     if (played || stale()) break;
     if (round === 0 && track.source === 'saavn') {
       const fresh = await resolveSong(track.sourceId, true).catch(() => null);
-      if (fresh) streamCandidates(fresh, get().quality).forEach(pushCand);
+      if (fresh) cappedCandidates(fresh, get().quality).forEach(pushCand);
     } else if (round === 1 && track.source !== 'local') {
-      const hits = await searchSongs(`${track.title} ${track.artist}`, 10).catch(() => []);
-      const best = hits.filter((h) => h.id !== track.id)
-        .sort((a, b) => matchScore(b, track.title, track.artist) - matchScore(a, track.title, track.artist))[0];
-      if (best && matchScore(best, track.title, track.artist) >= 6)
-        streamCandidates(best, get().quality).forEach(pushCand);
+      // Alternate copies of the same recording: undeduped hits (the
+      // deduped search removes exactly the copies that could save a
+      // dead file), primary-artist query (a full credit string makes
+      // Saavn's token search return junk), up to 3 distinct uploads.
+      let hits = await searchSongsRaw(
+        `${track.title} ${primaryArtist(track.artist)}`, 12).catch(() => []);
+      const score = (h: Track) => matchScore(h, track.title, track.artist)
+        - (track.duration && h.duration ? Math.min(4, Math.abs(h.duration - track.duration) / 15) : 0);
+      let alts = hits.filter((h) => h.id !== track.id && score(h) >= 6)
+        .sort((a, b) => score(b) - score(a)).slice(0, 3);
+      if (!alts.length) {
+        hits = await searchSongsRaw(track.title, 12).catch(() => []);
+        alts = hits.filter((h) => h.id !== track.id && score(h) >= 6)
+          .sort((a, b) => score(b) - score(a)).slice(0, 3);
+      }
+      for (const alt of alts) cappedCandidates(alt, get().quality).slice(0, 2).forEach(pushCand);
     } else if (round === 2 && track.source !== 'local') {
-      const alt = await audiusMatch(track.title, track.artist).catch(() => null);
+      const alt = await audiusMatch(track.title, track.artist, tried).catch(() => null);
       if (alt) pushCand(alt.streamUrl);
     }
   }
@@ -300,11 +382,10 @@ function setMediaPlaybackState(state: 'playing' | 'paused' | 'none') {
 }
 function updateMediaSession(track: Track) {
   if (!('mediaSession' in navigator)) return;
-  const art = (size: number) => track.cover
-    ? track.cover.replace(/\/\d+x\d+bb\./, `/${size}x${size}bb.`) : '';
+  const art = (size: number) => track.cover ? sizedArt(track.cover, size) : '';
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title, artist: track.artist, album: track.album || 'MJ Music',
-    artwork: track.cover ? [96, 192, 384, 512, 1000].map((size) => ({
+    artwork: track.cover ? (isLowDataActive() ? [96, 192, 320] : [96, 192, 384, 512, 1000]).map((size) => ({
       src: art(size), sizes: `${size}x${size}`, type: 'image/jpeg',
     })) : [],
   });
@@ -354,7 +435,10 @@ function preloadNext(get: () => PlayerState) {
   void (async () => {
     let url: string | null | undefined = await objectUrlFor(next.id).catch(() => null)
       || await localObjectUrlFor(next.id).catch(() => null);
-    if (!url) url = streamFor(next, get().quality);
+    // Low-data: never prefetch the next network stream (a whole extra
+    // song of data). A downloaded/local next track costs nothing.
+    if (!url && isLowDataActive()) { if (preloadedFor === next.id) preloadedFor = ''; return; }
+    if (!url) url = cappedStreamFor(next, get().quality);
     if (url && preloadedFor === next.id && preloadAudio.src !== url) {
       preloadAudio.src = url;
       preloadAudio.load();
@@ -365,6 +449,9 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   queue: [], index: -1, playing: false, loading: false, position: 0, duration: 0,
   shuffle: false, repeat: 'off',
   quality: (localStorage.getItem('mj-quality') as Quality) || '160kbps',
+  lowDataMode: getLowDataState().mode, lowDataActive: isLowDataActive(),
+  effectiveQuality: cappedQuality((localStorage.getItem('mj-quality') as Quality) || '160kbps'),
+  setLowDataMode: (m) => setLowDataModePref(m),
   error: null, radio: false,
   playTracks: (tracks, start = 0, shuffle = false) => {
     if (!tracks.length) return;
@@ -467,7 +554,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   cycleRepeat: () => { const r = get().repeat === 'off' ? 'all' : get().repeat === 'all' ? 'one' : 'off'; set({ repeat: r }); if (nativeActive) void nativePlayer.setRepeat({ repeat: r }).catch(() => {}); },
   setRepeat: (r) => { set({ repeat: r }); if (nativeActive) void nativePlayer.setRepeat({ repeat: r }).catch(() => {}); },
   setQuality: (q) => {
-    localStorage.setItem('mj-quality', q); set({ quality: q });
+    localStorage.setItem('mj-quality', q); set({ quality: q, effectiveQuality: cappedQuality(q) });
     // A load in flight re-reads quality when it resolves (MM001); swapping
     // src here would race its commit. Downloaded (blob:) playback is
     // already offline — never swap it for a network stream.
@@ -475,7 +562,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (get().loading || audio.src.startsWith('blob:')) return;
     const track = current(get()); const at = audio.currentTime; const was = !audio.paused;
     if (track && committedTrackId === track.id) {
-      const url = streamFor(track, q);
+      const url = cappedStreamFor(track, q);
       if (url && url !== audio.src) {
         // Take a new generation so events/errors from the old src
         // cannot mutate state, and restore position only once the
@@ -534,6 +621,23 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   clearError: () => set({ error: null }),
 }));
 
+/* Low-data flips (connection change, runtime-slow evidence, the
+   settings toggle) sync into the store. The CURRENT stream is never
+   restarted mid-song — that stall is worse than finishing at the old
+   quality; the cap applies from the next track, and any prefetched
+   next stream is dropped so it cannot burn data in the background. */
+subscribeLowData(() => {
+  const st = getLowDataState();
+  usePlayer.setState({
+    lowDataMode: st.mode, lowDataActive: st.active,
+    effectiveQuality: cappedQuality(usePlayer.getState().quality),
+  });
+  if (st.active && preloadAudio && preloadAudio.src && !preloadAudio.src.startsWith('blob:')) {
+    preloadedFor = '';
+    try { preloadAudio.removeAttribute('src'); preloadAudio.load(); } catch { /* reset */ }
+  }
+});
+
 let lastPosSync = 0;
 audio.addEventListener('timeupdate', () => {
   if (!isCommitted()) return;
@@ -555,8 +659,19 @@ audio.addEventListener('pause', () => {
   usePlayer.setState({ playing: false });
   if (!intendedPlaying) setMediaPlaybackState('paused');
 });
-audio.addEventListener('waiting', () => { if (isCommitted()) usePlayer.setState({ loading: true }); });
-audio.addEventListener('playing', () => { if (isCommitted()) usePlayer.setState({ loading: false }); });
+let stallSince = 0;
+audio.addEventListener('waiting', () => {
+  if (!isCommitted()) return;
+  if (!stallSince) stallSince = Date.now();
+  usePlayer.setState({ loading: true });
+});
+audio.addEventListener('playing', () => {
+  if (!isCommitted()) return;
+  // A long stall is runtime evidence the connection is slow, even
+  // when the browser still calls it 4g (auto low-data input).
+  if (stallSince) { notePlaybackStall(Date.now() - stallSince); stallSince = 0; }
+  usePlayer.setState({ loading: false });
+});
 let endedForToken = 0;
 audio.addEventListener('ended', () => {
   if (!isCommitted() || usePlayer.getState().loading) return;
@@ -591,11 +706,11 @@ audio.addEventListener('error', () => {
   const s = usePlayer.getState();
   // Ignore errors from a superseded src (rapid switching / quality swap).
   if (!s.queue.length || !audio.src || !isCommitted() || audio.src !== committedSrc) return;
-  // While a load is in flight, loadAndPlay owns recovery (quality
-  // fallback, fresh re-resolve, Audius). The old handler raced it:
-  // one dead stream skipped the song / showed "unavailable" before
-  // any fallback could run.
-  if (s.loading) return;
+  // While the candidate ladder is in flight, loadAndPlay owns
+  // recovery (quality fallback, fresh re-resolve, Audius). After
+  // playback started, an error is a mid-song stream death and must
+  // be handled here even if `waiting` set loading=true.
+  if (loadInFlight()) return;
   // A local file that errors is not a dead stream to skip past:
   // loadAndPlay's retry owns recovery, and if it still fails the
   // user gets the error state instead of a silent skip loop.

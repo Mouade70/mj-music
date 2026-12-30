@@ -200,6 +200,11 @@ export const fr: Record<string, string> = {
   notificationsOn: "Notifications activées",
   notificationsBlocked: "Les notifications sont bloquées dans les réglages du navigateur.",
   later: "Plus tard",
+  lowData: "Économie de données",
+  lowDataAuto: "Auto",
+  lowDataOn: "Oui",
+  lowDataStatusOn: "Activé · 96kbps · visuels réduits · sans préchargement",
+  lowDataStatusOff: "Désactivé · qualité et visuels complets",
 };
 
 export const de: Record<string, string> = {
@@ -401,6 +406,11 @@ export const de: Record<string, string> = {
   notificationsOn: "Mitteilungen an",
   notificationsBlocked: "Mitteilungen sind in den Browser-Einstellungen blockiert.",
   later: "Später",
+  lowData: "Datensparmodus",
+  lowDataAuto: "Auto",
+  lowDataOn: "An",
+  lowDataStatusOn: "An · 96kbps · kleinere Cover · kein Vorladen",
+  lowDataStatusOff: "Aus · volle Qualität und Cover",
 };
 
 export const es: Record<string, string> = {
@@ -602,4 +612,9 @@ export const es: Record<string, string> = {
   notificationsOn: "Notificaciones activadas",
   notificationsBlocked: "Las notificaciones están bloqueadas en los ajustes del navegador.",
   later: "Más tarde",
+  lowData: "Ahorro de datos",
+  lowDataAuto: "Auto",
+  lowDataOn: "Sí",
+  lowDataStatusOn: "Activado · 96kbps · portadas más ligeras · sin precarga",
+  lowDataStatusOff: "Desactivado · calidad y portadas completas",
 };

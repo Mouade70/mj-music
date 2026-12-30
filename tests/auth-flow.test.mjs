@@ -19,14 +19,14 @@ test('resend uses /resend type signup; verify tries signup then email',async()=>
   assert.match(calls.at(-1).url,/\/resend$/); assert.equal(calls.at(-1).body.type,'signup');
   let n=0; handler=()=> (++n===1?{ok:false,json:async()=>({msg:'bad'})}:{ok:true,json:async()=>({access_token:'t',user:{id:'1',email:'a@b.com'}})});
   await sb.verifyEmailOtp('a@b.com','123456');
-  assert.deepEqual(calls.slice(-2).map(c=>c.body.type),['signup','email']);
+  assert.deepEqual(calls.filter(c=>c.url.endsWith('/verify')).slice(-2).map(c=>c.body.type),['signup','email']);
 });
 test('forgot password: recover + verify recovery + PUT new password',async()=>{
   handler=(url,init)=>({ok:true,json:async()=> url.endsWith('/verify')?{access_token:'t',user:{id:'1',email:'a@b.com'}}:{}});
   await sb.requestPasswordReset('a@b.com');
-  assert.match(calls.at(-1).url,/\/recover$/);
+  assert.match(calls.filter(c=>c.url.includes('/auth/v1/')).at(-1).url,/\/recover$/);
   await sb.resetPasswordWithCode('a@b.com','123456','newpass1');
-  const v=calls.at(-2),u=calls.at(-1);
+  const v=calls.filter(c=>c.url.endsWith('/verify')).at(-1),u=calls.filter(c=>c.method==='PUT').at(-1);
   assert.equal(v.body.type,'recovery'); assert.match(u.url,/\/user$/);
   assert.equal(u.method,'PUT'); assert.equal(u.body.password,'newpass1');
 });

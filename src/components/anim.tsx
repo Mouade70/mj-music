@@ -7,7 +7,8 @@
 //   music.json is "Music animation" by Yogesh Neware from LottieFiles,
 //   free under the Lottie Simple License (see docs/CREDITS.md).
 //   Reduced-motion users get a static first frame.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { getLowDataState, subscribeLowData } from '../engine/lowdata';
 import ringSvg from './spinners/180-ring-with-bg.svg?raw';
 import barsSvg from './spinners/bars-scale-middle.svg?raw';
 import emptyAnim from './anim/empty.json';
@@ -32,7 +33,12 @@ export function LottieView({ kind, size = 160, loop, label }: {
   kind: AnimKind; size?: number; loop?: boolean; label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Lite / low-data: never download or run the Lottie player — a
+  // static mark carries the same meaning at zero data/CPU cost.
+  const lite = useSyncExternalStore(subscribeLowData,
+    () => getLowDataState().lite, () => false);
   useEffect(() => {
+    if (lite) return;
     let anim: { destroy: () => void } | undefined;
     let cancelled = false;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -52,7 +58,20 @@ export function LottieView({ kind, size = 160, loop, label }: {
       })
       .catch(() => { /* decorative — static fallback space stays empty */ });
     return () => { cancelled = true; anim?.destroy(); };
-  }, [kind, loop]);
+  }, [kind, loop, lite]);
+  if (lite) return (
+    <div className="mj-lottie mj-lottie-static" role={label ? 'img' : undefined}
+      aria-label={label} aria-hidden={label ? undefined : true}
+      style={{ width: size, height: size }}>
+      <svg viewBox="0 0 100 100" width={size} height={size} aria-hidden="true">
+        <circle cx="50" cy="50" r="42" fill="none" stroke="currentColor" strokeWidth="5" opacity=".35" />
+        <path d="M42 68V34l24-5v32" fill="none" stroke="currentColor" strokeWidth="5"
+          strokeLinecap="round" strokeLinejoin="round" opacity=".55" />
+        <circle cx="36" cy="68" r="7" fill="currentColor" opacity=".55" />
+        <circle cx="60" cy="61" r="7" fill="currentColor" opacity=".55" />
+      </svg>
+    </div>
+  );
   return (
     <div ref={ref} className="mj-lottie" role={label ? 'img' : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}

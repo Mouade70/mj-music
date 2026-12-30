@@ -22,11 +22,15 @@ test('signup requires full name and a real chosen country', () => {
 
 test('device record stores IP country code + platform, never the IP', () => {
   const sb = read('src/engine/supabase.ts');
-  assert.ok(sb.includes('detectCountryByIp'));
+  assert.ok(sb.includes('detectIpCountryCode'));
   assert.ok(sb.includes('ip_country: ipCountry'));
   assert.ok(sb.includes('last_platform: platform'));
   assert.ok(sb.includes("return 'Android app'"));
   assert.ok(!/ip_address/.test(sb));
+  // Unknown IP country is omitted, never written as ''/'global' over
+  // a stored real code.
+  assert.ok(sb.includes('...(ipCountry ? { ip_country: ipCountry } : {})'));
+  assert.ok(!sb.includes("ip_country: ipCountry || ''"));
 });
 
 test('migration adds admin info columns idempotently', () => {

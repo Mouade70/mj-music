@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './icons';
 import { GlassSurface } from './Glass';
 import { T, LANGUAGES, detectLang, isRtlLang, localizedTerm, localizeError, type Lang, type Strings } from './i18n';
@@ -36,6 +36,7 @@ import { db, logEvent, type Playlist } from './db';
 import { addTrackToPlaylist, cleanupPlaylists, createPlaylist, listPlaylists, mergeRemotePlaylists, playlistCoverArtworks, setPlaylistCover, trackKey, upsertImportedPlaylist } from './engine/playlists';
 import { swrPeek, swrRevalidate, swrWarm } from './engine/swr';
 import { sizedArt } from './engine/artwork';
+import { getLowDataState, isLowDataActive, subscribeLowData, type LowDataMode } from './engine/lowdata';
 import { applyUpdate, canInstall, consumeLaunchIntent, consumeLaunchedFiles, isUpdateApplying, isUpdateReady, notificationPermission, onPwaChange, promptInstall, registerBackgroundSync, requestNotifications, setBadge, wasInstalled } from './pwa';
 
 /* Secondary engines load on first use, not on app open: import /
@@ -126,6 +127,8 @@ export default function App() {
   const prevTab = useRef<Route>({ name: 'listen' });
   const searchInput = useRef<HTMLInputElement>(null);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  const lowDataActive = useSyncExternalStore(subscribeLowData,
+    () => getLowDataState().active, () => false);
   /* Android/browser back: every forward navigation (route, tab, search,
      Now Playing, track menu, settings sub-screen) pushes one history
      entry whose snapshot lives here; popstate restores it, so back
@@ -387,13 +390,13 @@ export default function App() {
   }, [navigate]);
   const closeNow = useCallback(() => closeOverlay('now'), [closeOverlay]);
   // Prefetch the other tabs at idle so the first tap is instant.
-  // Skipped on data-saver / slow connections.
+  // Skipped entirely in low-data mode (Data Saver, slow effectiveType
+  // / downlink, runtime-slow evidence, or the manual On setting).
   useEffect(() => {
-    if (!profile) return;
-    const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (conn?.saveData || /2g/.test(conn?.effectiveType || '')) return;
+    if (!profile || lowDataActive) return;
     const country = profile.country || 'global';
     const warm = () => {
+      if (isLowDataActive()) return; // flipped on while waiting for idle
       swrWarm(`chart:${country}:20`, 300_000, () => loadChart(country));
       swrWarm('new-albums', 1_800_000, () => searchAlbums('new album 2026', 14)
         .then((a) => enrichAlbumArtwork(a.filter((x) => !nonOriginalReason({ title: x.name, artist: x.artist })))));
@@ -402,11 +405,13 @@ export default function App() {
         tracks: await enrichArtwork(await filterToRegistry(keepOriginals(await searchSongs(`${g} radio hits`, 16)))),
       }))));
     };
-    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: object) => number }).requestIdleCallback;
-    const id = ric ? ric(warm, { timeout: 4000 }) : window.setTimeout(warm, 2500);
-    return () => { if (!ric) clearTimeout(id); };
+    const w = window as { requestIdleCallback?: (cb: () => void, o?: object) => number;
+      cancelIdleCallback?: (id: number) => void };
+    const id = w.requestIdleCallback ? w.requestIdleCallback(warm, { timeout: 4000 })
+      : window.setTimeout(warm, 2500);
+    return () => { if (w.cancelIdleCallback) w.cancelIdleCallback(id); else clearTimeout(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile?.country, lang]);
+  }, [profile?.country, lang, lowDataActive]);
   const searching = route.name === 'search';
   const tab = (r: Route) => {
     setMinimized(false);
@@ -757,6 +762,10 @@ const ART_PX: [string, number][] = [
   ['artist-latest-art', 200], ['top-art', 240], ['stat-art', 300], ['tile-art', 300],
 ];
 const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: string; alt: string; className?: string }) {
+  // Re-render on low-data flips so already-mounted covers swap to the
+  // light tier (sizedArt applies it) instead of keeping heavy URLs.
+  const lowActive = useSyncExternalStore(subscribeLowData,
+    () => getLowDataState().active, () => false);
   const px = ART_PX.find(([c]) => className.includes(c))?.[1] ?? 400;
   const original = stripYouTubeThumb(rawSrc || '');
   const sized = sizedArt(original, px);
@@ -764,10 +773,10 @@ const Cover = memo(function Cover({ src: rawSrc, alt, className = '' }: { src: s
   // once before giving up to the placeholder.
   const [failed, setFailed] = useState('');
   const src = failed === sized && original !== sized ? original : sized;
-  const hero = px >= 600;
+  const hero = px >= 600 && !lowActive;
   return src && failed !== src
     ? <img className={className} src={src} alt={alt} decoding="async"
-        loading={hero ? 'eager' : 'lazy'} fetchPriority={hero ? 'high' : 'auto'}
+        loading={hero ? 'eager' : 'lazy'} fetchPriority={hero ? 'high' : lowActive ? 'low' : 'auto'}
         onError={() => setFailed(src)} />
     : <span className={`${className} cover-empty`}><Icon name="disc" size={28} /></span>;
 });
@@ -841,18 +850,23 @@ function Rows({ tracks, ctx, numbered }: { tracks: Track[]; ctx: Ctx; numbered?:
   const playing = usePlayer((s) => s.playing);
   // Windowed rendering: history/playlists can hold hundreds of rows;
   // mounting them all (each with artwork) janks the first paint.
-  const [limit, setLimit] = useState(60);
+  const lowActive = useSyncExternalStore(subscribeLowData,
+    () => getLowDataState().active, () => false);
+  const pageSize = lowActive ? 36 : 60;
+  const [limit, setLimit] = useState(pageSize);
   const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => { setLimit(60); }, [tracks]);
+  useEffect(() => { setLimit(pageSize); }, [tracks, pageSize]);
   useEffect(() => {
     const el = sentinel.current;
     if (!el || limit >= tracks.length) return;
     const io = new IntersectionObserver(
-      (es) => { if (es[0].isIntersecting) setLimit((n) => n + 80); },
-      { rootMargin: '600px' });
+      (es) => { if (es[0].isIntersecting) setLimit((n) => n + (lowActive ? 36 : 80)); },
+      // Shorter lookahead in low-data: artwork for off-screen rows is
+      // data spent before the user ever scrolls to it.
+      { rootMargin: lowActive ? '200px' : '600px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [limit, tracks.length]);
+  }, [limit, tracks.length, lowActive]);
   return <div className="rows">{tracks.slice(0, limit).map((tr, i) => (
     <Row key={tr.id + i} tr={tr} i={i} tracks={tracks} t={ctx.t}
       openMenu={ctx.openMenu} numbered={numbered}
@@ -1046,7 +1060,8 @@ function RadioView(ctx: Ctx) {
 function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
   const { t, q, setQ } = ctx;
   const [deb, setDeb] = useState(q);
-  useEffect(() => { const id = setTimeout(() => setDeb(q.trim()), 350); return () => clearTimeout(id); }, [q]);
+  // Low-data: longer debounce = fewer full searches per typed word.
+  useEffect(() => { const id = setTimeout(() => setDeb(q.trim()), isLowDataActive() ? 650 : 350); return () => clearTimeout(id); }, [q]);
   useEffect(() => { if (deb) logEvent('search', undefined, deb); }, [deb]);
   const [genre,setGenre]=useState(''); const [explicit,setExplicit]=useState<ExplicitFilter>('all'); const [sort,setSort]=useState<SortKey>('relevance');
   const [retryKey,setRetryKey]=useState(0);
@@ -1056,7 +1071,7 @@ function SearchView(ctx: Ctx & { q: string; setQ: (v: string) => void }) {
   const [sugg,setSugg]=useState<string[]>([]);
   useEffect(() => {
     const v=q.trim(); if (v.length<2 || v===deb) { setSugg([]); return; }
-    let on=true; const id=setTimeout(() => { void searchSuggestions(v).then((x)=>{ if(on) setSugg(x); }).catch(()=>{}); }, 180);
+    let on=true; const id=setTimeout(() => { void searchSuggestions(v).then((x)=>{ if(on) setSugg(x); }).catch(()=>{}); }, isLowDataActive() ? 700 : 180);
     return () => { on=false; clearTimeout(id); };
   }, [q, deb]);
   const res = useLive(async () => {
@@ -1822,7 +1837,7 @@ function LocalView(ctx: Ctx) {
 
 function DownloadsView(ctx: Ctx) {
   const { t } = ctx;
-  const quality = usePlayer((s) => s.quality);
+  const quality = usePlayer((s) => s.effectiveQuality); // 96kbps cap in low-data
   const [bulk, setBulk] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -2017,6 +2032,10 @@ function SettingsView(ctx: Ctx & {
   const [settingsQ, setSettingsQ] = useState('');
   const settingsInput = useRef<HTMLInputElement>(null);
   const quality = usePlayer((s) => s.quality); const setQuality = usePlayer((s) => s.setQuality);
+  const lowDataMode = usePlayer((s) => s.lowDataMode);
+  const lowDataOn = usePlayer((s) => s.lowDataActive);
+  const setLowDataMode = usePlayer((s) => s.setLowDataMode);
+  const effectiveQuality = usePlayer((s) => s.effectiveQuality);
   const eq = usePlayer((s) => s.eq); const setEq = usePlayer((s) => s.setEq);
   const eqCustom = usePlayer((s) => s.eqCustom); const setEqBand = usePlayer((s) => s.setEqBand);
   const [lyricScale, setLyricScale] = useState(() => {
@@ -2088,6 +2107,8 @@ function SettingsView(ctx: Ctx & {
       keywords: [t.appearanceSection, ...LANGUAGES.map((l) => l.native), 'language'] },
     { screen: 'playback', label: t.quality, icon: 'sliders', tone: 'red',
       keywords: [t.playbackSection, '320kbps audio quality'] },
+    { screen: 'playback', label: t.lowData, icon: 'sliders', tone: 'red',
+      keywords: [t.playbackSection, t.lowDataAuto, 'low data saver slow connection 96kbps'] },
     { screen: 'playback', label: t.equalizer, icon: 'sliders', tone: 'red',
       keywords: [t.playbackSection, t.eqBands, 'equalizer eq bass'] },
     { screen: 'lyrics', label: t.lyricsSize, icon: 'lyrics', tone: 'black',
@@ -2168,7 +2189,8 @@ function SettingsView(ctx: Ctx & {
     <div className="settings-group settings-nav-group">
       <SettingsNavRow onOpen={open} to="appearance" icon="sun" tone="gray" label={t.appearanceSection}
         value={`${ctx.theme === 'dark' ? t.dark : t.light} · ${LANGUAGES.find((l) => l.code === ctx.lang)?.native || ctx.lang}`} />
-      <SettingsNavRow onOpen={open} to="playback" icon="sliders" tone="red" label={t.playbackSection} value={quality} />
+      <SettingsNavRow onOpen={open} to="playback" icon="sliders" tone="red" label={t.playbackSection}
+        value={lowDataOn ? `${effectiveQuality} · ${t.lowData}` : quality} />
       <SettingsNavRow onOpen={open} to="lyrics" icon="lyrics" tone="black" label={t.lyrics} value={`${Math.round(lyricScale * 100)}%`} />
     </div>
     <div className="settings-group settings-nav-group">
@@ -2241,6 +2263,13 @@ function SettingsView(ctx: Ctx & {
 
     {screen === 'playback' && <div className="settings-group">
       <Row label={t.quality}><Seg value={quality} options={[['96kbps', '96'], ['160kbps', '160'], ['320kbps', '320']]} onChange={(v) => setQuality(v as Quality)} /></Row>
+      <Row label={t.lowData}><Seg value={lowDataMode}
+        options={[['auto', t.lowDataAuto], ['on', t.lowDataOn], ['off', t.off]]}
+        onChange={(v) => setLowDataMode(v as LowDataMode)} /></Row>
+      <p className="settings-note" role="status">
+        {lowDataOn && <span className="low-data-dot" aria-hidden="true" />}
+        {lowDataOn ? t.lowDataStatusOn : t.lowDataStatusOff}
+      </p>
       <Row label={t.equalizer}><Seg value={eq} options={[['flat', t.eqFlat], ['bass', t.eqBass], ['vocal', t.eqVocal], ['treble', t.eqTreble], ['night', t.eqNight], ['custom', t.eqCustom]]} onChange={setEq} /></Row>
       {eq === 'custom' && <div className="eq-bands" role="group" aria-label={`${t.equalizer} · ${t.eqBands}`}>
         {[60, 230, 910, 3600, 14000].map((f, i) => (
@@ -2334,6 +2363,7 @@ function SettingsView(ctx: Ctx & {
 /* ---------- Player ---------- */
 function MiniPlayer({ t, onOpen }: { t: Strings; onOpen: () => void }) {
   const current = useCurrent();
+  const lowDataOn = usePlayer((s) => s.lowDataActive);
   const playing = usePlayer((s) => s.playing); const toggle = usePlayer((s) => s.toggle);
   const next = usePlayer((s) => s.next); const prev = usePlayer((s) => s.prev);
   const position = usePlayer((s) => s.position);
@@ -2358,7 +2388,8 @@ function MiniPlayer({ t, onOpen }: { t: Strings; onOpen: () => void }) {
       aria-label={`${current.title} — ${current.artist}`}>
       <Cover src={current.cover} alt="" className="mini-art" />
       <span className="mini-main"><span className="mini-title">{current.title}</span>
-        <span className="mini-sub">{current.artist}</span></span>
+        <span className="mini-sub">{current.artist}
+          {lowDataOn && <span className="low-data-chip">{t.lowData}</span>}</span></span>
     </button>
     <button type="button" className="icon-btn" aria-label={playing ? t.pause : t.play} aria-pressed={playing}
       onClick={(e) => { e.stopPropagation(); toggle(); }}
@@ -2449,7 +2480,8 @@ const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
   const current = useCurrent();
   const position = usePlayer((s) => s.position);
   const duration = usePlayer((s) => s.duration);
-  const quality = usePlayer((s) => s.quality);
+  const quality = usePlayer((s) => s.effectiveQuality);
+  const lowDataOn = usePlayer((s) => s.lowDataActive);
   const seek = usePlayer((s) => s.seek);
   const [scrubbing, setScrubbing] = useState(false);
   return <div className={`scrub ${scrubbing ? 'scrubbing' : ''}`} dir="ltr">
@@ -2460,7 +2492,8 @@ const Scrubber = memo(function Scrubber({ t }: { t: Strings }) {
       onPointerCancel={() => setScrubbing(false)} onBlur={() => setScrubbing(false)} />
     <div className="scrub-times" dir="ltr">
       <span className="scrub-elapsed">{fmtTime(position)}</span>
-      <span className="np-badge">{current?.source === 'local' ? t.localFiles : `MJ · ${quality}`}</span>
+      <span className="np-badge">{current?.source === 'local' ? t.localFiles
+        : `MJ · ${quality}${lowDataOn ? ` · ${t.lowData}` : ''}`}</span>
       <span className="scrub-remaining">-{fmtTime(Math.max(0, duration - position))}</span>
     </div>
   </div>;
@@ -2513,7 +2546,9 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
         setLines(l);
         // Real alignment: snap LRCLIB timings to this stream's vocal
         // onsets (worker, cached per track). Low confidence = keep l.
-        if (l?.some((x) => x.time >= 0 && x.text)) {
+        // Low-data: alignment downloads + decodes the whole stream
+        // (~3MB) — keep the LRCLIB timings instead.
+        if (!isLowDataActive() && l?.some((x) => x.time >= 0 && x.text)) {
           const tryAlign = (attempt: number) => {
             if (!alive) return;
             const src = audio.src;
@@ -2636,7 +2671,7 @@ function NowPlaying({ t, go, close, openMenu }: { t: Strings; go: (r: Route) => 
 function TrackMenu({ t, track, go, close, onOpenLyrics }: { t: Strings; track: Track; go: (r: Route) => void; close: () => void; onOpenLyrics: () => void }) {
   const enqueueNext = usePlayer((s) => s.enqueueNext);
   const startRadio = usePlayer((s) => s.startRadio);
-  const quality = usePlayer((s) => s.quality);
+  const quality = usePlayer((s) => s.effectiveQuality); // 96kbps cap in low-data
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [dl, setDl] = useState<'idle' | 'busy' | 'done'>('idle');
   const [addState, setAddState] = useState<Record<number, 'busy' | 'done' | 'already'>>({});

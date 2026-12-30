@@ -5,8 +5,8 @@ import { LANGUAGES, localizeError, type Lang, type Strings } from '../i18n';
 import { COUNTRIES, countryName, detectCountryByIp, flagUrl, guessCountry, type Profile } from '../engine/profile';
 import {
   currentSession, fetchMyProfile, isValidEmail, lastAuthError, normalizeOtp,
-  pullLibrary, requestPasswordReset, runLibrarySync, resendSignupCode, resetPasswordWithCode,
-  signIn, signInWithGoogle, signUp, verifyEmailOtp,
+  pullLibrary, recordMyDevice, requestPasswordReset, runLibrarySync, resendSignupCode, resetPasswordWithCode,
+  signIn, signInWithGoogle, signUp, updateMyProfile, verifyEmailOtp,
 } from '../engine/supabase';
 
 type Mode = 'signin' | 'signup' | 'confirm' | 'forgot' | 'reset';
@@ -53,10 +53,22 @@ export function AuthGate({ t, lang, setLang, onDone }: {
   });
 
   const finish = async () => {
+    /* Ensure the profile row exists NOW with the name/country from
+       the form (the DB trigger normally creates it from signup
+       metadata, but a missed trigger left new accounts invisible in
+       Admin), then record device/IP-country/last-use. Recording is
+       fire-and-forget so IP detection never stalls sign-in. */
+    const me = await fetchMyProfile().catch(() => null);
+    if (me && ((!me.name && name.trim()) || (me.country === 'global' && country)))
+      await updateMyProfile({
+        ...(me.name ? {} : { name: name.trim() }),
+        ...(me.country === 'global' && country ? { country } : {}),
+      }).catch(() => null);
+    void recordMyDevice(true).catch(() => false);
     await pullLibrary().catch(() => false);
     // Library imported as guest uploads to the account now.
     await runLibrarySync().catch(() => false);
-    onDone({ name: name.trim(), country: country || guessCountry(), countrySet: true });
+    onDone({ name: name.trim() || me?.name || '', country: country || (me?.country && me.country !== 'global' ? me.country : guessCountry()), countrySet: true });
   };
   // OAuth return (or an existing session): never show the login form again.
   const finished = useRef(false);
@@ -65,6 +77,7 @@ export function AuthGate({ t, lang, setLang, onDone }: {
       if (finished.current || !currentSession()) return;
       finished.current = true;
       const me = await fetchMyProfile().catch(() => null);
+      void recordMyDevice(true).catch(() => false);
       await pullLibrary().catch(() => false);
       await runLibrarySync().catch(() => false);
       const emailName = (currentSession()?.email || '').split('@')[0];

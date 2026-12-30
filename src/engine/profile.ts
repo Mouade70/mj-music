@@ -65,10 +65,18 @@ export const isCountryCode = (code: unknown): code is string =>
 export const normalizeCountry = (code: unknown): string =>
   isCountryCode(code) ? (code as string).toLowerCase() : 'global';
 /** Flag image (flagcdn) — no flag emoji anywhere in the UI.
-    'global'/unknown -> null, callers show a globe icon instead. */
+    'global'/unknown -> null, callers show a globe icon instead.
+    Any ISO 3166-1 alpha-2 code works (IP country is not limited to
+    the short chosen-country list above). */
 export function flagUrl(code: string, width: 40 | 80 | 160 = 40): string | null {
-  const c = normalizeCountry(code);
-  return c === 'global' ? null : `https://flagcdn.com/w${width}/${c}.png`;
+  const c = String(code || '').trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(c)) return null;
+  // Real ISO region only ('xx'/'zz' have no flag): Intl knows them all.
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'region' }).of(c.toUpperCase());
+    if (!name || name === c.toUpperCase() || /unknown/i.test(name)) return null;
+  } catch { return null; }
+  return `https://flagcdn.com/w${width}/${c}.png`;
 }
 
 const TZ_COUNTRY: Record<string, string> = {
@@ -118,29 +126,44 @@ export function guessCountry(tz?: string, locale?: string): string {
   if (locales.some((l) => l?.toLowerCase().startsWith('ar'))) return 'dz';
   return 'global';
 }
-/** Country from the visitor IP (free, no key): ipapi.co, then ipwho.is.
-    Only the country code is read; nothing is stored from the response.
-    Falls back to the timezone/locale guess when offline/blocked or when
-    the detected country is not one we list. Editable afterwards. */
-export async function detectCountryByIp(
+/** Country code from the visitor IP (free, no key): country.is, then
+    ipapi.co, then ipwho.is. Only the country code is read; the IP
+    itself is never stored. ANY ISO alpha-2 code is accepted — the
+    old version rejected countries outside the short chosen-country
+    list, so most of the world recorded as 'global'/blank in Admin.
+    Falls back to the timezone/locale guess when every endpoint is
+    offline/blocked; '' when even that has no answer (callers must
+    treat '' as unknown and never overwrite a stored code with it). */
+export async function detectIpCountryCode(
   fetchFn: typeof fetch = fetch,
 ): Promise<string> {
   const endpoints: [string, (d: any) => unknown][] = [
+    ['https://api.country.is/', (d) => d?.country],
     ['https://ipapi.co/json/', (d) => d?.country_code],
     ['https://ipwho.is/', (d) => (d?.success === false ? null : d?.country_code)],
   ];
   for (const [url, pick] of endpoints) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3500);
+      const timer = setTimeout(() => ctrl.abort(), 3000);
       const res = await fetchFn(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
       if (!res.ok) continue;
       const code = pick(await res.json());
-      if (typeof code === 'string' && isCountryCode(code) && code.toLowerCase() !== 'global')
-        return code.toLowerCase();
+      if (typeof code === 'string' && /^[a-zA-Z]{2}$/.test(code.trim()))
+        return code.trim().toLowerCase();
     } catch { /* try next / fall through to timezone guess */ }
   }
-  return guessCountry();
+  const guess = guessCountry();
+  return guess === 'global' ? '' : guess;
+}
+/** Chosen-country auto-detect for the signup form: same IP lookup,
+    but only codes the country picker can actually show; anything
+    else falls back to the timezone/locale guess. */
+export async function detectCountryByIp(
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const code = await detectIpCountryCode(fetchFn);
+  return code && isCountryCode(code) ? code : guessCountry();
 }
 const KEY = 'mj-profile';
 function readStored(): Profile | null {

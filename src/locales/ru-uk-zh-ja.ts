@@ -200,6 +200,11 @@ export const ru: Record<string, string> = {
   notificationsOn: "Уведомления включены",
   notificationsBlocked: "Уведомления заблокированы в настройках браузера.",
   later: "Позже",
+  lowData: "Экономия трафика",
+  lowDataAuto: "Авто",
+  lowDataOn: "Вкл",
+  lowDataStatusOn: "Вкл · 96kbps · лёгкие обложки · без предзагрузки",
+  lowDataStatusOff: "Выкл · полное качество и обложки",
 };
 
 export const uk: Record<string, string> = {
@@ -402,6 +407,11 @@ export const uk: Record<string, string> = {
   notificationsOn: "Сповіщення увімкнено",
   notificationsBlocked: "Сповіщення заблоковано в налаштуваннях браузера.",
   later: "Пізніше",
+  lowData: "Економія трафіку",
+  lowDataAuto: "Авто",
+  lowDataOn: "Увімк",
+  lowDataStatusOn: "Увімк · 96kbps · легкі обкладинки · без попереднього завантаження",
+  lowDataStatusOff: "Вимк · повна якість і обкладинки",
 };
 
 export const zh: Record<string, string> = {
@@ -604,6 +614,11 @@ export const zh: Record<string, string> = {
   notificationsOn: "通知已启用",
   notificationsBlocked: "通知已在浏览器设置中被阻止。",
   later: "稍后",
+  lowData: "省流量",
+  lowDataAuto: "自动",
+  lowDataOn: "开",
+  lowDataStatusOn: "已开启 · 96kbps · 更小的封面 · 不预加载",
+  lowDataStatusOff: "已关闭 · 完整音质与封面",
 };
 
 export const ja: Record<string, string> = {
@@ -806,4 +821,9 @@ export const ja: Record<string, string> = {
   notificationsOn: "通知オン",
   notificationsBlocked: "通知はブラウザ設定でブロックされています。",
   later: "後で",
+  lowData: "データ節約",
+  lowDataAuto: "自動",
+  lowDataOn: "オン",
+  lowDataStatusOn: "オン · 96kbps · 軽いアートワーク · 先読みなし",
+  lowDataStatusOff: "オフ · フル音質とアートワーク",
 };

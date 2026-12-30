@@ -45,7 +45,11 @@ test('devices table: own write, Admin-only read, cascade delete', () => {
   assert.doesNotMatch(sql, /for select using \(auth\.uid\(\) = user_id/);
   const supa = read('src/engine/supabase.ts');
   assert.match(supa, /recordMyDevice/);
-  assert.match(supa, /\/user_devices\?on_conflict=user_id,device_id/);
+  // INSERT then own-row UPDATE on conflict — NOT an upsert, which
+  // under RLS needs a SELECT policy non-admins deliberately lack
+  // (that silently rejected every ordinary user's device record).
+  assert.doesNotMatch(supa, /\/user_devices\?on_conflict=user_id,device_id/);
+  assert.match(supa, /isConflict\(e\)/);
   assert.match(supa, /last_seen_at/);
   const account = read('src/components/Account.tsx');
   assert.match(account, /admin-devices/);

@@ -10,11 +10,11 @@ test('streamCandidates ladder: chosen, lighter, then rest, deduped', () => {
 test('playback tries candidate ladder before unavailable', () => {
   assert.match(store, /Candidate ladder/);
   assert.match(store, /resolveSong\(track\.sourceId, true\)/);
-  assert.match(store, /audiusMatch\(track\.title, track\.artist\)/);
+  assert.match(store, /audiusMatch\(track\.title, track\.artist, tried\)/);
   assert.ok(store.indexOf('Candidate ladder') < store.lastIndexOf("error: 'unavailable'"));
 });
-test('error event does not race load recovery', () => {
-  assert.match(store, /if \(s\.loading\) return;/);
+test('error event does not race load recovery but acts mid-song', () => {
+  assert.match(store, /if \(loadInFlight\(\)\) return;/);
 });
 test('dead stream cannot hang play forever', () => {
   assert.match(store, /stream-timeout/);
