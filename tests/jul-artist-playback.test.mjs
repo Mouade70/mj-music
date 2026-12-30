@@ -50,7 +50,7 @@ test('artist top songs never fall back to same-name junk pool', () => {
 test('playback ladder tries alternate copies and untried Audius rows', () => {
   assert.match(store, /searchSongsRaw\(/);
   assert.match(store, /primaryArtist\(track\.artist\)/);
-  assert.match(store, /audiusMatch\(track\.title, track\.artist, tried\)/);
+  assert.match(store, /audiusMatch\(track\.title, track\.artist, tried, track\.duration\)/);
   assert.match(store, /nativeFailedIds/);
   assert.match(store, /stream-error/);
 });
