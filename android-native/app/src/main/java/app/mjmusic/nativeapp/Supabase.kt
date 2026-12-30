@@ -1,10 +1,15 @@
 package app.mjmusic.nativeapp
 
 import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
 
 /**
  * Supabase (same project/database as the web app).
@@ -20,8 +25,14 @@ object Supabase {
     var refreshToken: String? = null
     var userId: String? = null
     var email: String = ""
+    /** Full name (profiles.name, fed from signup metadata name/full_name). */
     var name: String = ""
+    /** Country the user chose at signup (profiles.country, ISO code). */
     var country: String = ""
+    /** Country detected from the IP address (profiles.ip_country). */
+    var ipCountry: String = ""
+    var lastSeenAt: String = ""
+    var lastPlatform: String = ""
     var avatarUrl: String = ""
     var role: String = "user"
     var banned: Boolean = false
@@ -41,8 +52,13 @@ object Supabase {
     }
     fun signOut(ctx: Context) {
         accessToken = null; refreshToken = null; userId = null
-        email = ""; name = ""; banned = false; role = "user"
-        ctx.getSharedPreferences("mj-auth", Context.MODE_PRIVATE).edit().clear().apply()
+        email = ""; name = ""; country = ""; ipCountry = ""
+        lastSeenAt = ""; lastPlatform = ""; banned = false; role = "user"
+        presenceUserId = null; presenceRecordedAt = 0L
+        // Keep the stable device_id so this phone stays one device row
+        // across sign-outs; clear only the session.
+        ctx.getSharedPreferences("mj-auth", Context.MODE_PRIVATE).edit()
+            .remove("at").remove("rt").remove("uid").remove("email").apply()
     }
 
     private fun headers(auth: Boolean = true): Map<String, String> = buildMap {
@@ -80,19 +96,38 @@ object Supabase {
             try {
                 val body = JSONObject().put("email", emailIn.trim()).put("password", password).toString()
                 val j = JSONObject(Http.post("$URL/auth/v1/token?grant_type=password", body, headers(false)))
-                applySession(ctx, j); fetchProfile(); "ok"
+                applySession(ctx, j); fetchProfile(); recordPresence(ctx, force = true); "ok"
             } catch (e: Exception) { throw RuntimeException(friendly(e)) }
         }
 
-    /** Returns "confirm" when an email code must be entered, else "ok". */
-    suspend fun signUp(ctx: Context, nameIn: String, emailIn: String, password: String): String =
+    /**
+     * Full name + chosen country are mandatory at signup (enforced in the
+     * UI and re-checked here). Both ride in auth metadata so the
+     * handle_new_user trigger writes profiles.name / profiles.country,
+     * including on the email-code path. Returns "confirm" when an email
+     * code must be entered, else "ok".
+     */
+    suspend fun signUp(ctx: Context, nameIn: String, emailIn: String, password: String,
+                       countryIn: String): String =
         withContext(Dispatchers.IO) {
+            val fullName = nameIn.trim().replace(Regex("\\s+"), " ")
+            val chosen = countryIn.trim().uppercase()
+            if (fullName.split(" ").size < 2)
+                throw RuntimeException("Enter your full name (first and last).")
+            if (!Regex("[A-Z]{2}").matches(chosen))
+                throw RuntimeException("Choose your country.")
             try {
+                val meta = JSONObject().put("name", fullName)
+                    .put("full_name", fullName).put("country", chosen)
                 val body = JSONObject().put("email", emailIn.trim()).put("password", password)
-                    .put("data", JSONObject().put("name", nameIn)).toString()
+                    .put("data", meta).toString()
                 val j = JSONObject(Http.post("$URL/auth/v1/signup", body, headers(false)))
                 if (j.optString("access_token").isNotEmpty()) {
-                    applySession(ctx, j); fetchProfile(); "ok"
+                    applySession(ctx, j); fetchProfile()
+                    // Repair the row if the trigger stored anything else.
+                    if (name != fullName || country != chosen)
+                        updateProfile(fullName, chosen)
+                    recordPresence(ctx, force = true); "ok"
                 } else "confirm"
             } catch (e: Exception) { throw RuntimeException(friendly(e)) }
         }
@@ -103,7 +138,7 @@ object Supabase {
                 val body = JSONObject().put("type", "signup")
                     .put("email", emailIn.trim()).put("token", code.trim()).toString()
                 val j = JSONObject(Http.post("$URL/auth/v1/verify", body, headers(false)))
-                applySession(ctx, j); fetchProfile(); "ok"
+                applySession(ctx, j); fetchProfile(); recordPresence(ctx, force = true); "ok"
             } catch (e: Exception) { throw RuntimeException(friendly(e)) }
         }
 
@@ -135,19 +170,138 @@ object Supabase {
 
     suspend fun fetchProfile(): Boolean = withContext(Dispatchers.IO) {
         val uid = userId ?: return@withContext false
+        // New presence columns first; fall back to the pre-migration
+        // select so an older database never breaks sign-in.
+        val selects = listOf(
+            "name,role,banned,ban_reason,email,country,avatar_url," +
+                "ip_country,last_seen_at,last_platform",
+            "name,role,banned,ban_reason,email,country,avatar_url",
+        )
+        for (select in selects) {
+            val arr = runCatching {
+                JSONArray(Http.get(
+                    "$URL/rest/v1/profiles?id=eq.$uid&select=$select", headers()))
+            }.getOrNull() ?: continue
+            if (arr.length() == 0) return@withContext false
+            val p = arr.getJSONObject(0)
+            name = p.optString("name"); role = p.optString("role", "user")
+            banned = p.optBoolean("banned"); banReason = p.optString("ban_reason")
+            country = p.optString("country"); avatarUrl = p.optString("avatar_url")
+            ipCountry = p.optString("ip_country")
+            lastSeenAt = p.optString("last_seen_at")
+            lastPlatform = p.optString("last_platform")
+            if (email.isEmpty()) email = p.optString("email")
+            return@withContext true
+        }
+        false
+    }
+
+    /* ---------- presence: device row + last use (Admin-visible) ---------- */
+
+    const val PLATFORM = "android-native"
+    @Volatile private var presenceInFlight = false
+    @Volatile private var presenceRecordedAt = 0L
+    @Volatile private var presenceUserId: String? = null
+
+    /**
+     * Record this phone as a signed-in device and stamp the own profile
+     * (ip_country / last_seen_at / last_platform) on sign-in and app
+     * open. Fire-and-forget: never blocks or fails auth. Only the IP
+     * *country code* is stored, never the IP address itself. RLS keeps
+     * device rows Admin-readable only. Throttled to once per 5 minutes
+     * per user unless [force] (fresh sign-in / signup / code verify).
+     */
+    fun recordPresence(ctx: Context, force: Boolean = false) {
+        val uid = userId ?: return
+        if (banned || presenceInFlight) return
+        val now = System.currentTimeMillis()
+        if (!force && presenceUserId == uid && now - presenceRecordedAt < 5 * 60_000L)
+            return
+        presenceInFlight = true
+        val appCtx = ctx.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (userId != uid || banned) return@launch
+                val ip = detectIpCountry()
+                val seenAt = Instant.now().toString()
+                upsertDevice(appCtx, uid, ip, seenAt)
+                patchOwnPresence(uid, ip, seenAt)
+                presenceUserId = uid; presenceRecordedAt = System.currentTimeMillis()
+                if (ip.isNotEmpty()) ipCountry = ip
+                lastSeenAt = seenAt; lastPlatform = PLATFORM
+            } catch (_: Exception) {
+                // Presence is best-effort (offline, migration pending…).
+            } finally {
+                presenceInFlight = false
+            }
+        }
+    }
+
+    /** Country code only, from ipapi.co with ipwho.is as fallback. */
+    private fun detectIpCountry(): String {
         runCatching {
-            val arr = JSONArray(Http.get(
-                "$URL/rest/v1/profiles?id=eq.$uid" +
-                    "&select=name,role,banned,ban_reason,email,country,avatar_url", headers()))
-            if (arr.length() > 0) {
-                val p = arr.getJSONObject(0)
-                name = p.optString("name"); role = p.optString("role", "user")
-                banned = p.optBoolean("banned"); banReason = p.optString("ban_reason")
-                country = p.optString("country"); avatarUrl = p.optString("avatar_url")
-                if (email.isEmpty()) email = p.optString("email")
-                true
-            } else false
-        }.getOrDefault(false)
+            val code = Http.get("https://ipapi.co/country/", timeoutMs = 4000)
+                .trim().uppercase()
+            if (Regex("[A-Z]{2}").matches(code)) return code
+        }
+        runCatching {
+            val j = JSONObject(Http.get("https://ipwho.is/", timeoutMs = 4000))
+            val code = j.optString("country_code").trim().uppercase()
+            if (Regex("[A-Z]{2}").matches(code)) return code
+        }
+        return ""
+    }
+
+    private fun deviceId(ctx: Context): String {
+        val p = ctx.getSharedPreferences("mj-auth", Context.MODE_PRIVATE)
+        p.getString("device_id", null)?.let { if (it.isNotEmpty()) return it }
+        val id = UUID.randomUUID().toString()
+        p.edit().putString("device_id", id).apply()
+        return id
+    }
+
+    private fun upsertDevice(ctx: Context, uid: String, ip: String, seenAt: String) {
+        val manufacturer = (Build.MANUFACTURER ?: "").trim()
+        val model = (Build.MODEL ?: "").trim()
+        val fullModel = when {
+            model.isEmpty() -> manufacturer
+            manufacturer.isEmpty() ||
+                model.lowercase().startsWith(manufacturer.lowercase()) -> model
+            else -> "$manufacturer $model"
+        }.take(80)
+        val tablet = ctx.resources.configuration.smallestScreenWidthDp >= 600
+        val base = JSONObject()
+            .put("user_id", uid)
+            .put("device_id", deviceId(ctx))
+            .put("device_type", if (tablet) "tablet" else "phone")
+            .put("model", fullModel)
+            .put("os", "Android ${Build.VERSION.RELEASE ?: ""}".trim().take(40))
+            .put("browser", "MJ Music Android")
+            .put("last_seen_at", seenAt)
+        val full = JSONObject(base.toString()).put("platform", PLATFORM)
+        if (ip.isNotEmpty()) full.put("ip_country", ip)
+        val headers = headers() +
+            mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")
+        // Full row first; pre-migration databases reject the new columns,
+        // so retry with the original column set instead of losing the row.
+        runCatching {
+            Http.post("$URL/rest/v1/user_devices?on_conflict=user_id,device_id",
+                full.toString(), headers)
+        }.getOrElse {
+            Http.post("$URL/rest/v1/user_devices?on_conflict=user_id,device_id",
+                base.toString(), headers)
+        }
+    }
+
+    private fun patchOwnPresence(uid: String, ip: String, seenAt: String) {
+        val body = JSONObject()
+            .put("last_seen_at", seenAt)
+            .put("last_platform", PLATFORM)
+        if (ip.isNotEmpty()) body.put("ip_country", ip)
+        runCatching {
+            Http.patch("$URL/rest/v1/profiles?id=eq.$uid", body.toString(),
+                headers() + mapOf("Prefer" to "return=minimal"))
+        }
     }
 
     suspend fun updateProfile(nameIn: String? = null, countryIn: String? = null) =
@@ -195,18 +349,84 @@ object Supabase {
 
     /* ---------- admin ---------- */
 
-    data class AdminUser(val id: String, val name: String, val email: String,
-                         val role: String, val banned: Boolean, val country: String)
+    data class AdminDevice(
+        val deviceType: String, val model: String, val os: String,
+        val browser: String, val platform: String, val ipCountry: String,
+        val lastSeenAt: String,
+    )
+
+    data class AdminUser(
+        val id: String, val name: String, val email: String,
+        val role: String, val banned: Boolean,
+        /** Country chosen at signup. */ val country: String,
+        /** Country detected from the IP address. */ val ipCountry: String,
+        val lastSeenAt: String, val lastPlatform: String,
+        val createdAt: String, val devices: List<AdminDevice>,
+    )
 
     suspend fun adminUsers(): List<AdminUser> = withContext(Dispatchers.IO) {
-        val arr = JSONArray(Http.get(
-            "$URL/rest/v1/profiles?select=id,name,email,role,banned,country" +
-                "&order=created_at.desc&limit=100", headers()))
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            AdminUser(o.optString("id"), o.optString("name"), o.optString("email"),
-                o.optString("role", "user"), o.optBoolean("banned"), o.optString("country"))
+        // New presence columns first, pre-migration select as fallback.
+        val selects = listOf(
+            "id,name,email,role,banned,country,ip_country,last_seen_at," +
+                "last_platform,created_at",
+            "id,name,email,role,banned,country,created_at",
+        )
+        var arr: JSONArray? = null
+        var lastError: Exception? = null
+        for (select in selects) {
+            try {
+                arr = JSONArray(Http.get(
+                    "$URL/rest/v1/profiles?select=$select" +
+                        "&order=created_at.desc&limit=200", headers()))
+                break
+            } catch (e: Exception) { lastError = e }
         }
+        val profiles = arr ?: throw (lastError ?: RuntimeException("failed"))
+        val devicesByUser = adminDevices()
+        (0 until profiles.length()).map { i ->
+            val o = profiles.getJSONObject(i)
+            val id = o.optString("id")
+            AdminUser(
+                id = id, name = o.optString("name"), email = o.optString("email"),
+                role = o.optString("role", "user"), banned = o.optBoolean("banned"),
+                country = o.optString("country"),
+                ipCountry = o.optString("ip_country"),
+                lastSeenAt = o.optString("last_seen_at"),
+                lastPlatform = o.optString("last_platform"),
+                createdAt = o.optString("created_at"),
+                devices = devicesByUser[id] ?: emptyList(),
+            )
+        }
+    }
+
+    /** Device rows grouped by user (Admin-only by RLS); [] if unavailable. */
+    private fun adminDevices(): Map<String, List<AdminDevice>> {
+        val selects = listOf(
+            "user_id,device_type,model,os,browser,platform,ip_country,last_seen_at",
+            "user_id,device_type,model,os,browser,last_seen_at",
+        )
+        for (select in selects) {
+            val arr = runCatching {
+                JSONArray(Http.get(
+                    "$URL/rest/v1/user_devices?select=$select" +
+                        "&order=last_seen_at.desc&limit=500", headers()))
+            }.getOrNull() ?: continue
+            val byUser = mutableMapOf<String, MutableList<AdminDevice>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                byUser.getOrPut(o.optString("user_id")) { mutableListOf() }.add(
+                    AdminDevice(
+                        deviceType = o.optString("device_type"),
+                        model = o.optString("model"), os = o.optString("os"),
+                        browser = o.optString("browser"),
+                        platform = o.optString("platform"),
+                        ipCountry = o.optString("ip_country"),
+                        lastSeenAt = o.optString("last_seen_at"),
+                    ))
+            }
+            return byUser
+        }
+        return emptyMap()
     }
 
     suspend fun adminSetBanned(userIdIn: String, bannedIn: Boolean) = withContext(Dispatchers.IO) {

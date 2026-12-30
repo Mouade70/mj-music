@@ -79,6 +79,9 @@ fun AuthScreen(app: AppState, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var mode by remember { mutableIntStateOf(0) } // 0 sign in 1 create 2 code 3 forgot
     var name by remember { mutableStateOf("") }
+    // No default: the country must be chosen explicitly at signup.
+    var country by remember { mutableStateOf("") }
+    var showCountries by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -90,6 +93,13 @@ fun AuthScreen(app: AppState, onDone: () -> Unit) {
         scope.launch {
             Supabase.fetchProfile()
             if (Supabase.banned) { app.gate = "banned"; return@launch }
+            // Signup/code path: make sure the mandatory full name and
+            // chosen country landed on the profile row.
+            val fullName = name.trim().replace(Regex("\\s+"), " ")
+            if (fullName.split(" ").size >= 2 && country.isNotEmpty() &&
+                (Supabase.name != fullName || Supabase.country != country)) {
+                Supabase.updateProfile(fullName, country)
+            }
             app.prefs.updateGuest(false)
             if (Supabase.name.isNotEmpty()) app.prefs.updateDisplayName(Supabase.name)
             if (Supabase.country.isNotEmpty()) app.prefs.updateCountry(Supabase.country)
@@ -150,7 +160,29 @@ fun AuthScreen(app: AppState, onDone: () -> Unit) {
                 }
                 else -> {
                     if (mode == 1) {
-                        AuthField(name, { name = it }, t["name"])
+                        AuthField(name, { name = it }, t["fullName"])
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.grouped)
+                                .clickable { showCountries = true }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (country.isEmpty()) {
+                                Icon(Icons.Filled.Public, null, tint = p.label2)
+                                Spacer(Modifier.width(12.dp))
+                                Text(t["chooseCountry"], color = p.label2,
+                                    fontSize = 17.sp, modifier = Modifier.weight(1f))
+                            } else {
+                                Text(flagEmoji(country), fontSize = 22.sp)
+                                Spacer(Modifier.width(12.dp))
+                                Text(countryName(country), color = p.label,
+                                    fontSize = 17.sp, modifier = Modifier.weight(1f))
+                            }
+                            Icon(Icons.Filled.ExpandMore, null, tint = p.label3)
+                        }
                         Spacer(Modifier.height(12.dp))
                     }
                     AuthField(email, { email = it }, t["email"],
@@ -164,13 +196,29 @@ fun AuthScreen(app: AppState, onDone: () -> Unit) {
             Button(
                 onClick = {
                     if (busy) return@Button
+                    if (mode == 1) {
+                        val fullName = name.trim().replace(Regex("\\s+"), " ")
+                        when {
+                            fullName.split(" ").size < 2 -> {
+                                status = t["fullNameRequired"]; isError = true
+                                return@Button
+                            }
+                            country.isEmpty() -> {
+                                status = t["countryRequired"]; isError = true
+                                return@Button
+                            }
+                        }
+                    }
                     busy = true; status = ""; isError = false
                     scope.launch {
                         runCatching {
                             when (mode) {
                                 0 -> { Supabase.signIn(ctx, email, password); afterAuth() }
                                 1 -> {
-                                    val r = Supabase.signUp(ctx, name, email, password)
+                                    val r = Supabase.signUp(ctx, name, email, password, country)
+                                    app.prefs.updateDisplayName(
+                                        name.trim().replace(Regex("\\s+"), " "))
+                                    app.prefs.updateCountry(country)
                                     if (r == "confirm") mode = 2 else afterAuth()
                                 }
                                 2 -> { Supabase.verifyCode(ctx, email, code); afterAuth() }
@@ -246,6 +294,10 @@ fun AuthScreen(app: AppState, onDone: () -> Unit) {
             }
         }
     }
+    if (showCountries) {
+        CountryPicker(country, onPick = { country = it; showCountries = false },
+            onDismiss = { showCountries = false })
+    }
 }
 
 @Composable
@@ -254,9 +306,12 @@ fun OnboardingScreen(app: AppState, onDone: () -> Unit) {
     val t = LocalStrings.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(Supabase.name.ifEmpty { app.prefs.displayName }) }
-    var country by remember { mutableStateOf(app.prefs.country) }
+    var country by remember {
+        mutableStateOf(Supabase.country.ifEmpty { app.prefs.country })
+    }
     var lang by remember { mutableStateOf(app.lang) }
     var showCountries by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
 
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
@@ -269,10 +324,10 @@ fun OnboardingScreen(app: AppState, onDone: () -> Unit) {
             Text(t["welcome"], color = p.label, fontSize = 28.sp,
                 fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(28.dp))
-            Text(t["name"], color = p.label2, fontSize = 13.sp,
+            Text(t["fullName"], color = p.label2, fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            AuthField(name, { name = it }, t["name"])
+            AuthField(name, { name = it }, t["fullName"])
             Spacer(Modifier.height(20.dp))
             Text(t["country"], color = p.label2, fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold)
@@ -312,13 +367,23 @@ fun OnboardingScreen(app: AppState, onDone: () -> Unit) {
             Spacer(Modifier.height(28.dp))
             Button(
                 onClick = {
-                    app.prefs.updateDisplayName(name.trim())
+                    val fullName = name.trim().replace(Regex("\\s+"), " ")
+                    // Signed-in accounts must carry a full name + country;
+                    // guests may skip the name.
+                    if (Supabase.signedIn && fullName.split(" ").size < 2) {
+                        status = t["fullNameRequired"]; return@Button
+                    }
+                    if (country.isEmpty()) {
+                        status = t["countryRequired"]; return@Button
+                    }
+                    status = ""
+                    app.prefs.updateDisplayName(fullName)
                     app.prefs.updateCountry(country)
                     app.prefs.updateLang(lang)
                     app.prefs.updateOnboarded(true)
                     scope.launch {
                         if (Supabase.signedIn)
-                            Supabase.updateProfile(name.trim(), country)
+                            Supabase.updateProfile(fullName, country)
                     }
                     onDone()
                 },
@@ -327,6 +392,12 @@ fun OnboardingScreen(app: AppState, onDone: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().height(54.dp),
             ) {
                 Text(t["continue"], fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            }
+            if (status.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(status, color = Accent, fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth())
             }
         }
     }
