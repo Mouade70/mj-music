@@ -7,7 +7,7 @@ import { canonicalTrackKey, cleanArtistName, coreTitle, fuzzyCoverage, norm, pri
 import { rankTracks } from './rank';
 import { fetchOfficialArtist, fetchOfficialAlbumTracklist, latestOfficialAlbum, filterToRegistry, orderByOfficialTop, type OfficialAlbum, type OfficialArtist, type OfficialTopTrack } from './registry';
 import { enrichArtwork, enrichAlbumArtwork, enrichArtistArtwork, stripYouTubeThumb } from './artwork';
-import { fillYtCatalogTracks, ytAlbumTracks, ytArtistTopTracks } from './ytmusic';
+import { fillYtCatalogTracks, ytAlbumTracks, ytArtistTopTracks, ytArtistCreditScore } from './ytmusic';
 
 // Self-host first: set VITE_SAAVN_INSTANCES (comma-separated) to your own
 // jiosaavn-api deployment(s) — see docs/ENGINE_PROVIDERS.md (bom1 guide).
@@ -337,7 +337,8 @@ function attachYtIds(songs: Track[], ytTracks: Track[]): Track[] {
   return songs.map((t) => {
     if (t.ytVideoId) return t;
     const yt = byTitle.get(coreTitle(t.title));
-    if (!yt || (t.duration && yt.duration && Math.abs(t.duration - yt.duration) > 12)) return t;
+    if (!yt || ytArtistCreditScore(yt.artist, t.artist, yt.title) !== 1
+      || (t.duration && yt.duration && Math.abs(t.duration - yt.duration) > 8)) return t;
     return { ...t, ytVideoId: yt.ytVideoId, ytAlbumId: yt.ytAlbumId || t.ytAlbumId };
   });
 }
@@ -416,7 +417,7 @@ function mergeYtAlbumSongs(
     if (!key || have.has(key)) continue;
     const want = wanted.get(key);
     if (tracklist.length && !want) continue;
-    if (want?.duration && yt.duration && Math.abs(yt.duration - want.duration) > 12) continue;
+    if (want?.duration && yt.duration && Math.abs(yt.duration - want.duration) > 8) continue;
     have.add(key);
     out.push({
       ...yt,
