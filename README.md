@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://mj-music-download.vercel.app"><img alt="Download page" src="https://img.shields.io/badge/Download-mj--music--download.vercel.app-fa2d48"></a>
   <a href="https://mj-music-zeta.vercel.app"><img alt="Live app" src="https://img.shields.io/badge/Live-mj--music--zeta.vercel.app-fa2d48"></a>
   <a href="https://github.com/Mouade70/mj-music/releases/latest"><img alt="Android APK" src="https://img.shields.io/badge/Android-APK%20download-fa2d48"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-fa2d48"></a>
@@ -24,6 +25,8 @@ any device and as a native Android APK, with the same library, accounts
 and design on both.
 
 ## Download
+
+**[Download page](https://mj-music-download.vercel.app)** — Android APK, web app and step-by-step install guides for every platform, in 9 languages.
 
 | Platform | Get it |
 | --- | --- |
